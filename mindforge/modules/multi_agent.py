@@ -92,8 +92,9 @@ class MultiAgentMemoryManager:
     EXPERIMENTAL = False
     TARGET_VERSION = "6.0.0"
 
-    def __init__(self, storage):
+    def __init__(self, storage, authorizer=None):
         self.storage = storage
+        self._authorizer = authorizer
         self._init_tables()
 
     # ===== 内部基础设施 =====
@@ -183,6 +184,15 @@ class MultiAgentMemoryManager:
         if role is None:
             return False
         return _ROLE_RANK[role] >= _ROLE_RANK[required]
+
+    def _memory_accessible(self, entry, actor: str) -> bool:
+        if not actor:
+            return True
+        if self._authorizer is not None:
+            return self._authorizer(entry.id, actor) is not None
+        return (entry.privacy.value == "PUBLIC"
+                or (entry.source_agent == actor
+                    and entry.privacy.value in ("INTERNAL", "PRIVATE")))
 
     # ===== 空间管理 =====
 
@@ -400,9 +410,9 @@ class MultiAgentMemoryManager:
             return {"success": False,
                     "error": f"权限不足：{space.policy} 策略需要 {required.value} 角色"}
 
-        entry = self.storage.get_memory(memory_id)
-        if entry is None:
-            return {"success": False, "error": "记忆不存在"}
+        entry = self.storage.get_memory(memory_id, actor=actor)
+        if entry is None or not self._memory_accessible(entry, actor):
+            return {"success": False, "error": "记忆不存在或无权访问"}
         if entry.category == "trash":
             return {"success": False, "error": "回收站中的记忆不能共享"}
         if entry.privacy.value not in _SHAREABLE_PRIVACY:
@@ -477,6 +487,8 @@ class MultiAgentMemoryManager:
             entry = self.storage.get_memory(row["memory_id"])
             if entry is None:
                 continue  # 原始记忆已被删除
+            if entry.category == "trash" or entry.privacy.value not in _SHAREABLE_PRIVACY:
+                continue
             items.append({
                 "memory_id": row["memory_id"],
                 "content_preview": (entry.content or "")[:80],

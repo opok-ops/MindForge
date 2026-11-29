@@ -44,6 +44,7 @@ class _MFMixin:
             "User prefers type-hinted Python code",
             category="preferences",
             importance="HIGH",
+            source_agent="tester",
         )
         return mf
 
@@ -67,7 +68,7 @@ class TestMCPExplain(unittest.TestCase, _MFMixin):
     def test_explain_off_keeps_legacy_shape(self):
         """不传 explain：结果键集与 v6.3.1 完全一致（无 score_breakdown）"""
         from mindforge.mcp.server import h_memory_search
-        r = h_memory_search(self.mf, {"query": "python type"})
+        r = h_memory_search(self.mf, {"query": "python type", "actor": "tester"})
         self.assertGreaterEqual(r["count"], 1)
         keys = set(r["results"][0].keys())
         self.assertNotIn("score_breakdown", keys)
@@ -79,7 +80,7 @@ class TestMCPExplain(unittest.TestCase, _MFMixin):
     def test_explain_on_returns_breakdown(self):
         """explain=True：每条结果携带得分分解（含 winner 与 final）"""
         from mindforge.mcp.server import h_memory_search
-        r = h_memory_search(self.mf, {"query": "python type", "explain": True})
+        r = h_memory_search(self.mf, {"query": "python type", "actor": "tester", "explain": True})
         self.assertGreaterEqual(r["count"], 1)
         item = r["results"][0]
         self.assertIn("score_breakdown", item)
@@ -106,7 +107,7 @@ class TestMCPExplain(unittest.TestCase, _MFMixin):
     def test_explain_non_bool_coerced_off(self):
         """explain 传非布尔值：按 false 处理（类型安全，不炸）"""
         from mindforge.mcp.server import h_memory_search
-        r = h_memory_search(self.mf, {"query": "python", "explain": "yes"})
+        r = h_memory_search(self.mf, {"query": "python", "actor": "tester", "explain": "yes"})
         self.assertGreaterEqual(r["count"], 0)
         if r["results"]:
             self.assertNotIn("score_breakdown", r["results"][0])

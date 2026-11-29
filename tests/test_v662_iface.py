@@ -270,13 +270,15 @@ class TestDaemonIface(unittest.TestCase):
         r = subprocess.run(
             [sys.executable, "-c",
              _ENC_DB_SETUP.format(repo=_REPO, db=enc_db, key=enc_key)],
-            capture_output=True, text=True, encoding="utf-8", timeout=180)
+            capture_output=True, text=True, encoding="utf-8",
+            env={**os.environ, "PYTHONUTF8": "1"}, timeout=180)
         self.assertIn("ENCDB-OK", r.stdout, "加密库初始化失败: " + r.stderr[-500:])
         proc = subprocess.Popen(
             [sys.executable, "-c",
              _DAEMON_LAUNCH.format(repo=_REPO, db=enc_db, key=enc_key)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8")
+            text=True, encoding="utf-8",
+            env={**os.environ, "PYTHONUTF8": "1"})
         try:
             out, err = proc.communicate(input="", timeout=120)
         finally:

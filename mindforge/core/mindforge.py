@@ -232,7 +232,7 @@ class MindForge:
         # 用户 key 可能仍在旧默认位置（cwd 下 ./data/.key）。新路径不存在
         # 而旧路径存在时，自动沿用旧路径（保证升级后老库可解密）并给出
         # 迁移指引——只读沿用，不做静默移动（move 让用户显式决定）。
-        if not key_file.exists():
+        if not key_file.exists() and not self.config.key_file_explicit:
             legacy = Path.cwd() / "data" / ".key"
             if legacy.exists() and legacy != key_file:
                 logger.warning(
@@ -290,7 +290,8 @@ class MindForge:
         """懒加载 MemoryCompressor（v6.3.5 接线）"""
         if getattr(self, "_compressor", None) is None:
             from mindforge.modules.memory_compressor import MemoryCompressor
-            self._compressor = MemoryCompressor(self._storage, self._index)
+            self._compressor = MemoryCompressor(
+                self._storage, self._index, authorize=self._authorized_memory)
         return self._compressor
 
     def _get_adaptive_engine(self):
@@ -304,7 +305,8 @@ class MindForge:
                           threshold: float = 0.75,
                           dry_run: bool = False,
                           categories: Optional[List[str]] = None,
-                          min_cluster_size: int = 3) -> dict:
+                          min_cluster_size: int = 3, actor: str = "",
+                          session_id: str = "") -> dict:
         """自动压缩相似记忆簇（v6.3.5）
 
         检测 TF-IDF 相似簇 → 生成摘要记忆 → 源标记 compressed_into
@@ -320,22 +322,49 @@ class MindForge:
             {"compressed_count", "clusters", "skipped_strict"}
         """
         self._require_ready()
-        return self._get_compressor().auto_compress(
-            threshold=threshold,
-            dry_run=dry_run,
-            categories=categories,
-            min_cluster_size=min_cluster_size,
-        )
+        if not actor:
+            return self._get_compressor().auto_compress(
+                threshold=threshold, dry_run=dry_run, categories=categories,
+                min_cluster_size=min_cluster_size)
+        from mindforge.core.indexer import IndexEngine
+        from mindforge.modules.memory_compressor import MemoryCompressor, _privacy_is_strict
+        entries = self._authorized_memories(
+            limit=10000, actor=actor, session_id=session_id)
+        index = IndexEngine(db_path=self.config.db_path)
+        for entry in entries:
+            if _privacy_is_strict(entry) or entry.category == "trash":
+                continue
+            if (entry.metadata or {}).get("compressed_into"):
+                continue
+            content = self._storage._plaintext_for_index(entry)
+            if content:
+                index.index_memory(entry.id, content)
+        compressor = MemoryCompressor(
+            self._storage, index, authorize=self._authorized_memory)
+        return compressor.auto_compress(
+            threshold=threshold, dry_run=dry_run, categories=categories,
+            min_cluster_size=min_cluster_size, actor=actor,
+            session_id=session_id)
 
-    def list_compressions(self) -> List[dict]:
+    def list_compressions(self, actor: str = "",
+                          session_id: str = "") -> List[dict]:
         """列出全部压缩簇（v6.3.5）"""
         self._require_ready()
-        return self._get_compressor().list_compressions()
+        clusters = self._get_compressor().list_compressions(actor, session_id)
+        return clusters
 
-    def decompress_cluster(self, cluster_id: str) -> dict:
+    def decompress_cluster(self, cluster_id: str, actor: str = "",
+                           session_id: str = "") -> dict:
         """解压指定簇：源恢复独立召回，摘要级联删除（v6.3.5）"""
         self._require_ready()
-        return self._get_compressor().decompress(cluster_id)
+        if actor:
+            cluster = next((item for item in self.list_compressions(actor, session_id)
+                            if item["cluster_id"] == cluster_id), None)
+            if cluster is None:
+                return {"decompressed": False, "restored_count": 0,
+                        "error": "压缩簇不存在或无权访问"}
+        return self._get_compressor().decompress(
+            cluster_id, actor=actor, session_id=session_id)
 
     def adaptive_search(self,
                         query: str,
@@ -540,7 +569,9 @@ class MindForge:
             )
 
         # v6.6.1（缺陷 #1 收尾）：rekey 崩溃窗口残留恢复
-        self._maybe_recover_rekey(password)
+        from .filelock import exclusive_file_lock
+        with exclusive_file_lock(Path(str(self.config.key_file) + ".lock")):
+            self._maybe_recover_rekey(password)
 
         engine = _init_engine(password, self.config.key_file)
         self._encryption = engine
@@ -597,7 +628,9 @@ class MindForge:
         if self._pending_encryption:
             raise SecurityError("加密引擎未初始化，请先调用 init_with_password()")
 
-        with self._rekey_lock:
+        from .filelock import exclusive_file_lock
+        with self._rekey_lock, exclusive_file_lock(
+                Path(str(self.config.key_file) + ".lock")):
             return self._rekey_locked(old_password, new_password, new_iterations)
 
     def _rekey_locked(self, old_password: str, new_password: str,
@@ -909,7 +942,8 @@ class MindForge:
             self._kg = KnowledgeGraph(storage=self._storage, auto_load=True)
         return self._kg
 
-    def extract_graph(self, memory_id: str = "", content: str = "") -> Dict[str, Any]:
+    def extract_graph(self, memory_id: str = "", content: str = "",
+                      actor: str = "", session_id: str = "") -> Dict[str, Any]:
         """显式触发知识图谱抽取（v5.7.9）。
 
         - memory_id 指定：从存储读取该记忆内容并抽取入图（STRICT 隐私跳过）；
@@ -922,9 +956,11 @@ class MindForge:
             # v6.5.7：内部管线读取不触发 auto-expire——add 流程的自动
             # 建图会立即 get_memory，若条目带过去 expires_at 会被提前
             # 移入回收站（TTL 语义破坏：list_expired/purge_expired 全空）
-            entry = self._storage.get_memory(memory_id, _auto_expire=False)
+            entry = (self._authorized_memory(memory_id, actor, session_id)
+                     if actor else self._storage.get_memory(
+                         memory_id, _auto_expire=False))
             if entry is None:
-                raise ValueError(f"记忆不存在: {memory_id}")
+                raise ValueError(f"记忆不存在或无权访问: {memory_id}")
             if str(getattr(entry, "privacy", "")) in ("PrivacyLevel.STRICT", "STRICT"):
                 return {**stats, "skipped": "strict_privacy", "memory_id": memory_id}
             entities, relations = kg.process_memory(memory_id, entry.content)
@@ -939,54 +975,135 @@ class MindForge:
             stats["relations_added"] = len(relations)
             stats["memory_processed"] = 1
         else:
-            conn = self._storage._get_conn()
-            rows = conn.execute(
-                "SELECT id, content FROM memories "
-                "WHERE content IS NOT NULL AND content != '' "
-                "ORDER BY created_at"
-            ).fetchall()
-            for mid, mcontent in rows:
+            candidates = (self._authorized_memories(
+                limit=10000, actor=actor, session_id=session_id) if actor
+                else self._storage.list_memories(limit=10000))
+            for m_entry in candidates:
+                mid = m_entry.id
+                mcontent = m_entry.content or ""
                 try:
-                    m_entry = self._storage.get_memory(mid)
-                    if m_entry is not None and str(getattr(m_entry, "privacy", "")) in ("PrivacyLevel.STRICT", "STRICT"):
+                    if str(getattr(m_entry, "privacy", "")) in ("PrivacyLevel.STRICT", "STRICT"):
                         continue
-                    entities, relations = kg.process_memory(mid, mcontent or "")
+                    entities, relations = kg.process_memory(mid, mcontent)
                     stats["entities_added"] += len(entities)
                     stats["relations_added"] += len(relations)
                     stats["memory_processed"] += 1
                     if entities or relations:
-                        self._storage._add_audit("graph_extract", mid, "", "",
+                        self._storage._add_audit("graph_extract", mid, actor, session_id,
                                                  "", {"note": "knowledge graph bulk extract"})
                 except Exception as _kg_row_err:
                     logger.warning("图谱批量抽取失败 memory=%s: %s", mid, _kg_row_err)
         return stats
 
-    def graph_stats(self) -> Dict[str, Any]:
+    def _visible_graph_relations(self, actor: str = "",
+                                 session_id: str = ""):
+        if not actor:
+            return list(self._knowledge_graph.relations.values())
+        return [rel for rel in self._knowledge_graph.relations.values()
+                if rel.memory_ids and all(
+                    self._authorized_memory(mid, actor, session_id) is not None
+                    for mid in rel.memory_ids)]
+
+    def graph_stats(self, actor: str = "",
+                    session_id: str = "") -> Dict[str, Any]:
         """知识图谱统计（v5.7.9，含持久化恢复）"""
-        return self._knowledge_graph.get_entity_stats()
+        if not actor:
+            return self._knowledge_graph.get_entity_stats()
+        relations = self._visible_graph_relations(actor, session_id)
+        entity_ids = {eid for rel in relations
+                      for eid in (rel.from_entity, rel.to_entity)}
+        by_type: Dict[str, int] = {}
+        for rel in relations:
+            by_type[rel.relation_type] = by_type.get(rel.relation_type, 0) + 1
+        return {"total_entities": len(entity_ids),
+                "total_relations": len(relations),
+                "relation_types": by_type}
 
-    def graph_related(self, entity: str, depth: int = 2, max_results: int = 20) -> List[Tuple[str, str, float]]:
-        """查询与实体相关的实体（BFS，v5.7.9）"""
-        return self._knowledge_graph.get_related_entities(entity, depth=depth, max_results=max_results)
-
-    def graph_path(self, from_name: str, to_name: str, max_depth: int = 3) -> Optional[Dict[str, Any]]:
-        """查询两实体间路径（v5.7.9）"""
-        path = self._knowledge_graph.find_path(from_name, to_name, max_depth=max_depth)
-        if path is None:
-            return None
-        return {"entities": list(path.entities), "relations": list(path.relations),
-                "total_weight": float(path.total_weight)}
-
-    def graph_entities(self, limit: int = 50) -> List[Dict[str, Any]]:
-        """列出图谱实体（v5.7.9）"""
+    def graph_related(self, entity: str, depth: int = 2, max_results: int = 20,
+                      actor: str = "", session_id: str = "") -> List[Tuple[str, str, float]]:
+        """查询与实体相关的实体（仅遍历当前调用者可见的关系）。"""
+        from collections import deque
         kg = self._knowledge_graph
+        start = next((e for e in kg.entities.values()
+                      if e.name.lower() == entity.lower()), None)
+        if start is None:
+            return []
+        relations = self._visible_graph_relations(actor, session_id)
+        adjacency: Dict[str, List[Tuple[str, float]]] = {}
+        for rel in relations:
+            adjacency.setdefault(rel.from_entity, []).append(
+                (rel.to_entity, float(rel.weight)))
+            adjacency.setdefault(rel.to_entity, []).append(
+                (rel.from_entity, float(rel.weight)))
+        queue = deque([(start.id, 0, 1.0)])
+        visited = {start.id}
+        results = []
+        while queue and len(results) < max(1, min(100, int(max_results))):
+            eid, level, weight = queue.popleft()
+            if level >= max(1, min(10, int(depth))):
+                continue
+            for next_id, rel_weight in adjacency.get(eid, []):
+                if next_id in visited:
+                    continue
+                visited.add(next_id)
+                next_entity = kg.entities.get(next_id)
+                if next_entity is not None:
+                    results.append((next_entity.name, next_entity.entity_type,
+                                    weight * rel_weight))
+                queue.append((next_id, level + 1, weight * rel_weight))
+        return results
+
+    def graph_path(self, from_name: str, to_name: str, max_depth: int = 3,
+                   actor: str = "", session_id: str = "") -> Optional[Dict[str, Any]]:
+        """查询两实体间路径（仅使用当前调用者可见的关系）。"""
+        from collections import deque
+        kg = self._knowledge_graph
+        start = next((e for e in kg.entities.values()
+                      if e.name.lower() == from_name.lower()), None)
+        target = next((e for e in kg.entities.values()
+                       if e.name.lower() == to_name.lower()), None)
+        if start is None or target is None:
+            return None
+        adjacency: Dict[str, List[Tuple[str, str, float]]] = {}
+        for rel in self._visible_graph_relations(actor, session_id):
+            adjacency.setdefault(rel.from_entity, []).append(
+                (rel.to_entity, rel.id, float(rel.weight)))
+            adjacency.setdefault(rel.to_entity, []).append(
+                (rel.from_entity, rel.id, float(rel.weight)))
+        queue = deque([(start.id, [start.id], [], 1.0)])
+        visited = {start.id}
+        while queue:
+            eid, entities, relations, weight = queue.popleft()
+            if eid == target.id:
+                return {"entities": [kg.entities[x].name for x in entities],
+                        "relations": relations, "total_weight": weight}
+            if len(entities) - 1 >= max(1, min(10, int(max_depth))):
+                continue
+            for next_id, rid, rel_weight in adjacency.get(eid, []):
+                if next_id not in visited:
+                    visited.add(next_id)
+                    queue.append((next_id, entities + [next_id],
+                                  relations + [rid], weight * rel_weight))
+        return None
+
+    def graph_entities(self, limit: int = 50, actor: str = "",
+                       session_id: str = "") -> List[Dict[str, Any]]:
+        """列出当前调用者可见的图谱实体。"""
+        relations = self._visible_graph_relations(actor, session_id)
+        visible_ids = {eid for rel in relations
+                       for eid in (rel.from_entity, rel.to_entity)}
         out = []
-        for e in list(kg.entities.values())[:limit]:
+        for eid, e in self._knowledge_graph.entities.items():
+            if eid not in visible_ids:
+                continue
             out.append({"id": e.id, "name": e.name, "entity_type": e.entity_type,
                         "created_at": e.created_at})
+            if len(out) >= max(1, min(1000, int(limit))):
+                break
         return out
 
-    def export_graph(self, max_privacy: str = "INTERNAL") -> Dict[str, Any]:
+    def export_graph(self, max_privacy: str = "INTERNAL", actor: str = "",
+                     session_id: str = "") -> Dict[str, Any]:
         """导出知识图谱（v5.9.2 新增；v5.9.3 隐私过滤）
 
         返回节点（实体）与边（关系）的结构化 JSON，包含实体名/类型、
@@ -1019,7 +1136,10 @@ class MindForge:
 
         def _edge_allowed(r) -> bool:
             if not r.memory_ids:
-                return True  # 历史遗留无来源关联的边：无法判断，保留
+                return not actor
+            if actor and any(self._authorized_memory(
+                    mid, actor, session_id) is None for mid in r.memory_ids):
+                return False
             mx = 1
             for mid in r.memory_ids:
                 rank = level_rank.get(priv_map.get(mid, "INTERNAL"), 1)
@@ -1076,7 +1196,8 @@ class MindForge:
             return None
         # v5.6.2 安全修复：隐私访问控制
         ok, _reason = self.privacy_engine.check_access(entry, actor, session_id)
-        if not ok:
+        if not ok or not self._compression_summary_accessible(
+                entry, actor, session_id):
             return None
         # v6.6.1 修复（缺陷 #2）：门面主读取路径不解密——encrypted=True
         # 时 mf.get(id) 返回 content=''（storage._row_to_entry 只回填
@@ -1162,7 +1283,8 @@ class MindForge:
                 if entry is None:
                     continue
                 ok, _ = self.privacy_engine.check_access(entry, agent_id, session_id)
-                if ok:
+                if ok and self._compression_summary_accessible(
+                        entry, agent_id, session_id):
                     visible.append(chunk)
 
             if (max_results == 0 or len(visible) >= max_results
@@ -1510,12 +1632,138 @@ class MindForge:
                 ok, _reason = engine.check_access(entry, actor, session_id)
             except Exception:
                 ok = False  # fail-closed：检查失败即视为无权访问
-            if ok:
+            if ok and self._compression_summary_accessible(
+                    entry, actor, session_id):
                 allowed.append(entry)
         return allowed
 
+    def _authorized_memory(self, memory_id: str, actor: str = "",
+                           session_id: str = ""):
+        """Return a memory only when the caller may access it."""
+        return self.get(memory_id, actor=actor, session_id=session_id)
+
+    def _can_change_shared_memory(self, memory_id: str, actor: str = "",
+                                  session_id: str = "") -> bool:
+        """共享冲突变更权：可读之后，还须所有者或显式写授权。"""
+        actor = str(actor or "").strip()
+        session_id = str(session_id or "").strip()
+        if not actor:
+            return False
+        entry = self._authorized_memory(memory_id, actor, session_id)
+        if entry is None:
+            return False
+
+        metadata = getattr(entry, "metadata", None)
+        meta_owner = metadata.get("owner", "") if isinstance(metadata, dict) else ""
+        owners = {
+            str(getattr(entry, "source_agent", "") or "").strip(),
+            str(meta_owner or "").strip(),
+        }
+        owners.discard("")
+        if actor in owners:
+            return True
+
+        # PRIVATE/STRICT 的显式 write 授权属于共享写权限；read 授权不能
+        # 被提升为冲突解决/关闭权限。
+        try:
+            import time as _time
+            row = self._storage._get_conn().execute(
+                "SELECT 1 FROM access_grants"
+                " WHERE memory_id = ? AND grantee = ?"
+                " AND LOWER(access_level) IN ('write', 'read_write', 'admin', '*')"
+                " AND (expires_at IS NULL OR expires_at <= 0 OR expires_at > ?)"
+                " LIMIT 1",
+                (memory_id, actor, _time.time()),
+            ).fetchone()
+            if row is not None:
+                return True
+        except Exception as _grant_err:
+            logger.debug("共享写授权检查失败: %s", _grant_err)
+
+        # 联邦共享以 ACL write 为准；read-only 共享或默认拒绝均不能变更。
+        try:
+            peer_trust = None
+            federated = getattr(self, "_federated", None)
+            peer = (getattr(federated, "peers", None) or {}).get(actor)
+            if peer is not None:
+                peer_trust = getattr(peer, "trust_level", None)
+            decision = self.federated_acl.check_access(
+                peer_id=actor,
+                memory_id=memory_id,
+                operation="write",
+                peer_trust=peer_trust,
+                memory_category=getattr(entry, "category", None),
+                memory_tags=list(getattr(entry, "tags", None) or []),
+            )
+            return bool(decision and decision.get("allowed"))
+        except Exception as _acl_err:
+            logger.debug("共享 ACL 写权限检查失败: %s", _acl_err)
+            return False
+
+    def _authorized_trashed_memory(self, memory_id: str, actor: str = "",
+                                   session_id: str = "") -> bool:
+        if not self._storage.is_in_trash(memory_id):
+            return False
+        if not actor:
+            return True
+        row = self._storage._get_conn().execute(
+            "SELECT * FROM memories WHERE id = ? AND category = 'trash'",
+            (memory_id,)).fetchone()
+        if row is None:
+            return False
+        entry = self._storage._row_to_entry(row)
+        ok, _reason = self.privacy_engine.check_access(entry, actor, session_id)
+        return ok
+
+    def _compression_summary_accessible(self, entry, actor: str = "",
+                                        session_id: str = "") -> bool:
+        """历史压缩摘要按源所有权链路兜底，不信任摘要自身的旧隐私值。
+
+        旧版本把 PRIVATE 源复制到默认 INTERNAL 摘要；同会话跨 actor 仍可
+        读到摘要。这里要求显式身份必须能读取全部源，源缺失/映射损坏时
+        fail-closed。本机无身份调用保持原有管理语义。
+        """
+        metadata = getattr(entry, "metadata", None)
+        if not isinstance(metadata, dict) or not metadata.get("is_compression_summary"):
+            return True
+        if not actor and not session_id:
+            return True
+        cluster_id = metadata.get("cluster_id")
+        if not cluster_id:
+            return False
+        try:
+            row = self._storage._get_conn().execute(
+                "SELECT source_ids FROM compressions WHERE cluster_id = ?",
+                (cluster_id,)).fetchone()
+            source_ids = json.loads(row[0]) if row else []
+        except Exception:
+            return False
+        if not isinstance(source_ids, list) or not source_ids:
+            return False
+        return all(self._authorized_memory(mid, actor, session_id) is not None
+                   for mid in source_ids)
+
+    def _authorized_memories(self, category: Optional[str] = None,
+                             limit: int = 10000, actor: str = "",
+                             session_id: str = "") -> List[Any]:
+        """Page through storage before filtering so private rows do not consume the limit."""
+        allowed: List[Any] = []
+        offset = 0
+        target = max(1, int(limit))
+        while len(allowed) < target:
+            rows = self._storage.list_memories(
+                category=category, limit=500, offset=offset,
+                sort_by="created_at", sort_order="asc")
+            if not rows:
+                break
+            offset += len(rows)
+            allowed.extend(self._filter_by_privacy(rows, actor, session_id))
+        return allowed[:target]
+
     def star(self, memory_id: str, actor: str = "", session_id: str = "") -> bool:
         """收藏记忆（加星标）"""
+        if actor and self._authorized_memory(memory_id, actor, session_id) is None:
+            return False
         return self._storage.update_memory(
             entry_id=memory_id,
             starred=True,
@@ -1525,6 +1773,8 @@ class MindForge:
 
     def unstar(self, memory_id: str, actor: str = "", session_id: str = "") -> bool:
         """取消收藏（取消星标）"""
+        if actor and self._authorized_memory(memory_id, actor, session_id) is None:
+            return False
         return self._storage.update_memory(
             entry_id=memory_id,
             starred=False,
@@ -1660,12 +1910,7 @@ class MindForge:
         返回在 timestamp（默认当前时间）处于有效窗口的记忆，并执行隐私过滤。
         """
         entries = self._storage.valid_at(timestamp=timestamp, category=category, limit=limit)
-        result = []
-        for e in entries:
-            ok, _reason = self.privacy_engine.check_access(e, actor, session_id)
-            if ok:
-                result.append(e)
-        return result
+        return self._filter_by_privacy(entries, actor, session_id)
 
     def gdpr_report(self) -> Dict[str, Any]:
         """GDPR 数据合规报告（v5.7.6 新增）"""
@@ -1731,12 +1976,22 @@ class MindForge:
         return self._storage.expire_memory(memory_id, actor, session_id)
 
     def reconcile_conflicts(self, memory_ids: Optional[List[str]] = None,
-                            auto: bool = True) -> Dict[str, Any]:
+                            auto: bool = True, actor: str = "",
+                            session_id: str = "") -> Dict[str, Any]:
         """冲突自动调和（Bi-temporal 版，v5.7.7 新增）
 
         keep_newer / keep_higher_importance 自动关闭旧事实有效窗口；
         merge / review_needed 归入 needs_review 供人工确认。
         """
+        if actor:
+            requested = (list(memory_ids) if memory_ids is not None else
+                         [entry.id for entry in self._authorized_memories(
+                             limit=10000, actor=actor, session_id=session_id)])
+            memory_ids = [mid for mid in requested
+                          if self._can_change_shared_memory(
+                              mid, actor, session_id)]
+            if not memory_ids:
+                return {"reconciled": [], "needs_review": []}
         return self._storage.reconcile_conflicts(memory_ids, auto)
 
     def connector_ingest(self, connector: str, source: str, **kwargs) -> Dict[str, Any]:
@@ -1746,12 +2001,19 @@ class MindForge:
             connector: 连接器名（json / csv / markdown / file / url）
             source: 数据源（文件路径或 URL）
         """
-        from mindforge.modules.connectors import get_connector, list_connector_names
+        from mindforge.modules.connectors import (
+            _allow_external_paths, get_connector, list_connector_names,
+        )
         cls = get_connector(connector)
         if cls is None:
             raise ValueError(
                 f"未知连接器: {connector}（可用: {', '.join(list_connector_names())}）")
-        result = cls().ingest(self, source, **kwargs)
+        allow_external = kwargs.pop("allow_external_paths", False)
+        token = _allow_external_paths.set(bool(allow_external))
+        try:
+            result = cls().ingest(self, source, **kwargs)
+        finally:
+            _allow_external_paths.reset(token)
         self._storage._add_audit("connector_ingest", "", "connector", "", "",
                                  details={"connector": connector, "source": str(source)[:300],
                                           "stats": result})
@@ -1763,15 +2025,9 @@ class MindForge:
         # v5.6.2 安全修复：隐私访问控制
         entry = self._storage.get_memory(memory_id, actor, session_id)
         if entry is None:
-            # v6.4.6 fix: 硬删已软删（trash）条目的数据主权路径。get_memory
-            # 过滤 trash 条目，此前 delete(hard_delete=True) 对回收站内容
-            # 静默返回 False（CLI 显示「记忆不存在」，误导用户以为已彻底
-            # 清除，物理数据实际仍在库中）。GDPR erase 语义（storage 权利
-            # 清单 2122 行）要求：能软删活条目，就必须能物理清除其 trash
-            # 态。隐私读检查不适用此分支——内容已在 trash，仅物理清除；
-            # storage.delete_memory 自带审计写入（v5.6.1 同事务）。
+            # 回收站条目仍需通过隐私检查，才能执行物理清除。
             if hard_delete:
-                if self._storage.is_in_trash(memory_id):
+                if self._authorized_trashed_memory(memory_id, actor, session_id):
                     success = self._storage.delete_memory(
                         memory_id, actor, session_id, hard_delete=True)
                     if success:
@@ -1796,6 +2052,8 @@ class MindForge:
         
         v5.5.1 fix: 恢复后重建索引，使记忆重新可被搜索到
         """
+        if not self._authorized_trashed_memory(memory_id, actor, session_id):
+            return False
         success = self._storage.restore_memory(memory_id, actor, session_id)
         if success:
             try:
@@ -2199,9 +2457,42 @@ class MindForge:
         """
         return self._storage.summarize(category=category, group_by=group_by)
 
-    def stats(self) -> dict:
-        """获取统计信息"""
-        return self._storage.get_stats()
+    def stats(self, actor: str = "", session_id: str = "") -> dict:
+        """获取全局统计；带 actor 时仅统计当前调用者可见记忆。"""
+        if not actor:
+            return self._storage.get_stats()
+        entries = self._authorized_memories(
+            limit=10000, actor=actor, session_id=session_id)
+        by_privacy: Dict[str, int] = {}
+        by_layer: Dict[str, int] = {}
+        by_importance: Dict[str, int] = {}
+        categories: Dict[str, int] = {}
+        tags: Dict[str, int] = {}
+        starred = 0
+        pinned = 0
+        for entry in entries:
+            privacy = getattr(entry.privacy, "value", str(entry.privacy))
+            layer = getattr(entry.layer, "value", str(entry.layer))
+            importance = getattr(entry.importance, "value", str(entry.importance))
+            by_privacy[privacy] = by_privacy.get(privacy, 0) + 1
+            by_layer[layer] = by_layer.get(layer, 0) + 1
+            by_importance[importance] = by_importance.get(importance, 0) + 1
+            category = entry.category or "general"
+            categories[category] = categories.get(category, 0) + 1
+            starred += int(bool(entry.starred))
+            pinned += int(bool(entry.pinned))
+            for tag in entry.tags or []:
+                tags[tag] = tags.get(tag, 0) + 1
+        top_categories = dict(sorted(
+            categories.items(), key=lambda item: (-item[1], item[0]))[:10])
+        top_tags = dict(sorted(
+            tags.items(), key=lambda item: (-item[1], item[0]))[:10])
+        return {
+            "total": len(entries), "trash_count": 0, "db_size_bytes": 0,
+            "by_privacy": by_privacy, "by_layer": by_layer,
+            "by_importance": by_importance, "top_categories": top_categories,
+            "starred_count": starred, "pinned_count": pinned, "top_tags": top_tags,
+        }
 
     def memory_health_dashboard(self) -> Dict[str, Any]:
         """记忆健康仪表盘（v5.7.0 新增）
@@ -3255,6 +3546,13 @@ class MindForge:
         Returns:
             合并后的目标记忆条目，失败返回 None
         """
+        if actor:
+            source = self._authorized_memory(source_id, actor, session_id)
+            target = self._authorized_memory(target_id, actor, session_id)
+            if source is None or target is None:
+                return None
+            if source.source_agent != target.source_agent:
+                return None
         result = self._storage.merge_memories(source_id, target_id, actor, session_id)
         if result:
             # 更新内存索引
@@ -5144,63 +5442,10 @@ class MindForge:
 
     # ===== v5.3.7 新增 =====
 
-    def memory_importance(self,
-                          agent_id: str,
-                          days: int = 30) -> Dict[str, Any]:
-        """记忆重要度分析（v5.3.7 新增）
-
-        分析 Agent 记忆的重要度分布趋势、重要度漂移、
-        低估/高估记忆识别，并给出动态重评估建议。
-        参考 Mem0 的动态记忆评分机制，基于使用模式重评估。
-
-        Args:
-            agent_id: Agent ID
-            days: 回溯窗口天数（1-365）
-
-        Returns:
-            重要度分布、漂移分析、低估/高估记忆、重评估建议
-        """
-        if not agent_id or not isinstance(agent_id, str):
-            return {"error": "Agent ID 不能为空"}
-        import unicodedata
-        agent_id = "".join(c for c in agent_id[:128]
-                           if unicodedata.category(c)[0] != "C" or c in "\n\r\t")
-        days = max(1, min(365, int(days)))
-        return self._storage.memory_importance(agent_id, days)
-
-    def memory_context(self,
-                       agent_id: str,
-                       query: str,
-                       max_tokens: int = 4000) -> Dict[str, Any]:
-        """上下文记忆注入（v5.3.7 新增）
-
-        给定查询，选择并格式化最相关的记忆以适配 LLM 提示词的
-        token 预算。参考 Letta 的上下文窗口管理，将召回记忆
-        格式化为可直接注入的上下文字符串。
-
-        Args:
-            agent_id: Agent ID
-            query: 查询文本
-            max_tokens: token 预算上限（500-32000）
-
-        Returns:
-            格式化上下文字符串、包含记忆数、token 估计、排除数
-        """
-        if not agent_id or not isinstance(agent_id, str):
-            return {"error": "Agent ID 不能为空"}
-        if not query or not isinstance(query, str):
-            return {"error": "查询文本不能为空"}
-        import unicodedata
-        agent_id = "".join(c for c in agent_id[:128]
-                           if unicodedata.category(c)[0] != "C" or c in "\n\r\t")
-        query = "".join(c for c in query[:500]
-                        if unicodedata.category(c)[0] != "C" or c in "\n\r\t")
-        max_tokens = max(500, min(32000, int(max_tokens)))
-        return self._storage.memory_context(agent_id, query, max_tokens)
-
     def agent_emotion(self,
                      agent_id: str,
-                     days: int = 30) -> Dict[str, Any]:
+                     days: int = 30, actor: str = "",
+                     session_id: str = "") -> Dict[str, Any]:
         """Agent 情感追踪（v5.3.7 新增）
 
         基于记忆情感的时间追踪，构建情感时间线、情感转换、
@@ -5219,7 +5464,9 @@ class MindForge:
         agent_id = "".join(c for c in agent_id[:128]
                            if unicodedata.category(c)[0] != "C" or c in "\n\r\t")
         days = max(1, min(365, int(days)))
-        return self._storage.agent_emotion(agent_id, days)
+        return self._storage.agent_emotion(
+            agent_id, days, actor=actor, session_id=session_id,
+            authorizer=self._authorized_memory)
 
     def drama_genre_trend(self,
                           days: int = 90) -> Dict[str, Any]:
@@ -5293,24 +5540,8 @@ class MindForge:
 
     # ===== v5.4.1 新增能力包装 =====
 
-    def memory_reflection(self,
-                          agent_id: str,
-                          days: int = 30) -> Dict[str, Any]:
-        """记忆反思（v5.4.1 新增）
-
-        对时间窗口内的 Agent 记忆做元认知反思：主题分布、情感基调、
-        关键经验、焦点漂移与结构化反思报告。
-
-        Args:
-            agent_id: Agent ID
-            days: 回溯窗口天数（1-365）
-        """
-        if not agent_id or not isinstance(agent_id, str):
-            return {"error": "Agent ID 不能为空"}
-        days = max(1, min(365, int(days)))
-        return self._storage.memory_reflection(agent_id, days)
-
-    def memory_lineage(self, memory_id: str) -> Dict[str, Any]:
+    def memory_lineage(self, memory_id: str, actor: str = "",
+                       session_id: str = "") -> Dict[str, Any]:
         """记忆血缘/溯源追踪（v5.4.1 新增）
 
         追踪单条记忆的完整来源脉络：基础快照、版本历史、关联链接、
@@ -5321,27 +5552,9 @@ class MindForge:
         """
         if not memory_id or not isinstance(memory_id, str):
             return {"error": "记忆 ID 不能为空"}
+        if actor and self._authorized_memory(memory_id, actor, session_id) is None:
+            return {"error": "记忆不存在或无权访问"}
         return self._storage.memory_lineage(memory_id)
-
-    def memory_reinforce(self,
-                         agent_id: str,
-                         days: int = 90,
-                         limit: int = 10) -> Dict[str, Any]:
-        """记忆强化候选（v5.4.1 新增）
-
-        前瞻性识别「高价值但正在衰减」的记忆，输出强化候选排序、
-        原因与推荐动作。
-
-        Args:
-            agent_id: Agent ID
-            days: 回溯窗口天数（1-365）
-            limit: 返回候选数量上限（1-50）
-        """
-        if not agent_id or not isinstance(agent_id, str):
-            return {"error": "Agent ID 不能为空"}
-        days = max(1, min(365, int(days)))
-        limit = max(1, min(50, int(limit)))
-        return self._storage.memory_reinforce(agent_id, days, limit)
 
     def drama_plot_thread(self, drama_id: str) -> Dict[str, Any]:
         """剧情线索/伏笔追踪（v5.4.1 新增）
@@ -5783,19 +5996,35 @@ class MindForge:
         """保存记忆历史版本（v5.2.7 新增）"""
         return self._storage.save_version(memory_id, content, category, tags, importance, actor)
 
-    def list_versions(self, memory_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+    def list_versions(self, memory_id: str, limit: int = 50,
+                      actor: str = "", session_id: str = "") -> List[Dict[str, Any]]:
         """列出记忆的所有历史版本（v5.2.7 新增）"""
+        if actor and self._authorized_memory(memory_id, actor, session_id) is None:
+            return []
         return self._storage.list_versions(memory_id, limit)
 
-    def get_version(self, version_id: str) -> Optional[Dict[str, Any]]:
+    def get_version(self, version_id: str, actor: str = "",
+                    session_id: str = "") -> Optional[Dict[str, Any]]:
         """获取指定版本详情（v5.2.7 新增）"""
-        return self._storage.get_version(version_id)
+        version = self._storage.get_version(version_id)
+        if version and actor and self._authorized_memory(
+                version["memory_id"], actor, session_id) is None:
+            return None
+        return version
 
-    def rollback_to_version(self, version_id: str, actor: str = "") -> Dict[str, Any]:
+    def rollback_to_version(self, version_id: str, actor: str = "",
+                            session_id: str = "") -> Dict[str, Any]:
         """回滚记忆到指定历史版本（v5.2.7 新增）"""
+        version = self._storage.get_version(version_id)
+        if not version:
+            return {"success": False, "error": "版本不存在"}
+        if actor and self._authorized_memory(
+                version["memory_id"], actor, session_id) is None:
+            return {"success": False, "error": "无权限访问该记忆"}
         return self._storage.rollback_to_version(version_id, actor)
 
-    def memory_diff(self, version_id_a: str, version_id_b: str) -> Dict[str, Any]:
+    def memory_diff(self, version_id_a: str, version_id_b: str,
+                    actor: str = "", session_id: str = "") -> Dict[str, Any]:
         """对比两个记忆版本的差异（v5.5.8 新增）
 
         比较两个历史版本的内容、分类、标签和重要度，
@@ -5814,6 +6043,11 @@ class MindForge:
             return {"error": f"版本 {version_id_a} 不存在"}
         if not ver_b:
             return {"error": f"版本 {version_id_b} 不存在"}
+        if actor:
+            for version in (ver_a, ver_b):
+                if self._authorized_memory(
+                        version["memory_id"], actor, session_id) is None:
+                    return {"error": "无权限访问该记忆版本"}
 
         changes: Dict[str, Any] = {}
 
@@ -5893,7 +6127,10 @@ class MindForge:
         """
         if self._multi_agent is None:
             from mindforge.modules.multi_agent import MultiAgentMemoryManager
-            self._multi_agent = MultiAgentMemoryManager(self._storage)
+            self._multi_agent = MultiAgentMemoryManager(
+                self._storage,
+                authorizer=lambda memory_id, actor: self._authorized_memory(
+                    memory_id, actor))
         return self._multi_agent
 
     @property
@@ -5905,7 +6142,8 @@ class MindForge:
         """
         if self._memory_preview is None:
             from mindforge.modules.v6 import MemoryPreviewPort
-            self._memory_preview = MemoryPreviewPort(self._storage)
+            self._memory_preview = MemoryPreviewPort(
+                self._storage, authorize=self._authorized_memory)
         return self._memory_preview
 
     def v6_status(self) -> Dict[str, Any]:
@@ -5947,7 +6185,7 @@ class MindForge:
         cap = cap_map[capability]
         if cap is V6Capability.MULTI_AGENT_COLLABORATION:
             return get_v6_port(cap, self.multi_agent)
-        return get_v6_port(cap, self._storage)
+        return get_v6_port(cap, self._storage, authorize=self._authorized_memory)
 
     # ===== 联邦记忆细粒度 ACL / 共享冲突解决（v5.4.2）=====
 
@@ -5972,7 +6210,11 @@ class MindForge:
         """
         if self._share_conflict is None:
             from mindforge.modules.share_conflict import SharedConflictResolver
-            self._share_conflict = SharedConflictResolver(self._storage)
+            self._share_conflict = SharedConflictResolver(
+                self._storage,
+                authorize=self._authorized_memory,
+                authorize_change=self._can_change_shared_memory,
+            )
         return self._share_conflict
 
     @property
@@ -5989,6 +6231,7 @@ class MindForge:
                 storage=self._storage,
                 acl=self.federated_acl,
                 conflict_resolver=self.share_conflict,
+                memory_authorizer=self._authorized_memory,
             )
         return self._federated
 
@@ -6012,12 +6255,13 @@ class MindForge:
     def scan_conflicts(self,
                        category: Optional[str] = None,
                        limit: int = 500,
-                       apply_decay: bool = False) -> Dict[str, Any]:
+                       apply_decay: bool = False, actor: str = "",
+                       session_id: str = "") -> Dict[str, Any]:
         """扫描记忆中的矛盾（反义词/属性值/时间线）并可自动衰减（v5.3.9 新增）"""
         from mindforge.modules.conflict_detector import ConflictDetector
-        entries = self._storage.list_memories(
-            category=category, limit=max(1, min(5000, int(limit))), offset=0,
-        )
+        entries = self._authorized_memories(
+            category=category, limit=max(1, min(5000, int(limit))),
+            actor=actor, session_id=session_id)
         mem_dicts = []
         by_id: Dict[str, Dict[str, Any]] = {}
         for e in entries:
@@ -6035,6 +6279,10 @@ class MindForge:
         conflicts = detector.scan_memories(mem_dicts)
         actions = detector.plan_decay(conflicts, by_id)
         if apply_decay:
+            if actor:
+                actions = [act for act in actions
+                           if self._can_change_shared_memory(
+                               act.memory_id, actor, session_id)]
             applied = 0
             for act in actions:
                 try:
@@ -6059,12 +6307,13 @@ class MindForge:
     # --- 3. 记忆 → 技能转化 ---
     def extract_skills(self, category: Optional[str] = None,
                        limit: int = 2000,
-                       min_cluster_size: int = 2) -> Dict[str, Any]:
+                       min_cluster_size: int = 2, actor: str = "",
+                       session_id: str = "") -> Dict[str, Any]:
         """从记忆中抽取可复用的技能模板（v5.3.9 新增）"""
         from mindforge.modules.skill_extractor import SkillExtractor
-        entries = self._storage.list_memories(
-            category=category, limit=max(1, min(10000, int(limit))), offset=0,
-        )
+        entries = self._authorized_memories(
+            category=category, limit=max(1, min(10000, int(limit))),
+            actor=actor, session_id=session_id)
         mem_dicts = []
         for e in entries:
             mem_dicts.append({
@@ -6095,52 +6344,57 @@ class MindForge:
                           outcome: str = "success", duration_seconds: float = 0.0,
                           tags: Optional[List[str]] = None,
                           source_memory_ids: Optional[List[str]] = None,
-                          agent_id: str = "") -> Dict[str, Any]:
-        """记录一次任务经验（Case），供后续蒸馏为可复用技能（v5.8.0）"""
+                          agent_id: str = "", actor: str = "") -> Dict[str, Any]:
+        """记录一次当前 owner 的任务经验。"""
         if not isinstance(task, str) or not task.strip():
             raise ValueError("task 不能为空")
+        owner = actor or agent_id
         case = self._skill_store.record_case(
             task=task, content=content, result=result, outcome=outcome,
             duration_seconds=duration_seconds, tags=tags,
-            source_memory_ids=source_memory_ids, agent_id=agent_id)
+            source_memory_ids=source_memory_ids, agent_id=owner)
         self._storage._add_audit(
-            "experience_record", case.id, agent_id or "", "", "",
+            "experience_record", case.id, owner, "", "",
             {"note": f"task={str(task)[:80]}"})
         return case.to_dict()
 
-    def distill_skills(self, min_cluster_size: int = 2, max_skills: int = 50) -> Dict[str, Any]:
-        """从成功案例蒸馏技能模板并持久化（v5.8.0）"""
+    def distill_skills(self, min_cluster_size: int = 2, max_skills: int = 50,
+                       actor: str = "", session_id: str = "") -> Dict[str, Any]:
+        """从当前 owner 的成功案例蒸馏技能模板并持久化。"""
         stats = self._skill_store.distill(
             min_cluster_size=max(1, int(min_cluster_size)),
-            max_skills=max(1, min(500, int(max_skills))))
+            max_skills=max(1, min(500, int(max_skills))), actor=actor)
         self._storage._add_audit(
-            "experience_distill", "", "", "", "",
+            "experience_distill", "", actor, session_id, "",
             {"note": f"cases={stats['cases_processed']} saved={stats['skills_saved']}"})
         return stats
 
-    def skill_match(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
-        """按新任务匹配已存技能（触发词/标签/bigram，v5.8.0）"""
-        return self._skill_store.match_skills(query, limit=limit)
+    def skill_match(self, query: str, limit: int = 5,
+                    actor: str = "") -> List[Dict[str, Any]]:
+        """按新任务匹配当前 owner 的已存技能。"""
+        return self._skill_store.match_skills(query, limit=limit, actor=actor)
 
-    def skill_render(self, name: str, **kwargs) -> Optional[str]:
-        """用参数渲染技能为可执行流程（v5.8.0）"""
-        return self._skill_store.render_skill(name, **kwargs)
+    def skill_render(self, name: str, actor: str = "", **kwargs) -> Optional[str]:
+        """用参数渲染当前 owner 的技能。"""
+        return self._skill_store.render_skill(name, actor=actor, **kwargs)
 
-    def skill_stats(self) -> Dict[str, Any]:
-        """经验统计（案例/技能数，v5.8.0）"""
-        return self._skill_store.stats()
+    def skill_stats(self, actor: str = "") -> Dict[str, Any]:
+        """当前 owner 的经验统计。"""
+        return self._skill_store.stats(actor=actor)
 
-    def skill_list(self, limit: int = 50) -> List[Dict[str, Any]]:
-        """列出已存技能（v5.8.0）"""
-        return self._skill_store.list_skills(limit=limit)
+    def skill_list(self, limit: int = 50, actor: str = "",
+                   session_id: str = "") -> List[Dict[str, Any]]:
+        """列出当前 owner 的已存技能。"""
+        return self._skill_store.list_skills(limit=limit, actor=actor)
 
-    def skill_cases(self, limit: int = 100, outcome: str = "") -> List[Dict[str, Any]]:
-        """列出经验案例（v5.8.0）"""
-        return self._skill_store.list_cases(limit=limit, outcome=outcome)
+    def skill_cases(self, limit: int = 100, outcome: str = "", actor: str = "",
+                    session_id: str = "") -> List[Dict[str, Any]]:
+        """列出当前 owner 的经验案例。"""
+        return self._skill_store.list_cases(limit=limit, outcome=outcome, actor=actor)
 
-    def skill_case_delete(self, case_id: str) -> bool:
-        """删除经验案例（v5.8.0）"""
-        return self._skill_store.delete_case(case_id)
+    def skill_case_delete(self, case_id: str, actor: str = "") -> bool:
+        """删除当前 owner 的经验案例。"""
+        return self._skill_store.delete_case(case_id, actor=actor)
 
     # ------------------------------------------------------------------
     # v6.0.0 功能 1-8：一键导入 / 时间线 / 技能包 / 演变 / 结果学习 /
@@ -6162,18 +6416,28 @@ class MindForge:
                           actor=actor, session_id=session_id)
 
     def timeline_visual(self, category: str = None, layer: str = None,
-                        days: int = 365, limit: int = 20000) -> Dict[str, Any]:
-        """功能 2：记忆时间线可视化（聚合统计，不含明文，v6.0.0）"""
+                        days: int = 365, limit: int = 20000,
+                        actor: str = "", session_id: str = "") -> Dict[str, Any]:
+        """记忆时间线可视化；非空 actor 仅统计可见记忆。"""
         from mindforge.modules.timeline_viz import build_timeline_visual
-        return build_timeline_visual(self._storage, category=category,
-                                     layer=layer, days=days, limit=limit)
+        memories = None
+        graph_counts = None
+        if actor:
+            memories = self._authorized_memories(
+                category=category, limit=limit, actor=actor, session_id=session_id)
+            graph_counts = self.graph_stats(actor=actor, session_id=session_id)
+        return build_timeline_visual(
+            self._storage, category=category, layer=layer, days=days, limit=limit,
+            memories=memories, graph_counts=graph_counts)
 
     def skill_pack_export(self, names=None, include_cases: bool = True,
-                          max_cases: int = 200) -> Dict[str, Any]:
-        """功能 3：导出可分享技能包（v6.0.0）"""
+                          max_cases: int = 200, actor: str = "",
+                          session_id: str = "") -> Dict[str, Any]:
+        """导出当前 owner 的可分享技能包。"""
         from mindforge.modules.skill_pack import export_skill_pack
         return export_skill_pack(self._skill_store, names=names,
-                                 include_cases=include_cases, max_cases=max_cases)
+                                 include_cases=include_cases, max_cases=max_cases,
+                                 actor=actor)
 
     def skill_pack_validate(self, pack) -> Dict[str, Any]:
         """功能 3：校验技能包（v6.0.0）"""
@@ -6208,13 +6472,37 @@ class MindForge:
             reason=reason or self._auto_evolve_reason(content),
             actor=actor, session_id=session_id)
 
-    def list_evolutions(self, memory_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+    def list_evolutions(self, memory_id: str, limit: int = 50,
+                        actor: str = "", session_id: str = "") -> List[Dict[str, Any]]:
         """功能 4：查看记忆演变历史（v6.0.0）"""
+        if actor and self._authorized_memory(memory_id, actor, session_id) is None:
+            return []
         return self._storage.list_evolutions(memory_id, limit=limit)
 
-    def evolution_stats(self) -> Dict[str, Any]:
+    def evolution_stats(self, actor: str = "",
+                        session_id: str = "") -> Dict[str, Any]:
         """功能 4：记忆演变统计（v6.0.0）"""
-        return self._storage.evolution_stats()
+        stats = self._storage.evolution_stats()
+        if not actor:
+            return stats
+        conn = self._storage._get_conn()
+        rows = conn.execute(
+            "SELECT DISTINCT memory_id FROM memory_evolutions").fetchall()
+        allowed_ids = {row[0] for row in rows if self._authorized_memory(
+            row[0], actor, session_id) is not None}
+        evolutions = conn.execute(
+            "SELECT memory_id, reason FROM memory_evolutions").fetchall()
+        visible = [row for row in evolutions if row[0] in allowed_ids]
+        reasons: Dict[str, int] = {}
+        for _mid, reason in visible:
+            key = (reason or "")[:50] or "(无原因)"
+            reasons[key] = reasons.get(key, 0) + 1
+        return {
+            "total_evolutions": len(visible),
+            "memories_evolved": len(allowed_ids),
+            "top_reasons": [{"reason": key, "count": count} for key, count in
+                            sorted(reasons.items(), key=lambda item: -item[1])[:10]],
+        }
 
     # -- 功能 5：按结果学习的记忆（v6.0.0） --
     def learn_from_outcome(self, memory_id: str, outcome: str = "success",
@@ -6225,13 +6513,38 @@ class MindForge:
         outcome: success（重要度上调）/ partial（微调）/ failure（下调）
         """
         from mindforge.modules.outcome_learning import apply_outcome
+        if actor and self._authorized_memory(memory_id, actor, session_id) is None:
+            return {"success": False, "error": "记忆不存在或无权访问"}
         return apply_outcome(self._storage, memory_id, outcome=outcome,
                              note=note, actor=actor, session_id=session_id)
 
-    def outcome_stats(self) -> Dict[str, Any]:
+    def outcome_stats(self, actor: str = "",
+                      session_id: str = "") -> Dict[str, Any]:
         """按结果学习统计（v6.0.0）"""
-        from mindforge.modules.outcome_learning import outcome_stats
-        return outcome_stats(self._storage)
+        from mindforge.modules.outcome_learning import outcome_stats, _ensure_columns
+        if not actor:
+            return outcome_stats(self._storage)
+        entries = self._authorized_memories(actor=actor, session_id=session_id,
+                                            limit=10000)
+        conn = self._storage._get_conn()
+        _ensure_columns(conn)
+        distribution: Dict[str, int] = {}
+        ids = [entry.id for entry in entries]
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            if not chunk:
+                continue
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                "SELECT outcome, COUNT(*) FROM memories "
+                f"WHERE outcome != '' AND id IN ({placeholders}) GROUP BY outcome",
+                chunk).fetchall()
+            for outcome, count in rows:
+                distribution[outcome] = distribution.get(outcome, 0) + count
+        total = sum(distribution.values())
+        return {"total_marked": total, "distribution": distribution,
+                "success_rate": round(distribution.get("success", 0) / total, 3)
+                if total else 0.0}
 
     def search_weighted_by_outcome(self, query: str, max_results: int = 10,
                                    outcome: str = "success",
@@ -6244,12 +6557,14 @@ class MindForge:
     # -- 功能 6：记忆护照（跨模型迁移，v6.0.0） --
     def passport_export(self, include_skills: bool = True,
                         include_preferences: bool = True,
-                        max_memories: int = 5000) -> Dict[str, Any]:
+                        max_memories: int = 5000, actor: str = "",
+                        session_id: str = "") -> Dict[str, Any]:
         """导出记忆护照：跨模型迁移的结构化记忆包（v6.0.0）"""
         from mindforge.modules.memory_passport import export_passport
         return export_passport(self, include_skills=include_skills,
                                include_preferences=include_preferences,
-                               max_memories=max_memories)
+                               max_memories=max_memories, actor=actor,
+                               session_id=session_id)
 
     def passport_import(self, passport, mode: str = "merge",
                         actor: str = "", session_id: str = "") -> Dict[str, Any]:
@@ -6265,24 +6580,29 @@ class MindForge:
         return revoke_passport(self, passport_id, actor=actor,
                                session_id=session_id)
 
-    def passport_status(self) -> Dict[str, Any]:
+    def passport_status(self, actor: str = "",
+                        session_id: str = "") -> Dict[str, Any]:
         """记忆护照状态（v6.0.0）"""
         from mindforge.modules.memory_passport import passport_status
-        return passport_status(self)
+        return passport_status(self, actor=actor, session_id=session_id)
 
     # -- 功能 7：有原则的遗忘（可解释，v6.0.0） --
     def forget_explain(self, memory_id: str,
                        actor: str = "", session_id: str = "") -> Dict[str, Any]:
         """解释某条记忆为什么（可能）被遗忘：可解释的遗忘决策（v6.0.0）"""
         from mindforge.modules.principled_forgetting import explain_forgetting
+        if actor and self._authorized_memory(memory_id, actor, session_id) is None:
+            return {"success": False, "error": "记忆不存在或无权访问"}
         return explain_forgetting(self._storage, memory_id,
                                   actor=actor, session_id=session_id)
 
     def forget_run(self, dry_run: bool = False,
-                   days: int = 30) -> Dict[str, Any]:
+                   days: int = 30, actor: str = "",
+                   session_id: str = "") -> Dict[str, Any]:
         """执行有原则的遗忘 GC：噪音淡出、重要模式保留，输出解释（v6.0.0）"""
         from mindforge.modules.principled_forgetting import run_principled_gc
-        return run_principled_gc(self, dry_run=dry_run, days=days)
+        return run_principled_gc(self, dry_run=dry_run, days=days,
+                                 actor=actor, session_id=session_id)
 
     def forget_stats(self) -> Dict[str, Any]:
         """遗忘引擎统计（v6.0.0）"""
@@ -6298,13 +6618,14 @@ class MindForge:
         return create_follow_up(self, memory_id, due_at=due_at, note=note,
                                 actor=actor, session_id=session_id)
 
-    def follow_up_due(self, limit: int = 20) -> List[Dict[str, Any]]:
+    def follow_up_due(self, limit: int = 20, actor: str = "",
+                      session_id: str = "") -> List[Dict[str, Any]]:
         """查询已到期未办结的跟进事项（v6.0.0）"""
         from mindforge.modules.follow_up import list_due
-        return list_due(self, limit=limit)
+        return list_due(self, limit=limit, actor=actor, session_id=session_id)
 
     def follow_up_nag(self, interval_hours: float = 24.0,
-                      max_nags: int = 3, actor: str = "memory",
+                      max_nags: int = 3, actor: str = "",
                       session_id: str = "") -> Dict[str, Any]:
         """主动催办到期未办结事项并生成回执（v6.1.1）。
 
@@ -6331,10 +6652,67 @@ class MindForge:
                                  session_id=session_id)
 
     def follow_up_list(self, include_resolved: bool = False,
-                       limit: int = 50) -> List[Dict[str, Any]]:
+                       limit: int = 50, actor: str = "",
+                       session_id: str = "") -> List[Dict[str, Any]]:
         """列出跟进事项（v6.0.0）"""
         from mindforge.modules.follow_up import list_follow_ups
-        return list_follow_ups(self, include_resolved=include_resolved, limit=limit)
+        return list_follow_ups(self, include_resolved=include_resolved, limit=limit,
+                               actor=actor, session_id=session_id)
+
+    def _agent_memory_ids(self, actor: str, session_id: str = "") -> set:
+        return {entry.id for entry in self._authorized_memories(
+            limit=10000, actor=actor, session_id=session_id)}
+
+    def memory_importance(self, agent_id: str, days: int = 30,
+                          actor: str = "", session_id: str = "") -> Dict[str, Any]:
+        if not agent_id or not isinstance(agent_id, str):
+            return {"error": "Agent ID 不能为空"}
+        import unicodedata
+        agent_id = "".join(c for c in agent_id[:128]
+                           if unicodedata.category(c)[0] != "C" or c in "\n\r\t")
+        days = max(1, min(365, int(days)))
+        allowed = self._agent_memory_ids(actor, session_id) if actor else None
+        return self._storage.memory_importance(agent_id, days, allowed_ids=allowed)
+
+    def memory_context(self, agent_id: str, query: str, max_tokens: int = 4000,
+                       actor: str = "", session_id: str = "") -> Dict[str, Any]:
+        if not agent_id or not isinstance(agent_id, str):
+            return {"error": "Agent ID 不能为空"}
+        if not query or not isinstance(query, str):
+            return {"error": "查询文本不能为空"}
+        import unicodedata
+        agent_id = "".join(c for c in agent_id[:128]
+                           if unicodedata.category(c)[0] != "C" or c in "\n\r\t")
+        query = "".join(c for c in query[:500]
+                        if unicodedata.category(c)[0] != "C" or c in "\n\r\t")
+        max_tokens = max(500, min(32000, int(max_tokens)))
+        allowed = self._agent_memory_ids(actor, session_id) if actor else None
+        return self._storage.memory_context(
+            agent_id, query, max_tokens, allowed_ids=allowed)
+
+    def memory_reflection(self, agent_id: str, days: int = 30,
+                          actor: str = "", session_id: str = "") -> Dict[str, Any]:
+        if not agent_id or not isinstance(agent_id, str):
+            return {"error": "Agent ID 不能为空"}
+        import unicodedata
+        agent_id = "".join(c for c in agent_id[:128]
+                           if unicodedata.category(c)[0] != "C" or c in "\n\r\t")
+        days = max(1, min(365, int(days)))
+        allowed = self._agent_memory_ids(actor, session_id) if actor else None
+        return self._storage.memory_reflection(agent_id, days, allowed_ids=allowed)
+
+    def memory_reinforce(self, agent_id: str, days: int = 90, limit: int = 10,
+                         actor: str = "", session_id: str = "") -> Dict[str, Any]:
+        if not agent_id or not isinstance(agent_id, str):
+            return {"error": "Agent ID 不能为空"}
+        import unicodedata
+        agent_id = "".join(c for c in agent_id[:128]
+                           if unicodedata.category(c)[0] != "C" or c in "\n\r\t")
+        days = max(1, min(365, int(days)))
+        limit = max(1, min(50, int(limit)))
+        allowed = self._agent_memory_ids(actor, session_id) if actor else None
+        return self._storage.memory_reinforce(
+            agent_id, days, limit, allowed_ids=allowed)
 
     # --- 4. 混合检索增强：查询扩展 + Cross-Encoder 重排 ---
     def search_enhanced(self, query: str,
@@ -6342,7 +6720,8 @@ class MindForge:
                         min_relevance: float = 0.0,
                         rerank_top_k: int = 20,
                         expand: bool = True,
-                        rerank: bool = True) -> Dict[str, Any]:
+                        rerank: bool = True, actor: str = "",
+                        session_id: str = "") -> Dict[str, Any]:
         """混合检索增强版：查询扩展 + 三路召回 + Cross-Encoder 重排（v5.3.9 新增）"""
         from mindforge.modules.hybrid_search import QueryExpander, CrossEncoderReranker
 
@@ -6359,6 +6738,8 @@ class MindForge:
             query=search_query,
             max_results=max(1, min(200, int(max_results) * 3)),
             min_relevance=float(min_relevance),
+            agent_id=actor,
+            session_id=session_id,
         )
         if not rerank:
             return {
@@ -6377,7 +6758,7 @@ class MindForge:
         for c in base.chunks:
             meta = {"memory_id": c.memory_id}
             try:
-                entry = self._storage.get_memory(c.memory_id)
+                entry = self._authorized_memory(c.memory_id, actor, session_id)
                 if entry is not None:
                     # v5.5.6 fix(P2-2): 透传元数据；枚举统一取 .value（layer 输出与 search 一致的小写）
                     imp_v = getattr(entry, "importance", None)

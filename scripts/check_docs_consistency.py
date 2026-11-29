@@ -114,7 +114,15 @@ tc_jsonld = sorted(set(re.findall(r'"testCount"\s*:\s*(\d+)', index)))
 tc_stat = sorted(set(re.findall(r'class="stat-num">(\d+)</div><div class="stat-lbl">测试用例<', index)))
 tc_about = sorted(set(re.findall(r'class="about-stat"><b>(\d+)</b><span>测试用例全绿<', index)))
 tc_text = sorted(set(re.findall(r'(\d+) 个测试用例全部通过', index)))
-groups = {"JSON-LD": tc_jsonld, "统计卡": tc_stat, "开发者统计": tc_about, "开发者正文": tc_text}
+tc_arch = sorted(set(re.findall(
+    r'项目维护\s*<b class="hl">(\d+)</b>\s*个测试用例', index)))
+groups = {
+    "JSON-LD": tc_jsonld,
+    "统计卡": tc_stat,
+    "开发者统计": tc_about,
+    "开发者正文": tc_text,
+    "架构说明": tc_arch,
+}
 for k, v in groups.items():
     if len(v) != 1:
         fail("%s 的测试用例数不唯一：%s" % (k, v))
@@ -122,9 +130,9 @@ for k, v in groups.items():
         ok("%s = %s" % (k, v[0]))
 present = {k: v[0] for k, v in groups.items() if len(v) == 1}
 if len(set(present.values())) > 1:
-    fail("四处测试用例数不一致：%s" % present)
+    fail("五处测试用例数不一致：%s" % present)
 elif present:
-    ok("四处测试用例数彼此一致")
+    ok("五处测试用例数彼此一致")
 
 if "--no-testcount" not in sys.argv:
     try:

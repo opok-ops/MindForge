@@ -89,16 +89,11 @@ def run_daemon(db_path: str, key_file: str | None = None, encrypted: bool = Fals
     from mindforge.core.types import MemoryConfig
     from mindforge.core.mindforge import MindForge
 
-    # v6.6.2（F3 附带）修复：stdin 强制 UTF-8 解码。宿主写入的是 UTF-8
-    # JSON 行，Windows 控制台/管道默认编码（如 cp936）会把多字节行读成乱码
-    # 导致解析失败。旧解释器无 reconfigure 时跳过，保持原行为。
-    # v6.6.3（M1）修复：strict 改 replace——此前 for line in sys.stdin 的
-    # 迭代解码发生在单行 try/except 之外，任何一行含非法 UTF-8 字节（宿主
-    # bug、二进制误写）会抛 UnicodeDecodeError 逃出全部兜底、杀死常驻进程。
-    # replace 后坏字节变 U+FFFD，该行走既有的 bad json → ok:false 分支，
-    # 进程继续服务后续请求。
+    # JSONL 管道固定为 UTF-8，避免 Windows 本地编码破坏请求和非 ASCII 响应。
     try:
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError, OSError):
         pass
 

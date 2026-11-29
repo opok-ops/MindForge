@@ -266,6 +266,28 @@ class TestDaemonContract(unittest.TestCase):
                 pass
             proc.wait(timeout=10)
 
+    def test_unicode_response_is_utf8_json(self):
+        tmp = tempfile.mkdtemp(prefix="mf_v663_daemon_utf8_")
+        proc = self._spawn(os.path.join(tmp, "m.db"))
+        try:
+            proc.stderr.readline()
+            request = json.dumps({
+                "id": 1, "cmd": "add", "args": {
+                    "content": "中文记忆", "category": "notes", "tags": ["测试"]}},
+                ensure_ascii=False).encode("utf-8") + b"\n"
+            proc.stdin.write(request)
+            proc.stdin.flush()
+            resp = json.loads(proc.stdout.readline())
+            self.assertTrue(resp["ok"])
+            self.assertEqual(resp["data"]["content"], "中文记忆")
+        finally:
+            try:
+                proc.stdin.write(b'{"id":2,"cmd":"shutdown"}\n')
+                proc.stdin.flush()
+            except Exception:
+                pass
+            proc.wait(timeout=10)
+
     def test_minor2_error_dict_forwarded_as_ok_false(self):
         tmp = tempfile.mkdtemp(prefix="mf_v663_daemon2_")
         db = os.path.join(tmp, "m.db")

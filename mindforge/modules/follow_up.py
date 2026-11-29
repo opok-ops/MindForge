@@ -115,10 +115,13 @@ def create_follow_up(mf, memory_id: str, due_at: float = 0.0,
     memory_id, id_error = _normalize_memory_id(memory_id)
     if id_error:
         return {"success": False, "error": id_error}
-    # 确认记忆存在
-    entry = mf._storage.get_memory(memory_id, actor, session_id)
+    # 确认记忆存在且调用者可访问
+    if actor:
+        entry = mf._authorized_memory(memory_id, actor, session_id)
+    else:
+        entry = mf._storage.get_memory(memory_id)
     if entry is None:
-        return {"success": False, "error": "记忆不存在"}
+        return {"success": False, "error": "记忆不存在或无权访问"}
     _ensure_table(mf._storage)
     now = time.time()
     due = float(due_at or 0.0) or (now + 86400)
@@ -138,20 +141,41 @@ def create_follow_up(mf, memory_id: str, due_at: float = 0.0,
             "nag_count": 0, "receipt": ""}
 
 
-def list_due(mf, limit: int = 20) -> List[Dict[str, Any]]:
+def _visible_rows(mf, rows, actor: str, session_id: str,
+                  limit: int) -> List[Dict[str, Any]]:
+    if not actor:
+        return [_row_to_dict(row) for row in rows[:limit]]
+    visible = []
+    for row in rows:
+        item = _row_to_dict(row)
+        if item["actor"] != actor:
+            continue
+        if mf._authorized_memory(item["memory_id"], actor, session_id) is None:
+            continue
+        visible.append(item)
+        if len(visible) >= limit:
+            break
+    return visible
+
+
+def list_due(mf, limit: int = 20, actor: str = "",
+             session_id: str = "") -> List[Dict[str, Any]]:
     """查询已到期未办结的跟进事项"""
     _ensure_table(mf._storage)
     now = time.time()
     conn = mf._storage._get_conn()
+    owner_filter = " AND actor = ?" if actor else ""
+    params = (now, actor) if actor else (now,)
     rows = conn.execute(
         "SELECT " + _select_cols(conn) + " "
-        "FROM follow_ups WHERE status = 'open' AND due_at <= ? "
-        "ORDER BY due_at ASC LIMIT ?", (now, max(1, min(500, int(limit))))).fetchall()
-    return [_row_to_dict(r) for r in rows]
+        "FROM follow_ups WHERE status = 'open' AND due_at <= ?"
+        + owner_filter + " ORDER BY due_at ASC LIMIT 500", params).fetchall()
+    return _visible_rows(mf, rows, actor, session_id,
+                         max(1, min(500, int(limit))))
 
 
 def nag_due(mf, interval_hours: float = 24.0, max_nags: int = 3,
-            actor: str = "memory", session_id: str = "") -> Dict[str, Any]:
+            actor: str = "", session_id: str = "") -> Dict[str, Any]:
     """主动催办到期未办结的跟进事项，并生成回执（v6.1.1）。
 
     此前 follow_up 只能被动查询：模块文档写着「与 EventBus 联动：到期时
@@ -180,10 +204,12 @@ def nag_due(mf, interval_hours: float = 24.0, max_nags: int = 3,
         # 不让下面的 UPDATE 抛裸的 OperationalError
         return {"error": "follow_ups 表缺少催办字段，无法记录催办次数",
                 "nagged": [], "skipped_recent": 0, "skipped_maxed": 0}
+    owner_filter = " AND actor = ?" if actor else ""
+    params = (now, actor) if actor else (now,)
     rows = conn.execute(
         "SELECT " + _select_cols(conn) + " "
-        "FROM follow_ups WHERE status = 'open' AND due_at <= ? "
-        "ORDER BY due_at ASC LIMIT 500", (now,)).fetchall()
+        "FROM follow_ups WHERE status = 'open' AND due_at <= ?"
+        + owner_filter + " ORDER BY due_at ASC LIMIT 500", params).fetchall()
 
     nagged: List[Dict[str, Any]] = []
     skipped_recent = 0
@@ -191,6 +217,9 @@ def nag_due(mf, interval_hours: float = 24.0, max_nags: int = 3,
 
     for r in rows:
         cur = _row_to_dict(r)
+        if actor and (cur["actor"] != actor or mf._authorized_memory(
+                cur["memory_id"], actor, session_id) is None):
+            continue
         if int(cur["nag_count"]) >= cap:
             skipped_maxed += 1
             continue
@@ -263,6 +292,12 @@ def resolve_follow_up(mf, follow_up_id: str, actor: str = "",
         "SELECT id, memory_id FROM follow_ups WHERE id = ?", (follow_up_id,)).fetchone()
     if not row:
         return {"success": False, "error": "跟进事项不存在"}
+    if actor:
+        owner = conn.execute(
+            "SELECT actor FROM follow_ups WHERE id = ?", (follow_up_id,)).fetchone()
+        if not owner or owner[0] != actor or mf._authorized_memory(
+                row[1] or "", actor, session_id) is None:
+            return {"success": False, "error": "跟进事项不存在或无权访问"}
     now = time.time()
     conn.execute(
         "UPDATE follow_ups SET status = 'resolved', resolved_at = ?, actor = ? "
@@ -277,21 +312,24 @@ def resolve_follow_up(mf, follow_up_id: str, actor: str = "",
 
 
 def list_follow_ups(mf, include_resolved: bool = False,
-                    limit: int = 50) -> List[Dict[str, Any]]:
+                    limit: int = 50, actor: str = "",
+                    session_id: str = "") -> List[Dict[str, Any]]:
     """列出跟进事项"""
     _ensure_table(mf._storage)
     conn = mf._storage._get_conn()
+    owner_filter = " AND actor = ?" if actor else ""
+    params = (actor,) if actor else ()
     if include_resolved:
         rows = conn.execute(
-            "SELECT " + _select_cols(conn) + " "
-            "FROM follow_ups ORDER BY due_at ASC LIMIT ?",
-            (max(1, min(500, int(limit))),)).fetchall()
+            "SELECT " + _select_cols(conn) + " FROM follow_ups WHERE 1=1"
+            + owner_filter + " ORDER BY due_at ASC LIMIT 500", params).fetchall()
     else:
         rows = conn.execute(
             "SELECT " + _select_cols(conn) + " "
-            "FROM follow_ups WHERE status = 'open' ORDER BY due_at ASC LIMIT ?",
-            (max(1, min(500, int(limit))),)).fetchall()
-    return [_row_to_dict(r) for r in rows]
+            "FROM follow_ups WHERE status = 'open'"
+            + owner_filter + " ORDER BY due_at ASC LIMIT 500", params).fetchall()
+    return _visible_rows(mf, rows, actor, session_id,
+                         max(1, min(500, int(limit))))
 
 
 def _row_to_dict(r) -> Dict[str, Any]:

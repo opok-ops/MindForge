@@ -294,16 +294,21 @@ class TestRestAPIEntry(unittest.TestCase):
             self.cm.close()
 
     def test_auth_with_bearer_token(self):
-        """设置 API Key 后，Bearer 正确 → 200；缺失 → 401"""
+        """Bearer 可通过鉴权，但普通密钥不授予全局管理权限。"""
         t = self._boot(MINDFORGE_API_KEY="sekret")
         try:
             req = urllib.request.Request(
                 f"http://127.0.0.1:{self.port}/api/stats",
                 headers={"Authorization": "Bearer sekret"})
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req, timeout=5)
+            self.assertEqual(ctx.exception.code, 403)
+            health = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/api/health",
+                headers={"Authorization": "Bearer sekret"})
+            with urllib.request.urlopen(health, timeout=5) as resp:
                 self.assertEqual(resp.status, 200)
-                data = json.loads(resp.read().decode())
-            self.assertIn("total", data)
+                self.assertEqual(json.loads(resp.read().decode())["status"], "healthy")
         finally:
             self.cm.close()
 

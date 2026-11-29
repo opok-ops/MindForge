@@ -559,6 +559,10 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
         # 本地单用户无 API Key 模式：保留空身份（本机全量可见），兼容 CLI 场景
         return ""
 
+    def _global_admin_allowed(self) -> bool:
+        return not self._extract_actor({}) and not os.environ.get(
+            "MINDFORGE_API_KEY", "").strip()
+
     def _check_auth(self):
         """验证 Bearer Token（通过 MINDFORGE_API_KEY 环境变量配置）
 
@@ -653,14 +657,23 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 self._send_json({"status": result.get("status", "unknown")})
 
             elif path == "/api/stats":
+                if not self._global_admin_allowed():
+                    self._send_json({"error": "Global statistics require a trusted local administrator"}, 403)
+                    return
                 result = self.mindforge.stats()
                 self._send_json(result)
 
             elif path == "/api/meta/report":
+                if not self._global_admin_allowed():
+                    self._send_json({"error": "Global report requires a trusted local administrator"}, 403)
+                    return
                 # v5.9.0 记忆健康报告：仅统计与元数据，不含明文，位于鉴权网关之后
                 self._send_json(self.mindforge.memory_report())
 
             elif path == "/api/meta/privacy":
+                if not self._global_admin_allowed():
+                    self._send_json({"error": "Global privacy report requires a trusted local administrator"}, 403)
+                    return
                 # v5.9.2 隐私健康体检：仅统计与元数据，不含明文，位于鉴权网关之后
                 self._send_json(self.mindforge.privacy_report())
 
@@ -669,7 +682,12 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 mp = (qs.get("max_privacy", ["INTERNAL"])[0] or "INTERNAL").upper()
                 if mp not in ("PUBLIC", "INTERNAL", "PRIVATE", "STRICT"):
                     mp = "INTERNAL"
-                self._send_json(self.mindforge.export_graph(max_privacy=mp))
+                actor = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
+                if actor:
+                    mp = "INTERNAL"
+                self._send_json(self.mindforge.export_graph(
+                    max_privacy=mp, actor=actor, session_id=session_id))
 
             elif path == "/api/audit":
                 # v5.9.0 审计日志导出（GDPR/取证）：limit/since/actor 过滤
@@ -681,28 +699,24 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     since = float(qs.get("since", ["0"])[0])
                 except (ValueError, TypeError):
                     since = 0.0
-                actor = qs.get("actor", [""])[0] or ""
-                self._send_json({
-                    "count": limit,
-                    "entries": self.mindforge.export_audit(
-                        limit=limit, since=since, actor=actor),
-                })
+                caller = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
+                entries = self.mindforge.export_audit(
+                    limit=limit, since=since, actor=caller)
+                if caller:
+                    entries = [entry for entry in entries
+                               if not entry.get("memory_id") or
+                               self.mindforge.get(entry["memory_id"], actor=caller,
+                                                  session_id=session_id) is not None]
+                self._send_json({"count": len(entries), "entries": entries})
 
             elif path == "/api/tags":
-                conn = self.mindforge.storage._get_conn()
-                rows = conn.execute(
-                    "SELECT tags FROM memories WHERE tags IS NOT NULL AND tags != '' AND tags != '[]' LIMIT 10000"  # P1-002: 限制查询行数
-                ).fetchall()
+                entries = self.mindforge._authorized_memories(
+                    limit=10000, actor=self._extract_actor(qs),
+                    session_id=qs.get("session", [""])[0] or "")
                 tag_counts = {}
-                for row in rows:
-                    try:
-                        tags = (
-                            json.loads(row[0])
-                            if row[0].strip().startswith("[")
-                            else [t.strip() for t in row[0].split(",") if t.strip()]
-                        )
-                    except (json.JSONDecodeError, TypeError):
-                        continue
+                for entry in entries:
+                    tags = entry.tags or []
                     if not isinstance(tags, list):
                         continue
                     for tag in tags:
@@ -847,11 +861,17 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 )
 
             elif path == "/api/gdpr/report":
+                if not self._global_admin_allowed():
+                    self._send_json({"error": "Global GDPR report requires a trusted local administrator"}, 403)
+                    return
                 # v6.5.6：GDPR 合规报告（数据地图）
                 self._send_json(self.mindforge.gdpr_report())
             elif path == "/api/compressions":
                 # v6.5.6：压缩簇列表
-                self._send_json({"clusters": self.mindforge.list_compressions()})
+                actor = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
+                self._send_json({"clusters": self.mindforge.list_compressions(
+                    actor=actor, session_id=session_id)})
             elif path == "/api/valid-at":
                 # v5.7.6 新增：Bi-temporal as-of 查询（事实有效时间）
                 ts_raw = qs.get("ts", [None])[0]
@@ -892,7 +912,8 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     _log_unhandled_api_error(e)
                     self._send_json({"error": "Internal server error"}, 500)
             elif path == "/api/skills/stats":
-                self._send_json(self.mindforge.skill_stats())
+                self._send_json(self.mindforge.skill_stats(
+                    actor=self._extract_actor(qs)))
             elif path == "/api/skills/match":
                 query = qs.get("query", [""])[0]
                 if not query:
@@ -903,13 +924,15 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     limit = 5
                 self._send_json({"query": query,
-                                 "skills": self.mindforge.skill_match(query, limit=limit)})
+                                 "skills": self.mindforge.skill_match(
+                                     query, limit=limit, actor=self._extract_actor(qs))})
             elif path == "/api/skills":
                 try:
                     limit = int(qs.get("limit", ["50"])[0] or 50)
                 except ValueError:
                     limit = 50
-                self._send_json({"skills": self.mindforge.skill_list(limit=limit)})
+                self._send_json({"skills": self.mindforge.skill_list(
+                    limit=limit, actor=self._extract_actor(qs))})
             elif path == "/api/skills/render":
                 name = qs.get("name", [""])[0]
                 if not name:
@@ -920,7 +943,8 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     if ":" in p:
                         k, v = p.split(":", 1)
                         params[k] = v
-                out = self.mindforge.skill_render(name, **params)
+                out = self.mindforge.skill_render(
+                    name, actor=self._extract_actor(qs), **params)
                 if out is None:
                     self._send_json({"error": f"skill not found: {name}"}, 404)
                     return
@@ -931,9 +955,12 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     limit = 20
                 self._send_json({"cases": self.mindforge.skill_cases(
-                    limit=limit, outcome=qs.get("outcome", [""])[0])})
+                    limit=limit, outcome=qs.get("outcome", [""])[0],
+                    actor=self._extract_actor(qs))})
             elif path == "/api/graph/stats":
-                self._send_json(self.mindforge.graph_stats())
+                self._send_json(self.mindforge.graph_stats(
+                    actor=self._extract_actor(qs),
+                    session_id=qs.get("session", [""])[0] or ""))
             elif path == "/api/graph/related":
                 entity = qs.get("entity", [""])[0]
                 if not entity:
@@ -944,37 +971,48 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     depth = 2
                 self._send_json({"entity": entity, "depth": depth,
-                                 "related": self.mindforge.graph_related(entity, depth=depth)})
+                                 "related": self.mindforge.graph_related(
+                                     entity, depth=depth, actor=self._extract_actor(qs),
+                                     session_id=qs.get("session", [""])[0] or "")})
             elif path == "/api/graph/path":
                 frm = qs.get("from", [""])[0]
                 to = qs.get("to", [""])[0]
                 if not frm or not to:
                     self._send_json({"error": "Missing 'from'/'to' params"}, 400)
                     return
-                self._send_json(self.mindforge.graph_path(frm, to) or {"path": None})
+                self._send_json(self.mindforge.graph_path(
+                    frm, to, actor=self._extract_actor(qs),
+                    session_id=qs.get("session", [""])[0] or "") or {"path": None})
             elif path == "/api/connectors":
                 from mindforge.modules.connectors import list_connectors
                 self._send_json({"connectors": list_connectors()})
             elif path == "/api/timeline":
                 # v6.0.0 功能 2：记忆时间线可视化（聚合统计，不含明文）
-                try:
-                    days = int(qs.get("days", ["365"])[0] or 365)
-                except (ValueError, TypeError):
-                    days = 365
+                days = _safe_int(qs.get("days", ["365"])[0], default=365,
+                                 min_val=1, max_val=3650)
                 self._send_json(self.mindforge.timeline_visual(
-                    category=qs.get("category", [""])[0] or None, days=days))
+                    category=qs.get("category", [""])[0] or None, days=days,
+                    actor=self._extract_actor(qs),
+                    session_id=qs.get("session", [""])[0] or ""))
             elif path == "/api/skill-pack/export":
                 # v6.0.0 功能 3：导出技能包
-                self._send_json(self.mindforge.skill_pack_export())
+                self._send_json(self.mindforge.skill_pack_export(
+                    actor=self._extract_actor(qs)))
             elif path == "/api/passport/export":
                 # v6.0.0 功能 6：导出记忆护照
-                self._send_json(self.mindforge.passport_export())
+                self._send_json(self.mindforge.passport_export(
+                    actor=self._extract_actor(qs)))
             elif path == "/api/passport/status":
                 # v6.0.0 功能 6：护照状态
-                self._send_json(self.mindforge.passport_status())
+                self._send_json(self.mindforge.passport_status(
+                    actor=self._extract_actor(qs),
+                    session_id=qs.get("session", [""])[0] or ""))
             elif path == "/api/evolution/stats":
                 # v6.0.0 功能 4：演变统计
-                self._send_json(self.mindforge.evolution_stats())
+                actor = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
+                self._send_json(self.mindforge.evolution_stats(
+                    actor=actor, session_id=session_id))
             elif path == "/api/evolution/history":
                 # v6.0.0 功能 4：演变历史
                 mid = qs.get("memory_id", [""])[0]
@@ -985,28 +1023,43 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     limit = int(qs.get("limit", ["50"])[0] or 50)
                 except (ValueError, TypeError):
                     limit = 50
+                actor = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
                 self._send_json({"memory_id": mid,
-                                 "evolutions": self.mindforge.list_evolutions(mid, limit=limit)})
+                                 "evolutions": self.mindforge.list_evolutions(
+                                     mid, limit=limit, actor=actor,
+                                     session_id=session_id)})
             elif path == "/api/outcome/stats":
                 # v6.0.0 功能 5：结果学习统计
-                self._send_json(self.mindforge.outcome_stats())
+                actor = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
+                self._send_json(self.mindforge.outcome_stats(
+                    actor=actor, session_id=session_id))
             elif path == "/api/forget/stats":
                 # v6.0.0 功能 7：遗忘统计
-                self._send_json(self.mindforge.forget_stats())
+                self._send_json(self.mindforge.forget_stats(
+                    actor=self._extract_actor(qs),
+                    session_id=qs.get("session", [""])[0] or ""))
             elif path == "/api/forget/explain":
                 # v6.0.0 功能 7：解释遗忘
                 mid = qs.get("memory_id", [""])[0]
                 if not mid:
                     self._send_json({"error": "Missing 'memory_id' param"}, 400)
                     return
-                self._send_json(self.mindforge.forget_explain(mid))
+                actor = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
+                self._send_json(self.mindforge.forget_explain(
+                    mid, actor=actor, session_id=session_id))
             elif path == "/api/follow-ups/due":
                 # v6.0.0 功能 8：到期跟进
                 try:
                     limit = int(qs.get("limit", ["20"])[0] or 20)
                 except (ValueError, TypeError):
                     limit = 20
-                self._send_json({"due": self.mindforge.follow_up_due(limit=limit)})
+                actor = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
+                self._send_json({"due": self.mindforge.follow_up_due(
+                    limit=limit, actor=actor, session_id=session_id)})
             elif path == "/api/follow-ups":
                 # v6.0.0 功能 8：跟进列表
                 try:
@@ -1014,8 +1067,11 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 except (ValueError, TypeError):
                     limit = 50
                 include_resolved = qs.get("include_resolved", ["false"])[0].lower() == "true"
+                actor = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
                 self._send_json({"follow_ups": self.mindforge.follow_up_list(
-                    include_resolved=include_resolved, limit=limit)})
+                    include_resolved=include_resolved, limit=limit,
+                    actor=actor, session_id=session_id)})
 
             elif path == "/api/v6/status":
                 # v6.0.0 正式版：v6 端口总览（多 Agent 协作 + 6G AI 记忆预览）
@@ -1023,20 +1079,29 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
             elif path == "/api/preview/channels":
                 # v6.0.0 正式版：6G 预览通道列表
                 include_closed = qs.get("include_closed", ["false"])[0].lower() == "true"
+                actor = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
                 self._send_json({
                     "channels": self.mindforge.memory_preview.list_preview_channels(
-                        include_closed=include_closed),
+                        include_closed=include_closed, actor=actor,
+                        session_id=session_id),
                 })
             elif path == "/api/preview/index":
                 # v6.0.0 正式版：6G 增量索引统计
-                self._send_json(self.mindforge.memory_preview.incremental_index_stats())
+                actor = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
+                self._send_json(self.mindforge.memory_preview.incremental_index_stats(
+                    actor=actor, session_id=session_id))
             elif path == "/api/preview/timeline":
                 # v6.0.0 正式版：6G 单记忆时间线
                 mid = qs.get("memory_id", [""])[0]
                 if not mid:
                     self._send_json({"error": "Missing 'memory_id' param"}, 400)
                     return
-                self._send_json(self.mindforge.memory_preview.timeline(mid))
+                actor = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
+                self._send_json(self.mindforge.memory_preview.timeline(
+                    mid, actor=actor, session_id=session_id))
 
             elif path == "/":
                 # v5.6.5 P2 #16：根路径不再枚举完整 API 端点清单，
@@ -1105,6 +1170,8 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 except ValueError as ve:
                     self._send_json({"error": str(ve)}, 400)
                     return
+                actor = self._extract_actor({})
+                source_agent = actor or source_agent
                 entry = self.mindforge.add(
                     content=content,
                     category=category,
@@ -1120,11 +1187,17 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 )
 
             elif path == "/api/gdpr/export":
+                if not self._global_admin_allowed():
+                    self._send_json({"error": "Global export requires a trusted local administrator"}, 403)
+                    return
                 # v6.5.6：REST 对齐 CLI 的被遗忘权三件套（报告/导出/擦除）
                 data = self.mindforge.gdpr_export_all()
                 self._send_json({"count": len(data.get("memories", [])),
                                  "exported_at": data.get("exported_at")})
             elif path == "/api/gdpr/erase":
+                if not self._global_admin_allowed():
+                    self._send_json({"error": "Global erase requires a trusted local administrator"}, 403)
+                    return
                 confirm = body.get("confirm", False)
                 if confirm is not True:
                     self._send_json(
@@ -1133,7 +1206,7 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     return
                 res = self.mindforge.gdpr_erase_all(
                     backup=bool(body.get("backup", True)),
-                    actor=body.get("actor", "rest_gdpr_erase"))
+                    actor=self._extract_actor({}) or "rest_gdpr_erase")
                 self._send_json({"status": "erased", "deleted": res.get("deleted"),
                                  "backup": res.get("backup")})
             elif path == "/api/compress":
@@ -1150,11 +1223,14 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                                   "'min_cluster_size' must be an integer"},
                         400)
                     return
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
                 res = self.mindforge.compress_memories(
                     threshold=threshold,
                     dry_run=bool(body.get("dry_run", False)),
                     categories=body.get("categories"),
-                    min_cluster_size=min_cluster_size)
+                    min_cluster_size=min_cluster_size,
+                    actor=actor, session_id=session_id)
                 self._send_json(res)
             elif path == "/api/agent/forget":
                 mid = body.get("id", "")
@@ -1163,7 +1239,7 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     return
                 ok = self.mindforge.agent_forget(
                     mid, reason=body.get("reason", ""),
-                    actor=body.get("actor", ""),
+                    actor=self._extract_actor({}),
                     session_id=body.get("session_id", ""))
                 if not ok:
                     self._send_json({"error": "memory not found or not accessible"}, 404)
@@ -1179,7 +1255,9 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": "'memory_ids' must be a list"}, 400)
                     return
                 result = self.mindforge.reconcile_conflicts(
-                    memory_ids=memory_ids, auto=auto)
+                    memory_ids=memory_ids, auto=auto,
+                    actor=self._extract_actor({}),
+                    session_id=str(body.get("session_id", "") or ""))
                 self._send_json({"status": "ok", **result})
             elif path == "/api/experience":
                 task = body.get("task", "")
@@ -1202,7 +1280,7 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                         task=task, content=content, result=result, outcome=outcome,
                         duration_seconds=float(body.get("duration_seconds", 0.0) or 0.0),
                         tags=tags, source_memory_ids=source_ids,
-                        agent_id=str(body.get("agent_id", "") or ""))
+                        agent_id=self._extract_actor({}) or str(body.get("agent_id", "") or ""))
                 except (ValueError, TypeError) as ve:
                     self._send_json({"error": str(ve)}, 400)
                     return
@@ -1212,20 +1290,28 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     mc = int(body.get("min_cluster_size", 2) or 2)
                 except (ValueError, TypeError):
                     mc = 2
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
                 self._send_json({"status": "ok",
-                                 **self.mindforge.distill_skills(min_cluster_size=mc)})
+                                 **self.mindforge.distill_skills(
+                                     min_cluster_size=mc, actor=actor,
+                                     session_id=session_id)})
             elif path == "/api/graph/extract":
                 mid = body.get("memory_id", "")
                 if mid is not None and not isinstance(mid, str):
                     self._send_json({"error": "'memory_id' must be a string"}, 400)
                     return
                 try:
-                    stats = (self.mindforge.extract_graph(memory_id=mid) if mid
-                             else self.mindforge.extract_graph())
+                    actor = self._extract_actor({})
+                    session_id = str(body.get("session_id", "") or "")
+                    stats = (self.mindforge.extract_graph(
+                        memory_id=mid, actor=actor, session_id=session_id) if mid
+                        else self.mindforge.extract_graph(
+                            actor=actor, session_id=session_id))
+                    self._send_json({"status": "ok", **stats})
                 except ValueError as ve:
                     self._send_json({"error": str(ve)}, 400)
                     return
-                self._send_json({"status": "ok", **stats})
             elif path == "/api/import":
                 memories = body.get("memories", [])
                 # v5.7.0 P2：批量导入端点额外限流（10 req/60s/IP）
@@ -1242,6 +1328,7 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                         {"error": f"Too many memories (max {MAX_IMPORT_BATCH})"}, 400
                     )
                     return
+                actor = self._extract_actor({})
                 imported = 0
                 failed = 0
                 for mem in memories:
@@ -1274,7 +1361,8 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                             tags=tags,
                             importance=importance,
                             starred=starred,
-                            source_agent=source_agent,
+                            source_agent=actor or source_agent,
+                            source_session=str(body.get("session_id", "") or ""),
                         )
                         imported += 1
                     except Exception:
@@ -1289,8 +1377,11 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     return
                 if not self._check_rate_limit(heavy=True):
                     return
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
                 self._send_json(self.mindforge.import_chat_history(
-                    data, dry_run=bool(body.get("dry_run", False))))
+                    data, dry_run=bool(body.get("dry_run", False)),
+                    actor=actor, session_id=session_id))
             elif path == "/api/skill-pack/import":
                 # v6.0.0 功能 3：导入技能包
                 pack = body.get("pack")
@@ -1306,7 +1397,11 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": "Invalid skill pack",
                                      "details": v.get("errors")}, 400)
                     return
-                self._send_json(self.mindforge.skill_pack_import(pack, mode=mode))
+                if mode == "replace" and not self._global_admin_allowed():
+                    self._send_json({"error": "Global skill replacement requires a trusted local administrator"}, 403)
+                    return
+                self._send_json(self.mindforge.skill_pack_import(
+                    pack, mode=mode, actor=self._extract_actor({})))
             elif path == "/api/passport/import":
                 # v6.0.0 功能 6：导入记忆护照
                 pp = body.get("passport")
@@ -1317,22 +1412,31 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 if mode not in ("merge", "replace"):
                     self._send_json({"error": "mode must be 'merge' or 'replace'"}, 400)
                     return
-                self._send_json(self.mindforge.passport_import(pp, mode=mode))
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
+                self._send_json(self.mindforge.passport_import(
+                    pp, mode=mode, actor=actor, session_id=session_id))
             elif path == "/api/passport/revoke":
                 # v6.0.0 功能 6：撤销记忆护照
                 pid = body.get("passport_id", "")
                 if not isinstance(pid, str) or not pid:
                     self._send_json({"error": "Missing 'passport_id' field"}, 400)
                     return
-                self._send_json(self.mindforge.passport_revoke(pid))
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
+                self._send_json(self.mindforge.passport_revoke(
+                    pid, actor=actor, session_id=session_id))
             elif path == "/api/evolve":
                 # v6.0.0 功能 4：记忆演变
                 mid = body.get("memory_id", "")
                 if not isinstance(mid, str) or not mid:
                     self._send_json({"error": "Missing 'memory_id' field"}, 400)
                     return
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
                 self._send_json(self.mindforge.evolve_memory(
-                    mid, content=body.get("content"), reason=body.get("reason", "")))
+                    mid, content=body.get("content"), reason=body.get("reason", ""),
+                    actor=actor, session_id=session_id))
             elif path == "/api/learn-outcome":
                 # v6.0.0 功能 5：按结果学习
                 mid = body.get("memory_id", "")
@@ -1343,30 +1447,43 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 if outcome not in ("success", "partial", "failure"):
                     self._send_json({"error": "outcome must be success/partial/failure"}, 400)
                     return
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
                 self._send_json(self.mindforge.learn_from_outcome(
-                    mid, outcome=outcome, note=body.get("note", "")))
+                    mid, outcome=outcome, note=body.get("note", ""),
+                    actor=actor, session_id=session_id))
             elif path == "/api/forget/run":
                 # v6.0.0 功能 7：有原则遗忘 GC
                 # v6.1.2：days（冷却窗口）终于被实现真正使用，这里一并接通
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
                 self._send_json(self.mindforge.forget_run(
                     dry_run=bool(body.get("dry_run", False)),
                     days=_safe_int(body.get("days", 30), default=30,
-                                   min_val=0, max_val=3650)))
+                                   min_val=0, max_val=3650),
+                    actor=actor, session_id=session_id))
             elif path == "/api/follow-ups":
                 # v6.0.0 功能 8：登记跟进
                 mid = body.get("memory_id", "")
                 if not isinstance(mid, str) or not mid:
                     self._send_json({"error": "Missing 'memory_id' field"}, 400)
                     return
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
                 self._send_json(self.mindforge.follow_up_create(
-                    mid, note=body.get("note", "")))
+                    mid, due_at=float(body.get("due_at", 0.0) or 0.0),
+                    note=body.get("note", ""), actor=actor,
+                    session_id=session_id))
             elif path == "/api/follow-ups/resolve":
                 # v6.0.0 功能 8：办结跟进
                 fid = body.get("follow_up_id", "")
                 if not isinstance(fid, str) or not fid:
                     self._send_json({"error": "Missing 'follow_up_id' field"}, 400)
                     return
-                self._send_json(self.mindforge.follow_up_resolve(fid))
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
+                self._send_json(self.mindforge.follow_up_resolve(
+                    fid, actor=actor, session_id=session_id))
             elif path == "/api/follow-ups/nag":
                 # v6.1.1 功能 8：主动催办到期跟进并生成回执
                 try:
@@ -1377,8 +1494,11 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     max_nags = int(body.get("max_nags", 3) or 3)
                 except (ValueError, TypeError):
                     max_nags = 3
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
                 self._send_json(self.mindforge.follow_up_nag(
-                    interval_hours=interval, max_nags=max_nags))
+                    interval_hours=interval, max_nags=max_nags,
+                    actor=actor, session_id=session_id))
 
             elif path == "/api/preview/open":
                 # v6.0.0 正式版：开启 6G 预览通道（与稳定版并行，互不污染）
@@ -1386,7 +1506,10 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 if cfg is not None and not isinstance(cfg, dict):
                     self._send_json({"error": "Field 'config' must be an object"}, 400)
                     return
-                self._send_json(self.mindforge.memory_preview.open_preview_channel(cfg))
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
+                self._send_json(self.mindforge.memory_preview.open_preview_channel(
+                    cfg, actor=actor, session_id=session_id))
             elif path == "/api/preview/close":
                 # v6.0.0 正式版：关闭并清理 6G 预览通道
                 cid = body.get("channel_id", "")
@@ -1395,9 +1518,12 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     return
                 # v6.1.2：purge 参数接通（默认 true = 删除独立库文件；
                 # false 只标记关闭、保留文件供查看）
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
                 self._send_json(
                     self.mindforge.memory_preview.close_preview_channel(
-                        cid, purge=bool(body.get("purge", True))))
+                        cid, purge=bool(body.get("purge", True)),
+                        actor=actor, session_id=session_id))
             elif path == "/api/preview/snapshot":
                 # v6.0.0 正式版：把主库记忆快照进预览通道（不修改主库）
                 cid = body.get("channel_id", "")
@@ -1408,7 +1534,10 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 if not isinstance(mid, str) or not mid:
                     self._send_json({"error": "Missing 'memory_id' field"}, 400)
                     return
-                self._send_json(self.mindforge.memory_preview.snapshot_memory(cid, mid))
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
+                self._send_json(self.mindforge.memory_preview.snapshot_memory(
+                    cid, mid, actor=actor, session_id=session_id))
             elif path == "/api/preview/distill":
                 # v6.0.0 正式版：6G 上下文蒸馏（分层摘要 + Token 压缩）
                 mids = body.get("memory_ids", [])
@@ -1419,8 +1548,11 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     max_tokens = int(body.get("max_tokens", 2000))
                 except (ValueError, TypeError):
                     max_tokens = 2000
+                actor = self._extract_actor({})
+                session_id = str(body.get("session_id", "") or "")
                 self._send_json(self.mindforge.memory_preview.distill_context(
-                    mids, max_tokens=max_tokens))
+                    mids, max_tokens=max_tokens, actor=actor,
+                    session_id=session_id))
 
             else:
                 self._send_json({"error": "Not found"}, 404)

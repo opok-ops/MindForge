@@ -254,7 +254,8 @@ class TestP1002TagsLimit(unittest.TestCase):
         from mindforge.api.server import MindForgeAPIHandler
 
         source = inspect.getsource(MindForgeAPIHandler.do_GET)
-        self.assertIn('LIMIT 10000', source)
+        self.assertIn('_authorized_memories(', source)
+        self.assertIn('limit=10000', source)
 
 
 class TestP1003WebhookTimeout(unittest.TestCase):

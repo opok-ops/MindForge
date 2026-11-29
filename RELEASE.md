@@ -1,6 +1,6 @@
 # 发布接口（PyPI）
 
-本文件记录 MindForge 的 PyPI 发布启用步骤与当前状态，供后续任何版本发布复用。
+本文件记录 MindForge 的 PyPI 发布链路与当前状态，供后续版本复用。
 
 ## 发布链路（v6.1.2 起）
 
@@ -19,60 +19,33 @@ publish-pypi.yml ：Release 工作流成功（workflow_run，仅 v* 标签触发
                   PyPI（OIDC；已在 PyPI 的版本幂等跳过，重跑不 409）
 ```
 
-在此之前 Release 全靠手动创建，而 `publish-pypi.yml` 又**依赖** Release 存在，
-于是出现「代码与 README 已到 v6.1.1、git tag 也已推送，但 Releases 页面的
-Latest 仍停在 v5.8.13」的漂移。v6.1.2 用 `release.yml` 把这一环自动化了。
+## 当前状态（2026-11-29）
 
-## 当前状态（v6.3.6，2026-11-07 更新）
+- 开发版本：`6.7.5`（`release/v6.7.5` 分支，尚未打标签或发布）。
+- 版本真值：`mindforge/core/version.py` 的 `__version__`；`pyproject.toml`
+  通过 dynamic version 读取同一处。
+- GitHub Releases Latest 与 PyPI 最新发布版本：`6.7.4`（2026-11-24）。
+- PyPI 项目：`mindforge-memory`，已注册并启用 Trusted Publisher；
+  Python 模块名 `mindforge.*`、CLI 入口与 `MindForge.py` 兼容层不受影响。
+- 构建工具：`requirements-build.txt` 固定 build、twine、setuptools、wheel；
+  `pyproject.toml` 的 build-system 依赖同步固定版本。
+- 测试与安全门禁：以目标版本 CI 的测试矩阵、`bandit -lll`、运行时/开发依赖
+  `pip-audit --strict` 和文档一致性守卫的最终结果为准。
 
-- 发行名：**`mindforge-memory`**（PyPI 项目名大小写不敏感，规范名 `mindforge`
-  已被 mindforge.ai 的第三方客户端占用，故改名发布；Python 模块名
-  `mindforge.*`、CLI 入口、`MindForge.py` 兼容层均不受影响）。
-- 版本真值：`mindforge/core/version.py` 的 `__version__` = `6.3.6`；
-  `pyproject.toml` 经 dynamic version 读取同一处，打包元数据与运行时一致。
-- **标签已全部补齐**（2026-11-01）：CHANGELOG 声明的 50 个发布版本现在均有
-  对应标签，最新为 `v6.3.0`。此前缺失的 13 个历史标签
-  （v5.5.2–v5.5.7、v5.5.10、v5.6.8、v5.6.9、v5.7.0、v5.7.1、v6.0.0、v6.1.0）
-  已按「版本行最后一个声明该版本的 first-parent 提交」补打，
-  目标均经 version 声明（`version.py` / `pyproject.toml` / `setup.py`）与
-  该提交 CHANGELOG 顶部条目双重校验（v5.5.3–v5.5.5、v5.5.7 四枚因当年
-  bump 提交未同步 CHANGELOG，改以版本行边界判定，标注于此备查）。
-  注意：推送旧标签会按各提交当时的 `ci.yml` 触发历史配置的运行
-  （含已 EOL 的 3.9 与当时的工具数断言），出现红色记录属预期，
-  不代表当前 master 回归。
-- **Release 已全量补齐**（2026-11-07 复核）：v6.0.0 – v6.3.6 全部十一个
-  版本的 GitHub Release 均已创建（v6.3.5 前的草稿号 6.1.5 已勘误废弃）；`release.yml` 自 v6.1.2 起接管
-  tag → Release → Latest 全链路，v6.1.3 / v6.2.0 / v6.3.0 三个版本
-  均由该链路当日自动发布（含官网部署与百度推送）。
-- 测试状态：全量 **1210** 项通过（v6.3.5 发布口径：v6.3.2 后新增 30 项——记忆压缩/自适应上下文功能 23 + 集成 7，
-  `pytest tests/` 收集数与通过数一致；Python 3.10–3.13 CI 矩阵全绿）。
-- **尚未发布**：PyPI 项目未注册（`mindforge-memory` 在 pypi.org 为 404），
-  发布工作流失败属预期（`invalid-publisher`）。打包链路已验证
-  build + twine check 通过（2026-11-06，v6.3.1 口径），随时可发布；Trusted Publisher
-  配置时间待定（用户暂停，2026-11-06）。
+## 发布步骤
 
-## 启用发布（一次性）
-
-1. 在 [pypi.org](https://pypi.org) 登录账号，进入
-   `Manage → Publishing`，添加 Trusted Publisher：
-   - Project name：`mindforge-memory`（若项目不存在，表单提交时会自动创建）
-   - Owner / GitHub account：`opok-ops`
-   - Repository：`MindForge`
-   - Workflow name：`publish-pypi.yml`
-   - Environment：`pypi`
-2. 重跑最新发布 run，或在 Actions 页面手动 run `publish-pypi.yml`
-   （v6.1.2 起该 workflow 不再监听 tag push，见上文「发布链路」）。
-   - 最新被拒 run：`41278717905`（v6.1.1 标签触发，失败点为
-     `Publish package to PyPI` 一步；build 与 twine check 均通过，
-     确认是 Trusted Publisher 未配置，非打包问题）
-   - 之后的新版本：更新 `mindforge/core/version.py`（版本唯一真值）与
-     CHANGELOG → `git tag vX.Y.Z` 推送 → `release.yml` 自动发 Release →
-     `publish-pypi.yml` 自动上传 PyPI。
+1. 确认工作树干净，目标版本的全量验证通过。
+2. 更新 `mindforge/core/version.py` 与 `CHANGELOG.md`，运行
+   `python scripts/check_docs_consistency.py`。
+3. 提交变更，创建并推送 `vX.Y.Z` 标签。
+4. `release.yml` 自动创建 GitHub Release；`publish-pypi.yml` 随后构建、
+   检查并上传 PyPI。
+5. 如需补发历史版本，手动运行 `release.yml` 并填写历史 tag；不要追加
+   `--latest`，避免改变最新版本指向。
 
 ## 验证发布成功
 
-- 检查 run 结论为 success；
-- `https://pypi.org/pypi/mindforge-memory/json` 返回 200 且
-  `info.version` 等于目标版本；
-- 安装验证：`pip install mindforge-memory` 后
+- 对应 Release 与 PyPI workflow 的结论均为 success。
+- `https://pypi.org/pypi/mindforge-memory/json` 的 `info.version` 等于目标版本。
+- 在干净环境执行 `pip install mindforge-memory==X.Y.Z`，然后运行
   `python -c "import mindforge; print(mindforge.__version__)"`。

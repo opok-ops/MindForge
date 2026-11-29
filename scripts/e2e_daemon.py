@@ -17,7 +17,7 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ENV = {**os.environ, "PYTHONPATH": REPO}
+ENV = {**os.environ, "PYTHONPATH": REPO, "PYTHONUTF8": "1"}
 CLI = [sys.executable, "-m", "mindforge.cli.main"]
 
 PASSED, FAILED = [], []
@@ -41,7 +41,7 @@ class Daemon:
             CLI + ["--db-path", db_path, "daemon"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,  # 日志走 stderr，stdout 必须纯 JSON
-            text=True, env=ENV, cwd=REPO, bufsize=1,
+            text=True, encoding="utf-8", env=ENV, cwd=REPO, bufsize=1,
         )
         self._n = 0
 
@@ -72,6 +72,7 @@ class Daemon:
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     tmp = tempfile.mkdtemp(prefix="mf-e2e-daemon-")
     db = os.path.join(tmp, "d.db")
     d = Daemon(db)

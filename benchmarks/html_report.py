@@ -145,9 +145,14 @@ def main():
             ("恢复记录数", backup.get("restored_records"), ""),
         ])),
         ("并发（8 线程混合）", table([
+            ("线程数", conc.get("threads", perf.get("scale", {}).get(
+                "concurrency_threads")), ""),
+            ("每线程操作数", conc.get("ops_per_thread", perf.get("scale", {}).get(
+                "concurrency_per_thread")), ""),
             ("总操作数", conc.get("total_ops"), ""),
             ("吞吐", conc.get("throughput_ops_s"), "ops/s"),
             ("错误数", conc.get("errors"), ""),
+            ("未退出线程数", conc.get("threads_still_alive"), ""),
             ("计数一致", "是" if conc.get("adds_consistent") else "否", ""),
         ])),
         ("资源占用", table([
@@ -169,7 +174,12 @@ def main():
         xml_note = (f"JUnit 快照：{xml.get('tests')} 项测试，"
                     f"失败 {xml.get('failures')}，跳过 {xml.get('skipped')}（{xml.get('timestamp', '')[:10]}）。")
 
-    failures = perf.get("failures", [])
+    failures = list(perf.get("failures", []))
+    failures.extend(perf.get("concurrency_issues", []))
+    if conc and (conc.get("errors") or conc.get("threads_still_alive")
+                 or not conc.get("adds_consistent")):
+        if not perf.get("concurrency_issues"):
+            failures.append("并发校验失败（错误、线程未退出或计数不一致）")
     fail_html = ("<p class='ok-text'>基准无失败项。</p>" if not failures
                  else "<ul>" + "".join(f"<li>{html.escape(str(f))}</li>" for f in failures) + "</ul>")
 

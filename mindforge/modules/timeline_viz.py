@@ -71,7 +71,9 @@ def _build_daily_buckets(start_ts: float, end_ts: float,
 def build_timeline_visual(storage, category: Optional[str] = None,
                           layer: Optional[str] = None,
                           days: int = 365,
-                          limit: int = 20000) -> Dict[str, Any]:
+                          limit: int = 20000,
+                          memories: Optional[List[Any]] = None,
+                          graph_counts: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
     """构建时间线可视化聚合数据（不含明文）。
 
     返回 dict：
@@ -89,6 +91,12 @@ def build_timeline_visual(storage, category: Optional[str] = None,
     """
     from mindforge.core.types import MemoryLayer
 
+    try:
+        days = int(days)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("days must be an integer between 1 and 3650") from exc
+    if not 1 <= days <= 3650:
+        raise ValueError("days must be between 1 and 3650")
     now = time.time()
     layer_names = [e.value for e in MemoryLayer]
     buckets = _build_daily_buckets(now - 86400 * max(1, days), now, days)
@@ -107,8 +115,13 @@ def build_timeline_visual(storage, category: Optional[str] = None,
         except Exception:
             layer_enum = None
 
-    mems = storage.list_memories(
-        category=category, layer=layer_enum, limit=limit)
+    if memories is None:
+        mems = storage.list_memories(
+            category=category, layer=layer_enum, limit=limit)
+    else:
+        mems = [m for m in memories
+                if (not category or getattr(m, "category", "") == category)
+                and (layer_enum is None or getattr(m, "layer", None) == layer_enum)]
     for m in mems or []:
         total += 1
         # v6.1.2 修复：原来读的是 `getattr(m, "is_archived", False)`，但
@@ -159,14 +172,18 @@ def build_timeline_visual(storage, category: Optional[str] = None,
     # 知识图谱规模（仅计数，不含实体明文）
     entities = 0
     relations = 0
-    try:
-        conn = storage._get_conn()
-        row = conn.execute("SELECT COUNT(*) FROM knowledge_graph").fetchone()
-        entities = int(row[0]) if row and row[0] else 0
-        row = conn.execute("SELECT COUNT(*) FROM graph_relations").fetchone()
-        relations = int(row[0]) if row and row[0] else 0
-    except Exception:
-        pass
+    if graph_counts is not None:
+        entities = int(graph_counts.get("total_entities", 0))
+        relations = int(graph_counts.get("total_relations", 0))
+    else:
+        try:
+            conn = storage._get_conn()
+            row = conn.execute("SELECT COUNT(*) FROM knowledge_graph").fetchone()
+            entities = int(row[0]) if row and row[0] else 0
+            row = conn.execute("SELECT COUNT(*) FROM graph_relations").fetchone()
+            relations = int(row[0]) if row and row[0] else 0
+        except Exception:
+            pass
 
     timeline = []
     for b in buckets.values():

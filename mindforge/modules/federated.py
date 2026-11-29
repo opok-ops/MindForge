@@ -23,8 +23,8 @@ import logging
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Any, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Callable, Dict, List, Optional, Any, Tuple
 from enum import Enum
 
 logger = logging.getLogger(__name__)
@@ -106,9 +106,13 @@ class FederatedMemory:
 
     def __init__(self, storage=None, local_peer_id: str = "",
                  acl=None, conflict_resolver=None,
-                 config: Optional[Dict] = None):
+                 config: Optional[Dict] = None,
+                 memory_authorizer: Optional[Callable[[str, str, str], Any]] = None):
         self.storage = storage
         self.local_peer_id = local_peer_id or str(uuid.uuid4())
+        # v6.7.5：显式 actor 的联邦读写必须经门面隐私引擎；无 actor 的
+        # 进程内/CLI 调用继续沿用既有受信语义。
+        self._memory_authorizer = memory_authorizer
         self.peers: Dict[str, FederatedPeer] = {}
         self.shared_memories: Dict[str, SharedMemory] = {}
         self._incoming_queue: List[Dict] = []
@@ -161,6 +165,46 @@ class FederatedMemory:
     def local_public_key(self) -> str:
         """本节点对外公布的 Ed25519 验签公钥（b64）"""
         return self._local_pub_b64
+
+    def _authorized_entry(self, memory_id: str, actor: str = "",
+                          session_id: str = ""):
+        """读取调用方可见的记忆；显式 actor 无授权器时 fail-closed。"""
+        if not self.storage:
+            return None
+        if not actor:
+            try:
+                return self.storage.get_memory(memory_id)
+            except Exception:
+                return None
+        if self._memory_authorizer is None:
+            return None
+        try:
+            return self._memory_authorizer(memory_id, actor, session_id)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _owns_memory(entry: Any, actor: str) -> bool:
+        if not actor or entry is None:
+            return False
+        if str(getattr(entry, "source_agent", "") or "") == actor:
+            return True
+        metadata = getattr(entry, "metadata", None)
+        return isinstance(metadata, dict) and str(metadata.get("owner", "") or "") == actor
+
+    def _can_manage_memory(self, memory_id: str, actor: str = "",
+                           session_id: str = "") -> bool:
+        """无 actor 为受信 CLI；普通 actor 必须是可见记忆的所有者。"""
+        entry = self._authorized_entry(memory_id, actor, session_id)
+        return entry is not None and (not actor or self._owns_memory(entry, actor))
+
+    def _visible_peers(self, actor: str = "") -> List[FederatedPeer]:
+        """普通调用只暴露达到联邦最低信任且未显式标记不可信的节点。"""
+        peers = list(self.peers.values())
+        if not actor:
+            return peers
+        return [p for p in peers
+                if p.trust_level >= 0.3 and p.status != PeerStatus.UNTRUSTED]
 
     def register_peer(self, peer_id: str, name: str,
                       trust_level: float = 0.5,
@@ -221,16 +265,25 @@ class FederatedMemory:
     def share_memory(self, memory_id: str,
                      peer_ids: List[str],
                      access_policy: str = "read_only",
-                     expires_hours: Optional[float] = None) -> Optional[SharedMemory]:
+                     expires_hours: Optional[float] = None,
+                     actor: str = "",
+                     session_id: str = "") -> Optional[SharedMemory]:
         """共享记忆给其他节点
 
         v5.4.2 修复：此前信任过滤循环为空操作（dead code），未注册或
         低信任度（<0.3）节点仍会进入 shared_with。现实际过滤，并可叠加
         细粒度 ACL（注入 self.acl 时按 read 操作逐节点评估）。
+
+        v6.7.5：显式 actor 必须通过隐私过滤且为记忆所有者；读授权不等于
+        转发权。无 actor 的受信 CLI/进程内调用保持原有语义。
         """
         self._maybe_purge_shared()
 
-        if not self._verify_memory_exists(memory_id):
+        entry = self._authorized_entry(memory_id, actor, session_id)
+        if entry is None or (actor and not self._owns_memory(entry, actor)):
+            self.last_share_skipped = {
+                str(pid): "调用者无权共享该记忆" for pid in (peer_ids or [])
+            }
             return None
 
         # v5.4.2 修复：真实过滤未注册 / 低信任节点
@@ -243,25 +296,18 @@ class FederatedMemory:
             if self.peers[pid].trust_level < 0.3:
                 skipped[pid] = f"信任度不足（{self.peers[pid].trust_level:.2f} < 0.3）"
                 continue
+            if self.peers[pid].status == PeerStatus.UNTRUSTED:
+                skipped[pid] = "节点已被标记为不可信"
+                continue
             eligible.append(pid)
 
         # v5.4.2 新增：细粒度 ACL 过滤（按 read 操作评估）
         if self.acl is not None and eligible:
-            memory_category = None
-            memory_tags: List[str] = []
-            if self.storage:
-                try:
-                    entry = self.storage.get_memory(memory_id)
-                    if entry is not None:
-                        memory_category = entry.category
-                        memory_tags = list(entry.tags or [])
-                except Exception:
-                    pass
             trust_map = {pid: self.peers[pid].trust_level for pid in eligible}
             verdict = self.acl.filter_peers(
                 memory_id=memory_id, peer_ids=eligible, operation="read",
-                trust_map=trust_map, memory_category=memory_category,
-                memory_tags=memory_tags)
+                trust_map=trust_map, memory_category=entry.category,
+                memory_tags=list(entry.tags or []))
             for pid, reason in verdict["denied"].items():
                 skipped[pid] = f"ACL 拒绝: {reason}"
             eligible = verdict["allowed"]
@@ -297,8 +343,13 @@ class FederatedMemory:
 
         return shared
 
-    def revoke_share(self, memory_id: str, peer_ids: Optional[List[str]] = None) -> bool:
-        """撤销共享"""
+    def revoke_share(self, memory_id: str,
+                     peer_ids: Optional[List[str]] = None,
+                     actor: str = "",
+                     session_id: str = "") -> bool:
+        """撤销共享；显式 actor 仅可撤销自己可见且拥有的记忆。"""
+        if not self._can_manage_memory(memory_id, actor, session_id):
+            return False
         # v5.6.6 P3：检查与删除需在同一临界区原子完成，避免与 purge 竞态
         with self._fed_lock:
             if memory_id not in self.shared_memories:
@@ -497,31 +548,59 @@ class FederatedMemory:
 
         return None
 
+    def _local_search_results(self, query: str, limit: int,
+                              actor: str = "", session_id: str = "") -> List[Dict]:
+        """本地召回并逐条过滤；不可见高票结果不得挤占 top-k。"""
+        if not self.storage or not query:
+            return []
+        target = max(1, int(limit))
+        candidate_limit = max(target, 20)
+        while True:
+            try:
+                hits = self.storage.fuzzy_search(query, limit=candidate_limit)
+            except Exception as exc:
+                logger.warning("联邦搜索本地召回失败，仅返回远端结果: %s", exc)
+                return []
+            visible = []
+            for hit in hits:
+                entry = hit.get("entry") if isinstance(hit, dict) else None
+                memory_id = str(getattr(entry, "id", "") or "")
+                if not memory_id:
+                    continue
+                authorized = self._authorized_entry(memory_id, actor, session_id)
+                if authorized is None:
+                    continue
+                # 使用授权读取后的条目，避免加密/压缩等路径返回旧明文或摘要。
+                visible.append({**hit, "entry": authorized})
+            if len(visible) >= target or len(hits) < candidate_limit or candidate_limit >= 10000:
+                return visible[:target]
+            candidate_limit = min(10000, candidate_limit * 2)
+
     def federated_search(self, query: str,
                          peer_ids: Optional[List[str]] = None,
-                         max_per_peer: int = 5) -> Dict[str, List[Dict]]:
+                         max_per_peer: int = 5,
+                         actor: str = "",
+                         session_id: str = "") -> Dict[str, List[Dict]]:
         """联邦搜索（跨节点）
 
         v5.4.2 修复：返回实际的本地搜索结果 + 将搜索请求入队等待远端响应。
         之前仅写队列返回空 results，导致调用方永远拿不到搜索结果。
+
+        v6.7.5：显式 actor 的本地结果逐条经隐私引擎过滤，节点列表也仅
+        包含其可见的已注册可信节点；无 actor 的受信 CLI 语义不变。
         """
         results = {}
 
-        search_peers = peer_ids or list(self.peers.keys())
+        visible_peer_ids = {p.peer_id for p in self._visible_peers(actor)}
+        requested = list(peer_ids) if peer_ids else list(self.peers.keys())
+        search_peers = [pid for pid in requested if pid in visible_peer_ids]
 
         # 先在本地 storage 中搜索
-        local_results = []
-        if self.storage and query:
-            try:
-                # v5.4.7 修复 H-3：使用 fuzzy_search 替代不存在的 search_memories
-                local_results = self.storage.fuzzy_search(
-                    query, limit=max_per_peer * len(search_peers) or max_per_peer)
-            except Exception as _local_err:
-                logger.warning("联邦搜索本地召回失败，仅返回远端结果: %s", _local_err)
+        local_results = self._local_search_results(
+            query, max_per_peer * len(search_peers) or max_per_peer,
+            actor, session_id)
 
         for pid in search_peers:
-            if pid not in self.peers:
-                continue
             peer = self.peers[pid]
             if peer.status == PeerStatus.OFFLINE:
                 continue
@@ -546,14 +625,11 @@ class FederatedMemory:
                               if pid in self.peers
                               and self.peers[pid].status != PeerStatus.OFFLINE
                               and self.peers[pid].trust_level >= 0.3]
-            if active_peer_ids:
-                peer_idx = active_peer_ids.index(pid)
-                chunk_size = max(1, len(local_results) // len(active_peer_ids))
-                start = peer_idx * chunk_size
-                end = start + chunk_size if pid != active_peer_ids[-1] else len(local_results)
-                results[pid] = local_results[start:end]
-            else:
-                results[pid] = []
+            peer_idx = active_peer_ids.index(pid)
+            chunk_size = max(1, len(local_results) // len(active_peer_ids))
+            start = peer_idx * chunk_size
+            end = start + chunk_size if pid != active_peer_ids[-1] else len(local_results)
+            results[pid] = local_results[start:end]
 
         return results
 
@@ -586,24 +662,37 @@ class FederatedMemory:
         except Exception as e:  # 清理失败不应影响正常共享
             logger.error("purge_expired_shared_memories failed: %s", e)
 
-    def get_shared_memories(self, peer_id: Optional[str] = None) -> List[SharedMemory]:
-        """获取共享记忆列表（自动过滤掉已过期记录）"""
+    def get_shared_memories(self, peer_id: Optional[str] = None,
+                            actor: str = "",
+                            session_id: str = "") -> List[SharedMemory]:
+        """获取共享记忆列表；显式 actor 仅见自己有权管理的记忆。"""
         self._maybe_purge_shared()
         now = time.time()
+        visible_peer_ids = {p.peer_id for p in self._visible_peers(actor)}
+        if actor and peer_id and peer_id not in visible_peer_ids:
+            return []
         # v5.6.6 P3：在锁内快照，避免与 purge/share/revoke 并发迭代竞态
         with self._fed_lock:
-            if peer_id:
-                return [
-                    s for s in list(self.shared_memories.values())
-                    if peer_id in s.shared_with
-                    and (s.expires_at is None or s.expires_at > now)
-                ]
-            return [s for s in list(self.shared_memories.values())
-                    if s.expires_at is None or s.expires_at > now]
+            shared = [s for s in list(self.shared_memories.values())
+                      if (not peer_id or peer_id in s.shared_with)
+                      and (s.expires_at is None or s.expires_at > now)]
+        if not actor:
+            return shared
+        visible = []
+        for record in shared:
+            if not self._can_manage_memory(record.memory_id, actor, session_id):
+                continue
+            visible.append(replace(
+                record,
+                shared_with=[pid for pid in record.shared_with
+                             if pid in visible_peer_ids],
+            ))
+        return visible
 
-    def get_peers(self, status: Optional[PeerStatus] = None) -> List[FederatedPeer]:
-        """获取节点列表"""
-        peers = list(self.peers.values())
+    def get_peers(self, status: Optional[PeerStatus] = None,
+                  actor: str = "") -> List[FederatedPeer]:
+        """获取节点列表；显式 actor 不见低信任/不可信节点。"""
+        peers = self._visible_peers(actor)
         if status:
             peers = [p for p in peers if p.status == status]
         return peers
@@ -703,20 +792,23 @@ class FederatedMemory:
             return False
         return hmac.compare_digest(signature, expected)
 
-    def compute_federated_stats(self) -> Dict:
-        """计算联邦统计"""
+    def compute_federated_stats(self, actor: str = "",
+                                session_id: str = "") -> Dict:
+        """计算联邦统计；显式 actor 的计数限定在可见节点/共享记录。"""
         self._maybe_purge_shared()
+        peers = self._visible_peers(actor)
+        shared = self.get_shared_memories(actor=actor, session_id=session_id)
         return {
             "local_peer_id": self.local_peer_id,
             "local_public_key": self._local_pub_b64,
-            "total_peers": len(self.peers),
-            "online_peers": sum(1 for p in self.peers.values() if p.status == PeerStatus.ONLINE),
-            "trusted_peers": sum(1 for p in self.peers.values() if p.trust_level >= 0.7),
-            "shared_memories": len(self.shared_memories),
+            "total_peers": len(peers),
+            "online_peers": sum(1 for p in peers if p.status == PeerStatus.ONLINE),
+            "trusted_peers": sum(1 for p in peers if p.trust_level >= 0.7),
+            "shared_memories": len(shared),
             "incoming_queue": len(self._incoming_queue),
             "outgoing_queue": len(self._outgoing_queue),
             "avg_trust_level": (
-                sum(p.trust_level for p in self.peers.values()) / len(self.peers)
-                if self.peers else 0
+                sum(p.trust_level for p in peers) / len(peers)
+                if peers else 0
             ),
         }

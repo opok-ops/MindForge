@@ -147,7 +147,8 @@ def explain_forgetting(storage, memory_id: str,
     }
 
 
-def run_principled_gc(mf, dry_run: bool = False, days: int = 30) -> Dict[str, Any]:
+def run_principled_gc(mf, dry_run: bool = False, days: int = 30,
+                      actor: str = "", session_id: str = "") -> Dict[str, Any]:
     """执行有原则的遗忘 GC：噪音淡出、重要模式保留，输出可解释决策。
 
     - 遍历未归档记忆，计算 forget_tendency
@@ -172,7 +173,8 @@ def run_principled_gc(mf, dry_run: bool = False, days: int = 30) -> Dict[str, An
     min_age_seconds = max(0, min_age_days) * 86400.0
 
     now = time.time()
-    entries = mf._storage.list_memories(limit=10000) or []
+    entries = mf._authorized_memories(
+        limit=10000, actor=actor, session_id=session_id) or []
     threshold = 0.72
     archived = []
     protected = 0

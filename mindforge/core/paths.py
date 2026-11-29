@@ -17,7 +17,11 @@ MindForge 默认文件系统路径（v5.6.5 P2 #18）
 from __future__ import annotations
 
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
+from typing import Optional
+from urllib.parse import quote
 
 #: 当入口未显式指定数据库、也未设置环境变量时使用的用户级默认目录（相对 home）。
 _DEFAULT_DB_REL = (".MindForge", "data", "store")
@@ -41,3 +45,37 @@ def get_default_db_path() -> str:
     if env:
         return env
     return str(default_data_dir() / _DEFAULT_DB_NAME)
+
+
+def resolve_key_file(db_path: str, key_file: Optional[str] = None) -> str:
+    if key_file:
+        return str(Path(key_file).expanduser())
+    default = Path(db_path).expanduser().parent / ".key"
+    if default.exists():
+        return str(default)
+    legacy = Path.cwd() / "data" / ".key"
+    if legacy.exists():
+        return str(legacy)
+    return str(default)
+
+
+def database_is_encrypted(db_path: str) -> bool:
+    path = Path(db_path).expanduser()
+    if not path.is_file():
+        return False
+    uri = "file:" + quote(path.resolve().as_posix(), safe="/:") + "?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            row = conn.execute(
+                "SELECT encrypted, ciphertext FROM memories "
+                "WHERE encrypted = 1 OR ciphertext IS NOT NULL LIMIT 1"
+            ).fetchone()
+    except sqlite3.Error as exc:
+        raise ValueError(f"无法安全检查数据库加密状态: {db_path}: {exc}") from exc
+    return row is not None
+
+
+def encryption_config(db_path: str, key_file: Optional[str] = None) -> tuple:
+    resolved = resolve_key_file(db_path, key_file)
+    encrypted = Path(resolved).is_file() or database_is_encrypted(db_path)
+    return resolved, encrypted

@@ -527,8 +527,18 @@ def main():
                              "trace": traceback.format_exc(limit=4)})
             print(f"  !! 阶段失败 {fn.__name__}: {ex}", flush=True)
 
+    concurrency = result.get("concurrency", {})
+    concurrency_issues = []
+    if concurrency.get("errors"):
+        concurrency_issues.append(f"concurrency errors: {concurrency['errors']}")
+    if concurrency.get("threads_still_alive"):
+        concurrency_issues.append(
+            f"hung threads: {concurrency['threads_still_alive']}")
+    if concurrency and not concurrency.get("adds_consistent"):
+        concurrency_issues.append("concurrent add count mismatch")
+    result["concurrency_issues"] = concurrency_issues
     result["failures"] = failures
-    result["passed"] = not failures
+    result["passed"] = not failures and not concurrency_issues
 
     out_dir = ROOT / "benchmarks" / "results"
     out_dir.mkdir(parents=True, exist_ok=True)

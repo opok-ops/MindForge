@@ -21,7 +21,9 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Callable
+
+from mindforge.core.types import PrivacyLevel
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +53,8 @@ class CompressionCluster:
     importance: str
     created_at: str
     metadata: Dict[str, Any] = field(default_factory=dict)
+    privacy: str = "INTERNAL"
+    owner: str = ""
 
 
 class MemoryCompressor:
@@ -66,16 +70,84 @@ class MemoryCompressor:
         result = compressor.decompress(cluster_id="xxx")
     """
 
-    def __init__(self, storage, index):
+    def __init__(self, storage, index, authorize: Optional[Callable] = None):
         """
         Args:
             storage: StorageEngine 实例
             index: IndexEngine 实例
+            authorize: 可选的 (memory_id, actor, session_id) -> entry 授权读取回调。
+                门面必须传入；直接调用仅支持本机无身份语义，带身份而无
+                授权回调时 fail-closed（storage.get_memory 本身不做隐私过滤）。
         """
         self.storage = storage
         self.index = index
+        self.authorize = authorize
 
-    def _hydrate_index_from_storage(self) -> int:
+    def _read_entry(self, memory_id: str, actor: str = "",
+                    session_id: str = ""):
+        if self.authorize is not None:
+            return self.authorize(memory_id, actor, session_id)
+        if actor or session_id:
+            return None
+        return self.storage.get_memory(memory_id)
+
+    @staticmethod
+    def _privacy_value(entry) -> str:
+        privacy = getattr(entry, "privacy", PrivacyLevel.INTERNAL)
+        value = getattr(privacy, "value", privacy)
+        if value is None or not isinstance(value, (str, PrivacyLevel)):
+            return PrivacyLevel.INTERNAL.value  # 旧测试桩/旧条目缺省语义
+        return str(getattr(value, "value", value)).upper()
+
+    @staticmethod
+    def _owner_value(entry) -> str:
+        owner = getattr(entry, "source_agent", "")
+        return owner if isinstance(owner, str) else ""
+
+    def _source_entries(self, memory_ids: List[str], actor: str = "",
+                        session_id: str = "") -> List[Any]:
+        """只返回存在且对调用者可见的源；未知隐私按 STRICT fail-closed。"""
+        entries = []
+        for mid in memory_ids:
+            entry = self._read_entry(mid, actor, session_id)
+            if entry is None:
+                continue
+            privacy = self._privacy_value(entry)
+            if privacy not in {p.value for p in PrivacyLevel}:
+                continue
+            if _privacy_is_strict(entry):
+                continue
+            entries.append(entry)
+        return entries
+
+    def _cluster_policy(self, entries: List[Any], actor: str = ""):
+        """摘要继承最高隐私；跨所有者簇拒绝合并，避免复制所有权混淆。"""
+        if not entries:
+            return None
+        rank = {p.value: p.to_int() for p in PrivacyLevel}
+        values = [self._privacy_value(e) for e in entries]
+        if any(value not in rank for value in values):
+            return None
+        privacy = max(values, key=rank.get)
+        owners = {self._owner_value(e) for e in entries}
+        if len(owners) != 1:
+            return None
+        owner = next(iter(owners)) or actor
+        return privacy, owner
+
+    def _entry_text(self, entry) -> str:
+        decrypt = (getattr(self.storage, "_plaintext_for_index", None)
+                   if getattr(self.storage, "encrypted", False) is True else None)
+        if decrypt:
+            try:
+                return decrypt(entry) or ""
+            except Exception:
+                logger.warning("compressor 摘要源解密失败", exc_info=True)
+                return ""
+        return getattr(entry, "content", "") or ""
+
+    def _hydrate_index_from_storage(self, actor: str = "",
+                                    session_id: str = "") -> int:
         """v6.3.6：从 storage 现场加载明文记忆到 TF-IDF 索引。
 
         背景：门面/CLI 的搜索主路径走 FTS5 + 模糊，IndexEngine 的
@@ -96,30 +168,23 @@ class MemoryCompressor:
             logger.warning("compressor 索引水合失败：list_memories 异常", exc_info=True)
             return 0
         count = 0
-        # v6.5.6：加密库兼容——content 取 _plaintext_for_index（进程内
-        # 解密，明文只驻内存不落盘/不进 FTS，与 fuzzy_search 同一安全
-        # 模型）。此前加密库入口直接 SecurityError，导致「记忆压缩」与
-        # 「静态加密」两大能力默认互斥（双判官评审指出的产品级冲突）。
-        # 仅加密库启用解密水合（storage.encrypted 明确为 True）；
-        # 明文库/测试桩不触碰该路径，保持原 content 直取语义
-        decrypt_inplace = (
-            getattr(self.storage, "_plaintext_for_index", None)
-            if getattr(self.storage, "encrypted", False) is True
-            else None
-        )
         for m in mems:
-            content = decrypt_inplace(m) if decrypt_inplace else getattr(m, "content", None)
             mid = getattr(m, "id", None) or getattr(m, "memory_id", None)
-            if not content or not mid:
+            if not mid:
+                continue
+            if actor or session_id:
+                m = self._read_entry(mid, actor, session_id)
+                if m is None:
+                    continue
+            content = self._entry_text(m)
+            if not content:
                 continue
             if getattr(m, "category", "") == "trash":
                 continue
             meta = getattr(m, "metadata", None)
             if isinstance(meta, dict) and meta.get("compressed_into"):
                 continue
-            privacy = getattr(m, "privacy", None)
-            pval = getattr(privacy, "value", privacy)
-            if str(pval).upper() == "STRICT":
+            if _privacy_is_strict(m):
                 continue
             self.index.index_memory(mid, content)
             count += 1
@@ -213,6 +278,8 @@ class MemoryCompressor:
         max_cluster_size: int = 8,
         dry_run: bool = False,
         categories: Optional[List[str]] = None,
+        actor: str = "",
+        session_id: str = "",
     ) -> Dict[str, Any]:
         """自动压缩：检测 + 生成摘要 + 写入。
 
@@ -239,7 +306,7 @@ class MemoryCompressor:
         # 不触发 TF-IDF 索引水合），find_similar_clusters 会静默返回 []，
         # 压缩恒为 0 簇。此处从 storage 现场加载明文记忆并索引。
         if not getattr(self.index, "_doc_texts", None):
-            self._hydrate_index_from_storage()
+            self._hydrate_index_from_storage(actor, session_id)
 
         clusters = self.find_similar_clusters(
             threshold=threshold,
@@ -259,27 +326,36 @@ class MemoryCompressor:
             # v6.6.2 修复（P0）：见 _privacy_is_strict——枚举/字符串双形态
             # 归一化比较，STRICT 绝不进压缩。
             safe_ids = []
+            safe_entries = []
             for mid in cluster_ids:
-                entry = self.storage.get_memory(mid)
+                entry = self._read_entry(mid, actor, session_id)
                 if entry and _privacy_is_strict(entry):
                     skipped_strict += 1
-                else:
+                elif entry is not None:
                     safe_ids.append(mid)
+                    safe_entries.append(entry)
             if len(safe_ids) < min_cluster_size:
                 continue
+            policy = self._cluster_policy(safe_entries, actor)
+            if policy is None:
+                continue  # 不同 owner 的源不合并，避免摘要所有权被混淆
 
-            summary = self.generate_summary(safe_ids)
+            summary = self.generate_summary(
+                safe_ids, actor, session_id, entries=safe_entries)
             cluster_obj = CompressionCluster(
                 cluster_id=str(uuid.uuid4()),
                 summary=summary,
                 source_ids=safe_ids,
-                category=self._majority_category(safe_ids),
-                importance=self._max_importance(safe_ids),
+                category=self._majority_category(safe_ids, actor, session_id),
+                importance=self._max_importance(safe_ids, actor, session_id),
                 created_at=self._now_iso(),
+                privacy=policy[0],
+                owner=policy[1],
             )
 
             if not dry_run:
-                self._write_compression(cluster_obj)
+                if not self._write_compression(cluster_obj, actor, session_id):
+                    continue
 
             results.append({
                 "cluster_id": cluster_obj.cluster_id,
@@ -297,6 +373,8 @@ class MemoryCompressor:
         self,
         memory_ids: List[str],
         dry_run: bool = False,
+        actor: str = "",
+        session_id: str = "",
     ) -> Optional[Dict[str, Any]]:
         """手动指定一组记忆进行压缩。
 
@@ -310,29 +388,37 @@ class MemoryCompressor:
         if len(memory_ids) < 2:
             return None
 
-        # STRICT guard
-        # v6.6.2 修复（P0）：同 auto_compress——归一化比较，STRICT 不进压缩
+        # STRICT guard；同时拒绝不存在/未授权的源，避免不可见内容进入摘要。
         safe_ids = []
+        safe_entries = []
         for mid in memory_ids:
-            entry = self.storage.get_memory(mid)
+            entry = self._read_entry(mid, actor, session_id)
             if entry and not _privacy_is_strict(entry):
                 safe_ids.append(mid)
+                safe_entries.append(entry)
 
         if len(safe_ids) < 2:
             return None
+        policy = self._cluster_policy(safe_entries, actor)
+        if policy is None:
+            return None
 
-        summary = self.generate_summary(safe_ids)
+        summary = self.generate_summary(
+            safe_ids, actor, session_id, entries=safe_entries)
         cluster_obj = CompressionCluster(
             cluster_id=str(uuid.uuid4()),
             summary=summary,
             source_ids=safe_ids,
-            category=self._majority_category(safe_ids),
-            importance=self._max_importance(safe_ids),
+            category=self._majority_category(safe_ids, actor, session_id),
+            importance=self._max_importance(safe_ids, actor, session_id),
             created_at=self._now_iso(),
+            privacy=policy[0],
+            owner=policy[1],
         )
 
         if not dry_run:
-            self._write_compression(cluster_obj)
+            if not self._write_compression(cluster_obj, actor, session_id):
+                return None
 
         return {
             "cluster_id": cluster_obj.cluster_id,
@@ -340,7 +426,8 @@ class MemoryCompressor:
             "source_count": len(cluster_obj.source_ids),
         }
 
-    def generate_summary(self, memory_ids: List[str]) -> str:
+    def generate_summary(self, memory_ids: List[str], actor: str = "",
+                         session_id: str = "", entries: Optional[List[Any]] = None) -> str:
         """基于 TF-IDF 关键短语提取 + 结构模板生成摘要。
 
         不依赖外部 LLM，纯统计方法：
@@ -350,16 +437,15 @@ class MemoryCompressor:
         """
         self._ensure_fitted()
 
-        # Collect content texts
+        # 只从已授权存储条目取文，绝不复用索引中可能残留的不可见明文。
         texts = []
+        by_id = {getattr(e, "id", None): e for e in (entries or [])}
         for mid in memory_ids:
-            text = self.index._doc_texts.get(mid)
-            if not text and hasattr(self.storage, "get_memory"):
-                entry = self.storage.get_memory(mid)
-                if entry and hasattr(entry, "content"):
-                    text = entry.content
-            if text:
-                texts.append(text)
+            entry = by_id.get(mid) or self._read_entry(mid, actor, session_id)
+            if entry is not None and not _privacy_is_strict(entry):
+                text = self._entry_text(entry)
+                if text:
+                    texts.append(text)
 
         if not texts:
             return f"[摘要] {len(memory_ids)} 条记忆（内容不可读）"
@@ -392,7 +478,8 @@ class MemoryCompressor:
 
         return " | ".join(parts)
 
-    def decompress(self, cluster_id: str) -> Dict[str, Any]:
+    def decompress(self, cluster_id: str, actor: str = "",
+                   session_id: str = "") -> Dict[str, Any]:
         """解压缩：恢复原始记忆的独立检索状态。
 
         v6.3.5 重写：与 _write_compression 对称走存储层通道。原实现裸
@@ -423,20 +510,34 @@ class MemoryCompressor:
             source_ids = json.loads(row[0])
             summary_id = row[1]
 
+            # 直接调用压缩器也必须执行与门面相同的 actor 过滤；历史摘要
+            # 不能通过解压路径绕过源所有权校验。
+            if actor or session_id:
+                summary_entry = self._read_entry(summary_id, actor, session_id)
+                if summary_entry is None or any(
+                        self._read_entry(mid, actor, session_id) is None
+                        for mid in source_ids):
+                    return {"decompressed": False, "restored_count": 0,
+                            "error": "压缩簇不存在或无权访问"}
+
             # Restore source entries: remove compressed_into marker
             # (update_memory 的 metadata 为整体替换语义——读旧、去键、写回)
             restored = 0
             for mid in source_ids:
-                entry = self.storage.get_memory(mid)
+                entry = self._read_entry(mid, actor, session_id)
                 if entry is None:
                     continue  # 源已被独立删除，跳过
                 meta = dict(entry.metadata or {})
                 meta.pop("compressed_into", None)
-                if self.storage.update_memory(mid, metadata=meta, actor="memory-compressor"):
+                if self.storage.update_memory(
+                        mid, metadata=meta, actor=actor or "memory-compressor",
+                        session_id=session_id):
                     restored += 1
 
             # Delete summary memory (cascade: FTS / embeddings / subtables)
-            self.storage.delete_memory(summary_id, actor="memory-compressor")
+            self.storage.delete_memory(
+                summary_id, actor=actor or "memory-compressor",
+                session_id=session_id)
 
             # Remove mapping row
             conn.execute("DELETE FROM compressions WHERE cluster_id = ?", (cluster_id,))
@@ -448,8 +549,9 @@ class MemoryCompressor:
             logger.error("解压缩失败: %s", e)
             return {"decompressed": False, "restored_count": 0, "error": str(e)}
 
-    def list_compressions(self) -> List[Dict[str, Any]]:
-        """列出所有压缩簇"""
+    def list_compressions(self, actor: str = "",
+                          session_id: str = "") -> List[Dict[str, Any]]:
+        """列出压缩簇；有身份时要求摘要及全部源仍可访问。"""
         try:
             conn = self.storage._get_conn()
             self._ensure_table(conn)
@@ -467,6 +569,10 @@ class MemoryCompressor:
                     "created_at": r[5],
                 }
                 for r in rows
+                if not (actor or session_id) or (
+                    self._read_entry(r[1], actor, session_id) is not None and
+                    all(self._read_entry(mid, actor, session_id) is not None
+                        for mid in json.loads(r[2])))
             ]
         except Exception:
             return []
@@ -489,7 +595,8 @@ class MemoryCompressor:
             )
         """)
 
-    def _write_compression(self, cluster: CompressionCluster):
+    def _write_compression(self, cluster: CompressionCluster, actor: str = "",
+                           session_id: str = ""):
         """原子写入压缩结果：创建摘要记忆 + 标记源条目 + 记录映射。
 
         v6.3.5 重写：写路径全部改走存储层标准通道。原实现（v6.1.5 草稿）
@@ -502,6 +609,16 @@ class MemoryCompressor:
         """
         from mindforge.core.types import Importance, MemoryLayer
 
+        # 写入前再次验证全部源，防止聚类后隐私/所有权变化或并发删除。
+        entries = self._source_entries(cluster.source_ids, actor, session_id)
+        policy = self._cluster_policy(entries, actor)
+        if len(entries) != len(cluster.source_ids) or policy is None:
+            return False
+        cluster.source_ids = [getattr(e, "id") for e in entries]
+        cluster.privacy, cluster.owner = policy
+        cluster.summary = self.generate_summary(
+            cluster.source_ids, actor, session_id, entries=entries)
+
         # 1. 摘要记忆：标准写入通道（FTS + 嵌入 + 审计 + 完整 uuid）
         try:
             importance_enum = Importance(cluster.importance)
@@ -512,31 +629,37 @@ class MemoryCompressor:
             content=cluster.summary,
             category=cluster.category,
             importance=importance_enum,
+            privacy=PrivacyLevel(cluster.privacy),
             layer=MemoryLayer.LONG_TERM,
             tags=["compression-summary"],
             metadata={
                 "is_compression_summary": True,
                 "cluster_id": cluster.cluster_id,
+                "compression_privacy": cluster.privacy,
+                "compression_owner": cluster.owner,
             },
-            source_session="memory-compressor",
+            source_agent=cluster.owner,
+            source_session=session_id or "memory-compressor",
         )
         summary_id = summary_entry.id
 
         # 2. 源条目标记 compressed_into（合并语义：读旧 → 合并 → 写回）
         for mid in cluster.source_ids:
-            entry = self.storage.get_memory(mid)
+            entry = self._read_entry(mid, actor, session_id)
             if entry is None:
                 continue  # 源已不存在（并发删除）——摘要仍成立
             meta = dict(entry.metadata or {})
             meta["compressed_into"] = cluster.cluster_id
-            self.storage.update_memory(mid, metadata=meta, actor="memory-compressor")
+            self.storage.update_memory(
+                mid, metadata=meta, actor=actor or "memory-compressor",
+                session_id=session_id)
 
         # 3. 映射记录（模块私有表，不触碰 memories）
         conn = self.storage._get_conn()
         self._ensure_table(conn)
         conn.execute("""
-            INSERT INTO compressions (cluster_id, summary_id, source_ids, category, importance, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO compressions (cluster_id, summary_id, source_ids, category, importance, created_at, metadata)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (
             cluster.cluster_id,
             summary_id,
@@ -544,8 +667,10 @@ class MemoryCompressor:
             cluster.category,
             cluster.importance,
             cluster.created_at,
+            json.dumps({"privacy": cluster.privacy, "owner": cluster.owner}),
         ))
         conn.commit()
+        return True
 
     def _ensure_fitted(self):
         if not self.index._fitted and self.index._doc_texts:
@@ -562,23 +687,26 @@ class MemoryCompressor:
                 return term
         return None
 
-    def _get_category(self, mid: str) -> Optional[str]:
-        entry = self.storage.get_memory(mid)
+    def _get_category(self, mid: str, actor: str = "",
+                      session_id: str = "") -> Optional[str]:
+        entry = self._read_entry(mid, actor, session_id)
         return getattr(entry, "category", None) if entry else None
 
-    def _majority_category(self, ids: List[str]) -> str:
+    def _majority_category(self, ids: List[str], actor: str = "",
+                           session_id: str = "") -> str:
         cats: Dict[str, int] = {}
         for mid in ids:
-            c = self._get_category(mid)
+            c = self._get_category(mid, actor, session_id)
             if c:
                 cats[c] = cats.get(c, 0) + 1
         return max(cats, key=cats.get) if cats else "general"
 
-    def _max_importance(self, ids: List[str]) -> str:
+    def _max_importance(self, ids: List[str], actor: str = "",
+                        session_id: str = "") -> str:
         rank = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
         best = "MEDIUM"
         for mid in ids:
-            entry = self.storage.get_memory(mid)
+            entry = self._read_entry(mid, actor, session_id)
             if entry:
                 imp = getattr(entry, "importance", "MEDIUM")
                 # Handle both enum and string

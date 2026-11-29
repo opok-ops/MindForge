@@ -11,7 +11,10 @@ Markdown / 文本按段落摄取，URL 摄取带基础 SSRF 防护。
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 import http.client
+import os
+from pathlib import Path
 import re
 import socket
 import ipaddress
@@ -47,6 +50,7 @@ class BaseConnector(ABC):
 
 
 _CONNECTORS: Dict[str, Type[BaseConnector]] = {}
+_allow_external_paths = ContextVar("connector_allow_external_paths", default=False)
 
 
 def register_connector(cls: Type[BaseConnector]) -> Type[BaseConnector]:
@@ -73,12 +77,42 @@ def list_connectors() -> List[Dict[str, str]]:
 
 # ---------------- 内置连接器 ----------------
 
+def _local_source_path(mf, source: str) -> Path:
+    roots = [Path(mf.config.db_path).expanduser().resolve().parent]
+    configured = os.environ.get("MINDFORGE_CONNECTOR_ROOTS", "")
+    roots.extend(Path(p.strip()).expanduser().resolve()
+                 for p in configured.split(os.pathsep) if p.strip())
+    path = Path(source).expanduser().resolve()
+    if not _allow_external_paths.get() and not any(
+            path == root or root in path.parents for root in roots):
+        raise ValueError("连接器文件路径不在允许的目录内")
+    if not path.is_file():
+        raise FileNotFoundError(f"文件不存在: {path}")
+    if path.stat().st_size > 5 * 1024 * 1024:
+        raise ValueError("连接器文件超过 5 MiB 上限")
+    return path
+
+
+def _read_local_text(mf, source: str) -> str:
+    path = _local_source_path(mf, source)
+    max_bytes = 5 * 1024 * 1024
+    with open(path, "rb") as handle:
+        data = handle.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("连接器文件超过 5 MiB 上限")
+    try:
+        return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError as exc:
+        raise ValueError("连接器文件必须是 UTF-8 文本") from exc
+
+
 @register_connector
 class JsonConnector(BaseConnector):
     name = "json"
     description = "从 JSON 文件导入记忆（复用 import_json，支持去重/目标层级）"
 
     def ingest(self, mf, source, **kwargs):
+        source = str(_local_source_path(mf, source))
         # import_json 不支持 category/source_agent，过滤后再透传
         kwargs.pop("category", None)
         kwargs.pop("source_agent", None)
@@ -91,6 +125,7 @@ class CsvConnector(BaseConnector):
     description = "从 CSV 文件导入记忆（复用 import_csv）"
 
     def ingest(self, mf, source, **kwargs):
+        source = str(_local_source_path(mf, source))
         kwargs.pop("category", None)
         kwargs.pop("source_agent", None)
         return mf.import_csv(source, **kwargs)
@@ -102,12 +137,7 @@ class MarkdownConnector(BaseConnector):
     description = "从 Markdown / 文本文件按段落导入记忆"
 
     def ingest(self, mf, source, **kwargs):
-        import os
-        path = os.path.abspath(source)
-        if not os.path.isfile(path):
-            raise FileNotFoundError(f"文件不存在: {path}")
-        with open(path, "r", encoding="utf-8") as f:
-            text = f.read()
+        text = _read_local_text(mf, source)
         target_layer = kwargs.get("target_layer")
         category = kwargs.get("category") or "import"
         source_agent = kwargs.get("source_agent") or "connector:markdown"
@@ -130,7 +160,7 @@ class FileConnector(BaseConnector):
     description = "按扩展名自动分派（.json / .csv / .md / .txt）"
 
     def ingest(self, mf, source, **kwargs):
-        import os
+        _local_source_path(mf, source)
         ext = os.path.splitext(str(source))[1].lower()
         mapping = {".json": "json", ".csv": "csv",
                    ".md": "markdown", ".txt": "markdown"}

@@ -556,8 +556,10 @@ class TestMultiAgentMemory(unittest.TestCase):
         from mindforge.core.types import PrivacyLevel
 
         cm = self._make()
-        entry = cm.add("可共享的团队知识", category="team")
-        private = cm.add("私密内容", category="secret", privacy=PrivacyLevel.PRIVATE)
+        entry = cm.add("可共享的团队知识", category="team",
+                       privacy=PrivacyLevel.PUBLIC)
+        private = cm.add("私密内容", category="secret", privacy=PrivacyLevel.PRIVATE,
+                         source_agent="leader")
 
         ma = cm.multi_agent
         r = ma.create_space("s1", owner_agent="leader")
@@ -1344,7 +1346,7 @@ class TestShareConflict(unittest.TestCase):
         det = resolver.detect_incoming({
             "memory_id": entry.id, "content": "更新的远端内容",
             "version": 5, "timestamp": 9999999999.0, "from_peer": "peerA"})
-        result = resolver.resolve(det["conflict_id"], "lww", actor="tester")
+        result = resolver.resolve(det["conflict_id"], "lww")
         self.assertTrue(result["success"])
         self.assertEqual(result["resolution"], "lww_incoming")
         self.assertEqual(result["resolved_memory_id"], entry.id)

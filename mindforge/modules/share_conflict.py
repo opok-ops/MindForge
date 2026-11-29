@@ -19,7 +19,7 @@ import json
 import logging
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 # v6.1.2 修复：本模块 4 处降级分支（265 / 314 / 492 / 502 行）引用 `logger.warning`
 # 却从未定义 logger，导致「保存旧版本失败 / 关联失败 / 删除分支失败」这些本应继续
@@ -44,8 +44,13 @@ class SharedConflictResolver:
     关键变更写入审计日志（复用 storage._add_audit）。
     """
 
-    def __init__(self, storage):
+    def __init__(self, storage, authorize: Optional[Callable] = None,
+                 authorize_change: Optional[Callable] = None):
         self.storage = storage
+        # 非本机调用必须由门面注入授权回调；未注入时 fail-closed，
+        # 避免独立构造解析器绕过隐私与共享写权限检查。
+        self._authorize = authorize
+        self._authorize_change = authorize_change
         self._init_tables()
 
     # ===== 内部基础设施 =====
@@ -101,6 +106,54 @@ class SharedConflictResolver:
             "resolved_at": row["resolved_at"],
             "created_at": row["created_at"],
         }
+
+    @staticmethod
+    def _conflict_memory_ids(row) -> List[str]:
+        """返回冲突涉及的现有记忆 ID（本地记忆及已生成的结果分支）。"""
+        ids: List[str] = []
+        for key in ("local_memory_id", "resolved_memory_id"):
+            memory_id = str(row[key] or "").strip()
+            if memory_id and memory_id not in ids:
+                ids.append(memory_id)
+        return ids
+
+    def _can_read_conflict(self, row, actor: str, session_id: str) -> bool:
+        """快照/正文仅在调用者可读取全部涉及记忆时返回。"""
+        if not actor and not session_id:
+            return True  # 受信本机调用保持既有管理语义
+        if self._authorize is None:
+            return False
+        memory_ids = self._conflict_memory_ids(row)
+        if not memory_ids:
+            return False
+        for memory_id in memory_ids:
+            try:
+                # bool() 同时拒绝 None/False 和空授权集合，绝不把空集合
+                # 解释为“无限制”。
+                if not bool(self._authorize(memory_id, actor, session_id)):
+                    return False
+            except Exception:
+                return False
+        return True
+
+    def _can_change_conflict(self, row, actor: str, session_id: str) -> bool:
+        """变更冲突还需对涉及记忆具备所有权或显式共享写权限。"""
+        if not actor and not session_id:
+            return True  # 受信本机调用
+        if not actor or self._authorize is None or self._authorize_change is None:
+            return False
+        memory_ids = self._conflict_memory_ids(row)
+        if not memory_ids:
+            return False
+        for memory_id in memory_ids:
+            try:
+                if not bool(self._authorize(memory_id, actor, session_id)):
+                    return False
+                if not bool(self._authorize_change(memory_id, actor, session_id)):
+                    return False
+            except Exception:
+                return False
+        return True
 
     # ===== 冲突检测 =====
 
@@ -193,14 +246,17 @@ class SharedConflictResolver:
     # ===== 冲突解决 =====
 
     def resolve(self, conflict_id: str, strategy: str,
-                actor: str = "") -> Dict[str, Any]:
+                actor: str = "", session_id: str = "") -> Dict[str, Any]:
         """解决一个 open 状态的冲突。
 
         Args:
             conflict_id: 冲突 ID
             strategy: lww / keep_both
-            actor: 操作者
+            actor: 操作者；非空身份必须可读且可变更涉及记忆
+            session_id: 调用会话，用于隐私访问检查
         """
+        actor = str(actor or "").strip()
+        session_id = str(session_id or "").strip()
         strategy = (strategy or "").strip().lower()
         if strategy not in RESOLVE_STRATEGIES:
             return {"success": False,
@@ -214,6 +270,10 @@ class SharedConflictResolver:
         if row["status"] != "open":
             return {"success": False,
                     "error": f"冲突已处于 {row['status']} 状态，不能重复解决"}
+        if not self._can_change_conflict(row, actor, session_id):
+            return {"success": False,
+                    "error": "无权访问或变更冲突涉及记忆",
+                    "conflict_id": conflict_id}
 
         local_id = row["local_memory_id"]
         local = self.storage.get_memory(local_id)
@@ -385,35 +445,65 @@ class SharedConflictResolver:
     # ===== 查询与维护 =====
 
     def list_conflicts(self, status: Optional[str] = None,
-                       limit: int = 50) -> List[Dict[str, Any]]:
-        """列出冲突记录"""
+                       limit: int = 50, actor: str = "",
+                       session_id: str = "") -> List[Dict[str, Any]]:
+        """列出调用者有权访问的冲突记录。"""
         limit = max(1, min(500, int(limit)))
+        actor = str(actor or "").strip()
+        session_id = str(session_id or "").strip()
         conn = self._conn()
         if status:
             status = status.strip().lower()
             if status not in CONFLICT_STATUS:
                 return []
-            rows = conn.execute(
-                "SELECT * FROM share_conflicts WHERE status = ?"
-                " ORDER BY created_at DESC LIMIT ?", (status, limit)).fetchall()
+            sql = ("SELECT * FROM share_conflicts WHERE status = ?"
+                   " ORDER BY created_at DESC")
+            params: List[Any] = [status]
         else:
-            rows = conn.execute(
-                "SELECT * FROM share_conflicts"
-                " ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
-        return [self._row_to_conflict(r) for r in rows]
+            sql = "SELECT * FROM share_conflicts ORDER BY created_at DESC"
+            params = []
 
-    def dismiss(self, conflict_id: str, actor: str = "") -> Dict[str, Any]:
-        """关闭冲突（人工判定无需处理）"""
+        if not actor and not session_id:
+            rows = conn.execute(sql + " LIMIT ?",
+                                (*params, limit)).fetchall()
+            return [self._row_to_conflict(r) for r in rows]
+
+        # 先过滤再应用 limit，避免不可见冲突占据调用方的结果名额。
+        visible: List[Dict[str, Any]] = []
+        offset = 0
+        while len(visible) < limit:
+            rows = conn.execute(sql + " LIMIT ? OFFSET ?",
+                                (*params, 500, offset)).fetchall()
+            if not rows:
+                break
+            offset += len(rows)
+            for row in rows:
+                if not self._can_read_conflict(row, actor, session_id):
+                    continue
+                visible.append(self._row_to_conflict(row))
+                if len(visible) >= limit:
+                    break
+        return visible
+
+    def dismiss(self, conflict_id: str, actor: str = "",
+                session_id: str = "") -> Dict[str, Any]:
+        """关闭冲突（人工判定无需处理）。"""
+        actor = str(actor or "").strip()
+        session_id = str(session_id or "").strip()
         conflict_id = (conflict_id or "").strip()
         conn = self._conn()
         row = conn.execute(
-            "SELECT status FROM share_conflicts WHERE id = ?",
+            "SELECT * FROM share_conflicts WHERE id = ?",
             (conflict_id,)).fetchone()
         if row is None:
             return {"success": False, "error": "冲突不存在"}
         if row["status"] != "open":
             return {"success": False,
                     "error": f"冲突已处于 {row['status']} 状态"}
+        if not self._can_change_conflict(row, actor, session_id):
+            return {"success": False,
+                    "error": "无权访问或变更冲突涉及记忆",
+                    "conflict_id": conflict_id}
         self._mark(conflict_id, "dismissed", "dismissed", "", actor)
         self.storage._add_audit("conflict_dismissed", conflict_id, actor, "",
                                 "INTERNAL", {})

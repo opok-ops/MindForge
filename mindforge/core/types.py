@@ -111,11 +111,13 @@ class MemoryConfig:
     webhooks: Optional[List[Dict[str, Any]]] = None
     webhook_secret: str = ""
     event_bus_enabled: bool = True
+    key_file_explicit: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         # v6.7.4 环境事故根治：key_file 未显式指定时锚定 db_path 同目录。
         # 键文件与库文件同处是加密库的合理默认（错位会导致「key 找得到、
         # 库换位置就解不开」的 cwd 陷阱）；显式传参者行为不变。
+        self.key_file_explicit = self.key_file is not None
         if self.key_file is None:
             self.key_file = str(Path(self.db_path).parent / ".key")
 

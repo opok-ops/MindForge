@@ -54,7 +54,8 @@ class TestSpaceLifecycle(unittest.TestCase):
 
     def test_full_flow(self):
         ma = self.cm.multi_agent
-        entry = self.cm.add("多 Agent 共享的知识", category="team")
+        entry = self.cm.add("多 Agent 共享的知识", category="team",
+                            privacy="PUBLIC")
 
         r = ma.create_space(name="s1", owner_agent="leader",
                             description="desc", policy="shared")
@@ -110,7 +111,8 @@ class TestPrivacyGuard(unittest.TestCase):
 
         ma = self.cm.multi_agent
         ma.create_space(name="s1", owner_agent="leader")
-        priv = self.cm.add("隐私记忆", privacy=PrivacyLevel.PRIVATE)
+        priv = self.cm.add("隐私记忆", privacy=PrivacyLevel.PRIVATE,
+                           source_agent="leader")
         r = ma.share_memory("s1", priv.id, actor="leader")
         self.assertFalse(r["success"])
         self.assertIn("隐私", r.get("error", ""))
@@ -143,7 +145,7 @@ class TestAuditWhitelist(unittest.TestCase):
     def test_share_writes_space_share_audit(self):
         """共享记忆后审计动作为 space_share（而非 other）"""
         ma = self.cm.multi_agent
-        entry = self.cm.add("可共享记忆")
+        entry = self.cm.add("可共享记忆", privacy="PUBLIC")
         ma.create_space(name="s1", owner_agent="leader")
         ma.share_memory("s1", entry.id, actor="leader")
 

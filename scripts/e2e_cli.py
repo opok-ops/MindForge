@@ -27,7 +27,7 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ENV = {**os.environ, "PYTHONPATH": REPO}
+ENV = {**os.environ, "PYTHONPATH": REPO, "PYTHONUTF8": "1"}
 CLI = [sys.executable, "-m", "mindforge.cli.main"]
 
 PASSED, FAILED = [], []
@@ -37,7 +37,7 @@ def run(args, timeout=120, raw=False):
     """真实调用 CLI。raw=True 时返回 (stdout 文本, ms)——用于无 --json 的命令。"""
     t0 = time.time()
     proc = subprocess.run(CLI + args, capture_output=True, text=True,
-                          env=ENV, timeout=timeout, cwd=REPO)
+                          encoding="utf-8", env=ENV, timeout=timeout, cwd=REPO)
     ms = int((time.time() - t0) * 1000)
     out = proc.stdout.strip()
     if proc.returncode != 0:
@@ -62,6 +62,7 @@ def step(name, fn):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     tmp = tempfile.mkdtemp(prefix="mf-e2e-ci-")
     g = ["--db-path", os.path.join(tmp, "e2e.db")]
     print(f"== MindForge CLI E2E 守护（隔离库 {tmp}）==")

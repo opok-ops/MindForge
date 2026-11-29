@@ -348,7 +348,8 @@ class TestMCP(unittest.TestCase):
             self.assertTrue(d2["ok"])
 
             r3 = _handle_tools_call(mf, {"params": {
-                "name": "conflict_reconcile", "arguments": {"auto": False}}})
+                "name": "conflict_reconcile", "arguments": {"auto": False}}},
+                actor="test-agent")
             d3 = json.loads(r3["content"][0]["text"])
             self.assertTrue(d3["ok"])
             self.assertIn("reconciled", d3)

@@ -18,10 +18,14 @@
 """
 
 import re
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import mindforge.core.version as core_version
+from scripts import release
 
 _REPO = Path(__file__).resolve().parent.parent
 _VERSION = core_version.__version__
@@ -146,6 +150,8 @@ class TestWebsiteConsistency(unittest.TestCase):
             "开发者统计": re.findall(
                 r'class="about-stat"><b>(\d+)</b><span>测试用例全绿<', index),
             "开发者正文": re.findall(r'(\d+) 个测试用例全部通过', index),
+            "架构说明": re.findall(
+                r'项目维护\s*<b class="hl">(\d+)</b>\s*个测试用例', index),
         }
         for k, v in spots.items():
             self.assertEqual(len(v), 1, f"官网「{k}」测试用例数不唯一：{v}")
@@ -202,6 +208,56 @@ class TestChangelog(unittest.TestCase):
         nums = [tuple(int(x) for x in v.split(".")) for v in versions]
         self.assertEqual(nums, sorted(nums, reverse=True),
                          "CHANGELOG 版本条目未按降序排列")
+
+
+class TestReleaseTooling(unittest.TestCase):
+    def _write_bump_fixture(self, root: Path) -> None:
+        files = {
+            release.VERSION_FILE: '__version__: str = "6.7.5"\nVERSION_INFO: Tuple[int, int, int] = (6, 7, 5)\n',
+            release.WEBSITE: '"softwareVersion": "6.7.5"\n"testCount": 1547\n',
+            "README.md": "v6.7.5 1,547 tests in the suite\n",
+            "README.zh-CN.md": "v6.7.5 1547 项测试的完整套件\n",
+        }
+        for rel in release.PIN_TEST_FILES:
+            files[rel] = '"6.7.5" (6, 7, 5)\n'
+        for rel, content in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+
+    def test_bump_without_count_preserves_test_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_bump_fixture(root)
+            with mock.patch.object(release, "ROOT", root):
+                release.apply_bump("6.7.5", "6.7.6", 0)
+            self.assertIn('"testCount": 1547', (root / release.WEBSITE).read_text(encoding="utf-8"))
+            self.assertIn("1,547 tests in the suite", (root / "README.md").read_text(encoding="utf-8"))
+            self.assertIn("1547 项测试的完整套件", (root / "README.zh-CN.md").read_text(encoding="utf-8"))
+            version_src = (root / release.VERSION_FILE).read_text(encoding="utf-8")
+            self.assertIn('"6.7.6"', version_src)
+            self.assertIn("(6, 7, 6)", version_src)
+
+    def test_bump_with_count_updates_all_current_spots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_bump_fixture(root)
+            with mock.patch.object(release, "ROOT", root):
+                release.apply_bump("6.7.5", "6.7.6", 1600)
+            self.assertIn('"testCount": 1600', (root / release.WEBSITE).read_text(encoding="utf-8"))
+            self.assertIn("1,600 tests in the suite", (root / "README.md").read_text(encoding="utf-8"))
+            self.assertIn("1600 项测试的完整套件", (root / "README.zh-CN.md").read_text(encoding="utf-8"))
+
+    def test_preflight_requires_zero_exit_code(self):
+        cases = [
+            (SimpleNamespace(returncode=1, stdout="PASS\n1 failed", stderr=""), False),
+            (SimpleNamespace(returncode=0, stdout="PASS", stderr=""), True),
+        ]
+        for result, expected in cases:
+            with self.subTest(returncode=result.returncode):
+                with mock.patch.object(release.subprocess, "run", return_value=result):
+                    self.assertEqual(release.run_guard(), expected)
+                    self.assertEqual(release.run_pin_tests(), expected)
 
 
 if __name__ == "__main__":

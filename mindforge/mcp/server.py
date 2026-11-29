@@ -264,8 +264,8 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {
         "name": "memory_list",
         "description": "分页列出记忆条目，支持按分类/层级/重要性过滤和排序。"
-                       "传入 actor 后会按隐私引擎过滤（仅返回该调用者有权访问的记忆），"
-                       "不传则返回全部（兼容既有客户端）。",
+                       "必须传入 actor（或由服务端 MINDFORGE_AGENT_ID 绑定），"
+                       "仅返回该调用者有权访问的记忆。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -276,7 +276,7 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
                 "sort_by": {"type": "string", "enum": ["created_at", "updated_at", "importance"],
                            "default": "created_at"},
                 "actor": {"type": "string",
-                          "description": "调用者身份（Agent ID）。传入后启用隐私过滤，见 F1 方案。"},
+                          "description": "必填调用者身份（Agent ID），用于隐私过滤。"},
                 "session_id": {"type": "string", "description": "调用者会话 ID（配合 actor 使用）"},
             },
         },
@@ -459,9 +459,8 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
                 "peer_id": {"type": "string"},
                 "memory_id": {"type": "string"},
                 "operation": {"type": "string", "enum": ["read", "write", "reshare"], "default": "read"},
-                "peer_trust": {"type": "number", "minimum": 0, "maximum": 1},
-                "memory_category": {"type": "string"},
-                "memory_tags": {"type": "array", "items": {"type": "string"}},
+                # 信任度与记忆分类/标签由服务端从注册 peer 和存储真值推导，
+                # 不接受客户端自报值（v6.7.5 ACL 上下文防伪造）。
             },
         },
     },
@@ -478,6 +477,9 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
             "properties": {
                 "status": {"type": "string", "enum": ["open", "resolved", "dismissed"]},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
+                "actor": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "session_id": {"type": "string"},
             },
         },
     },
@@ -491,6 +493,8 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
                 "conflict_id": {"type": "string"},
                 "strategy": {"type": "string", "enum": ["lww", "keep_both"]},
                 "actor": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "session_id": {"type": "string"},
             },
         },
     },
@@ -503,6 +507,8 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
             "properties": {
                 "conflict_id": {"type": "string"},
                 "actor": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "session_id": {"type": "string"},
             },
         },
     },
@@ -839,7 +845,9 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
                 "threshold": {"type": "number", "description": "相似度阈值 0-1，默认 0.75"},
                 "dry_run": {"type": "boolean", "description": "只报告将压缩的簇"},
                 "categories": {"type": "array", "items": {"type": "string"}},
-                "min_cluster_size": {"type": "integer", "description": "最小簇大小，默认 3"}
+                "min_cluster_size": {"type": "integer", "description": "最小簇大小，默认 3"},
+                "actor": {"type": "string", "description": "调用者身份（Agent ID），压缩与摘要所有权过滤必填"},
+                "session_id": {"type": "string", "description": "调用者会话 ID"}
             }
         },
     },
@@ -1005,12 +1013,11 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "description": "v6.0.0 正式版：创建多 Agent 共享记忆空间（owner 自动加入）。",
         "inputSchema": {
             "type": "object",
-            "required": ["name", "owner_agent"],
+            "required": ["name"],
             "properties": {
                 "name": {"type": "string"},
-                "owner_agent": {"type": "string"},
                 "description": {"type": "string"},
-                "policy": {"type": "string", "enum": ["shared", "restricted"], "default": "shared"}
+                "policy": {"type": "string", "enum": ["shared", "broadcast"], "default": "shared"}
             }
         },
     },
@@ -1020,10 +1027,7 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "required": [],
-            "properties": {
-                "agent_id": {"type": "string"},
-                "mine": {"type": "boolean", "default": False}
-            }
+            "properties": {}
         },
     },
     {
@@ -1031,10 +1035,9 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "description": "v6.0.0 正式版：以 reader 身份加入多 Agent 记忆空间。",
         "inputSchema": {
             "type": "object",
-            "required": ["space", "agent_id"],
+            "required": ["space"],
             "properties": {
-                "space": {"type": "string"},
-                "agent_id": {"type": "string"}
+                "space": {"type": "string"}
             }
         },
     },
@@ -1043,12 +1046,11 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "description": "v6.0.0 正式版：向空间添加成员并分配角色（仅 owner，editor/reader）。",
         "inputSchema": {
             "type": "object",
-            "required": ["space", "member_agent", "actor"],
+            "required": ["space", "member_agent"],
             "properties": {
                 "space": {"type": "string"},
                 "member_agent": {"type": "string"},
-                "role": {"type": "string", "enum": ["editor", "reader"], "default": "reader"},
-                "actor": {"type": "string"}
+                "role": {"type": "string", "enum": ["editor", "reader"], "default": "reader"}
             }
         },
     },
@@ -1057,11 +1059,10 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "description": "v6.0.0 正式版：把记忆共享进多 Agent 空间（PRIVATE/STRICT 禁止）。",
         "inputSchema": {
             "type": "object",
-            "required": ["space", "memory_id", "actor"],
+            "required": ["space", "memory_id"],
             "properties": {
                 "space": {"type": "string"},
-                "memory_id": {"type": "string"},
-                "actor": {"type": "string"}
+                "memory_id": {"type": "string"}
             }
         },
     },
@@ -1070,10 +1071,9 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "description": "v6.0.0 正式版：列出空间中的共享记忆。",
         "inputSchema": {
             "type": "object",
-            "required": ["space", "actor"],
+            "required": ["space"],
             "properties": {
                 "space": {"type": "string"},
-                "actor": {"type": "string"},
                 "limit": {"type": "integer", "default": 50}
             }
         },
@@ -1317,6 +1317,9 @@ def h_memory_search(mf, args: Dict[str, Any]) -> Dict[str, Any]:
     err = _require_args(args, "query")
     if err:
         return err
+    actor = str(args.get("actor") or args.get("agent_id") or "")
+    if not actor:
+        return {"ok": False, "error": "memory_search requires a non-empty actor"}
     categories = [args["category"]] if args.get("category") else None
     use_emb = args.get("use_embedding", True)
     if not isinstance(use_emb, bool):
@@ -1330,7 +1333,8 @@ def h_memory_search(mf, args: Dict[str, Any]) -> Dict[str, Any]:
         max_results=_safe_int(args.get("max_results", 5), 5, 1, 100),
         min_relevance=_safe_float(args.get("min_relevance", 0.0), 0.0, 0.0, 1.0),
         categories=categories,
-        agent_id=args.get("agent_id") or "",
+        agent_id=actor,
+        session_id=str(args.get("session_id") or ""),
         use_embedding=use_emb,
         explain=explain,
     )
@@ -1352,31 +1356,37 @@ def h_memory_search(mf, args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def h_memory_list(mf, args: Dict[str, Any]) -> Dict[str, Any]:
+    actor = str(args.get("actor") or "")
+    if not actor:
+        return {"ok": False, "error": "memory_list requires a non-empty actor"}
     entries = mf.list(
         category=args.get("category") or None,
         layer=_to_layer(args.get("layer"), None),
         limit=_safe_int(args.get("limit", 20), 20, 1, 10000),
         offset=_safe_int(args.get("offset", 0), 0, 0),
         sort_by=str(args.get("sort_by", "created_at")),
-        # F1 修复：MCP 列表入口接入隐私过滤。传了 actor 才过滤，
-        # 未传时保持原有"返回全部"语义（兼容既有客户端）。
-        actor=str(args.get("actor") or ""),
+        actor=actor,
         session_id=str(args.get("session_id") or ""),
     )
     return {"count": len(entries), "results": [_entry_to_dict(e) for e in entries]}
 
 
-def h_memory_stats(mf, _args: Dict[str, Any]) -> Dict[str, Any]:
-    s = mf.stats()
-    return _clean(s)
+def h_memory_stats(mf, args: Dict[str, Any]) -> Dict[str, Any]:
+    return _clean(mf.stats(
+        actor=_caller(args), session_id=str(args.get("session_id") or "")))
+
+
+def _caller(args: Dict[str, Any]) -> str:
+    return str(args.get("actor") or args.get("agent_id") or "")
 
 
 def h_memory_importance(mf, args: Dict[str, Any]) -> Dict[str, Any]:
-    err = _require_args(args, "agent_id")
-    if err:
-        return err
-    agent_id = str(args["agent_id"])
-    return {"agent_id": agent_id, "result": _clean(mf.storage.memory_importance(agent_id))}
+    actor = _caller(args)
+    if not actor:
+        return {"ok": False, "error": "memory_importance requires a non-empty actor"}
+    return {"agent_id": actor, "result": _clean(
+        mf.memory_importance(actor, actor=actor,
+                             session_id=str(args.get("session_id") or "")))}
 
 
 def h_memory_context(mf, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1384,13 +1394,18 @@ def h_memory_context(mf, args: Dict[str, Any]) -> Dict[str, Any]:
     if err:
         return err
     agent_id = str(args["agent_id"])
+    actor = _caller(args)
+    if not actor or actor != agent_id:
+        return {"ok": False, "error": "memory_context actor must match agent_id"}
     query = str(args["query"])
     token_budget = _safe_int(args.get("token_budget", 4000), 4000, 256, 128000)
     return {
         "agent_id": agent_id,
         "query": query,
         "token_budget": token_budget,
-        "result": _clean(mf.storage.memory_context(agent_id, query, max_tokens=token_budget)),
+        "result": _clean(mf.memory_context(
+            agent_id, query, max_tokens=token_budget, actor=actor,
+            session_id=str(args.get("session_id") or ""))),
     }
 
 
@@ -1399,9 +1414,11 @@ def h_agent_emotion(mf, args: Dict[str, Any]) -> Dict[str, Any]:
     if err:
         return err
     agent_id = str(args["agent_id"])
-    days = _safe_int(args.get("days", 30), 30, 1, 3650)
+    days = _safe_int(args.get("days", 30), 30, 1, 365)
     return {"agent_id": agent_id, "days": days,
-            "result": _clean(mf.storage.agent_emotion(agent_id, days=days))}
+            "result": _clean(mf.agent_emotion(
+                agent_id, days=days, actor=_caller(args),
+                session_id=str(args.get("session_id") or "")))}
 
 
 def h_char_relationship(mf, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1437,13 +1454,14 @@ def h_drama_binge_score(mf, args: Dict[str, Any]) -> Dict[str, Any]:
 # ===== v5.4.1 六大能力 MCP handlers =====
 
 def h_memory_reflection(mf, args: Dict[str, Any]) -> Dict[str, Any]:
-    err = _require_args(args, "agent_id")
-    if err:
-        return err
-    agent_id = str(args["agent_id"])
+    actor = _caller(args)
+    if not actor:
+        return {"ok": False, "error": "memory_reflection requires a non-empty actor"}
     days = _safe_int(args.get("days", 30), 30, 1, 365)
-    return {"agent_id": agent_id, "days": days,
-            "result": _clean(mf.storage.memory_reflection(agent_id, days))}
+    return {"agent_id": actor, "days": days,
+            "result": _clean(mf.memory_reflection(
+                actor, days, actor=actor,
+                session_id=str(args.get("session_id") or "")))}
 
 
 def h_memory_lineage(mf, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1451,19 +1469,26 @@ def h_memory_lineage(mf, args: Dict[str, Any]) -> Dict[str, Any]:
     if err:
         return err
     memory_id = str(args["memory_id"])
-    return {"memory_id": memory_id,
-            "result": _clean(mf.storage.memory_lineage(memory_id))}
+    actor = _caller(args)
+    session_id = str(args.get("session_id") or "")
+    if not actor:
+        return {"ok": False, "error": "memory not found or not accessible"}
+    lineage = mf.memory_lineage(memory_id, actor=actor, session_id=session_id)
+    if lineage.get("error"):
+        return {"ok": False, "error": "memory not found or not accessible"}
+    return {"memory_id": memory_id, "result": _clean(lineage)}
 
 
 def h_memory_reinforce(mf, args: Dict[str, Any]) -> Dict[str, Any]:
-    err = _require_args(args, "agent_id")
-    if err:
-        return err
-    agent_id = str(args["agent_id"])
+    actor = _caller(args)
+    if not actor:
+        return {"ok": False, "error": "memory_reinforce requires a non-empty actor"}
     days = _safe_int(args.get("days", 90), 90, 1, 365)
     limit = _safe_int(args.get("limit", 10), 10, 1, 50)
-    return {"agent_id": agent_id, "days": days, "limit": limit,
-            "result": _clean(mf.storage.memory_reinforce(agent_id, days, limit))}
+    return {"agent_id": actor, "days": days, "limit": limit,
+            "result": _clean(mf.memory_reinforce(
+                actor, days, limit, actor=actor,
+                session_id=str(args.get("session_id") or "")))}
 
 
 def h_drama_plot_thread(mf, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1492,7 +1517,21 @@ def h_drama_screen_time(mf, args: Dict[str, Any]) -> Dict[str, Any]:
 
 # ===== v5.4.2 两大能力 MCP handlers =====
 
+def _fed_admin_error(args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """全局联邦/ACL 管理仅保留无 actor 的受信 CLI 语义。"""
+    if _caller(args):
+        return {"ok": False, "error": "federated administration requires a trusted local CLI (no actor)"}
+    return None
+
+
+def _fed_actor(args: Dict[str, Any]) -> str:
+    return _caller(args)
+
+
 def h_fed_acl_add(mf, args: Dict[str, Any]) -> Dict[str, Any]:
+    denied = _fed_admin_error(args)
+    if denied:
+        return denied
     err = _require_args(args, "principal", "resource")
     if err:
         return err
@@ -1507,20 +1546,28 @@ def h_fed_acl_add(mf, args: Dict[str, Any]) -> Dict[str, Any]:
         operations=str(args.get("operations", "read")),
         effect=str(args.get("effect", "allow")),
         priority=_safe_int(args.get("priority", 100), 100, 0, 10000),
-        trust_min=float(args.get("trust_min", 0.0) or 0.0),
+        trust_min=_safe_float(args.get("trust_min", 0.0), 0.0, 0.0, 1.0),
         expires_hours=expires_hours,
-        note=str(args.get("note", "")))
+        note=str(args.get("note", "")),
+        created_by=_fed_actor(args))
     return _clean(result)
 
 
 def h_fed_acl_remove(mf, args: Dict[str, Any]) -> Dict[str, Any]:
+    denied = _fed_admin_error(args)
+    if denied:
+        return denied
     err = _require_args(args, "rule_id")
     if err:
         return err
-    return _clean(mf.federated_acl.remove_rule(str(args["rule_id"])))
+    return _clean(mf.federated_acl.remove_rule(
+        str(args["rule_id"]), actor=_fed_actor(args)))
 
 
 def h_fed_acl_list(mf, args: Dict[str, Any]) -> Dict[str, Any]:
+    denied = _fed_admin_error(args)
+    if denied:
+        return denied
     rules = mf.federated_acl.list_rules(
         principal=args.get("principal"),
         effect=args.get("effect"),
@@ -1532,32 +1579,43 @@ def h_fed_acl_check(mf, args: Dict[str, Any]) -> Dict[str, Any]:
     err = _require_args(args, "peer_id", "memory_id")
     if err:
         return err
-    peer_trust = args.get("peer_trust")
-    try:
-        peer_trust = float(peer_trust) if peer_trust is not None else None
-    except (TypeError, ValueError):
-        peer_trust = None
-    tags = args.get("memory_tags") or []
-    if isinstance(tags, str):
-        tags = [tags]
+    actor = _fed_actor(args)
+    session_id = str(args.get("session_id") or "")
+    peer_id = str(args["peer_id"])
+    memory_id = str(args["memory_id"])
+    peer = mf.federated.peers.get(peer_id)
+    if peer is None or (actor and peer not in mf.federated._visible_peers(actor)):
+        return _clean({"allowed": False, "effect": "deny",
+                       "reason": "节点未注册或不可见", "matched_rule": None})
+    entry = mf.federated._authorized_entry(memory_id, actor, session_id)
+    if entry is None or (actor and not mf.federated._owns_memory(entry, actor)):
+        return _clean({"allowed": False, "effect": "deny",
+                       "reason": "记忆不存在或调用方不可管理", "matched_rule": None})
+    # 信任度、分类、标签一律取服务端注册/存储真值，忽略客户端伪造上下文。
     result = mf.federated_acl.check_access(
-        peer_id=str(args["peer_id"]),
-        memory_id=str(args["memory_id"]),
+        peer_id=peer_id,
+        memory_id=memory_id,
         operation=str(args.get("operation", "read")),
-        peer_trust=peer_trust,
-        memory_category=args.get("memory_category"),
-        memory_tags=[str(t) for t in tags])
+        peer_trust=peer.trust_level,
+        memory_category=entry.category,
+        memory_tags=list(entry.tags or []))
     return _clean(result)
 
 
-def h_fed_acl_stats(mf, _args: Dict[str, Any]) -> Dict[str, Any]:
+def h_fed_acl_stats(mf, args: Dict[str, Any]) -> Dict[str, Any]:
+    denied = _fed_admin_error(args)
+    if denied:
+        return denied
     return _clean(mf.federated_acl.acl_stats())
 
 
 def h_share_conflict_list(mf, args: Dict[str, Any]) -> Dict[str, Any]:
+    limit = _safe_int(args.get("limit", 50), 50, 1, 500)
+    actor = _fed_actor(args)
+    session_id = str(args.get("session_id") or "")
     conflicts = mf.share_conflict.list_conflicts(
-        status=args.get("status"),
-        limit=_safe_int(args.get("limit", 50), 50, 1, 500))
+        status=args.get("status"), limit=limit,
+        actor=actor, session_id=session_id)
     return {"count": len(conflicts), "conflicts": _clean(conflicts)}
 
 
@@ -1567,7 +1625,9 @@ def h_share_conflict_resolve(mf, args: Dict[str, Any]) -> Dict[str, Any]:
         return err
     return _clean(mf.share_conflict.resolve(
         str(args["conflict_id"]), str(args["strategy"]),
-        actor=str(args.get("actor", ""))))
+        actor=_fed_actor(args),
+        session_id=str(args.get("session_id") or ""),
+    ))
 
 
 def h_share_conflict_dismiss(mf, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1575,10 +1635,16 @@ def h_share_conflict_dismiss(mf, args: Dict[str, Any]) -> Dict[str, Any]:
     if err:
         return err
     return _clean(mf.share_conflict.dismiss(
-        str(args["conflict_id"]), actor=str(args.get("actor", ""))))
+        str(args["conflict_id"]),
+        actor=_fed_actor(args),
+        session_id=str(args.get("session_id") or ""),
+    ))
 
 
-def h_share_conflict_stats(mf, _args: Dict[str, Any]) -> Dict[str, Any]:
+def h_share_conflict_stats(mf, args: Dict[str, Any]) -> Dict[str, Any]:
+    denied = _fed_admin_error(args)
+    if denied:
+        return denied
     return _clean(mf.share_conflict.stats())
 
 
@@ -1593,18 +1659,22 @@ def h_intent_router(mf, args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def h_conflict_scan(mf, args: Dict[str, Any]) -> Dict[str, Any]:
+    actor = _caller(args)
     return _clean(mf.scan_conflicts(
         category=args.get("category"),
         limit=_safe_int(args.get("limit", 500), 500, 1, 5000),
         apply_decay=bool(args.get("apply_decay", False)),
+        actor=actor, session_id=str(args.get("session_id") or ""),
     ))
 
 
 def h_skill_extract(mf, args: Dict[str, Any]) -> Dict[str, Any]:
+    actor = _caller(args)
     return _clean(mf.extract_skills(
         category=args.get("category"),
         limit=_safe_int(args.get("limit", 2000), 2000, 1, 50000),
         min_cluster_size=max(1, _safe_int(args.get("min_cluster_size", 2), 2, 1, 100)),
+        actor=actor, session_id=str(args.get("session_id") or ""),
     ))
 
 
@@ -1612,11 +1682,13 @@ def h_rerank_search(mf, args: Dict[str, Any]) -> Dict[str, Any]:
     err = _require_args(args, "query")
     if err:
         return err
+    actor = _caller(args)
     return _clean(mf.search_enhanced(
         query=str(args["query"]),
         max_results=min(50, max(1, _safe_int(args.get("max_results", 10), 10, 1, 50))),
         expand=bool(args.get("expand", True)),
         rerank=bool(args.get("rerank", True)),
+        actor=actor, session_id=str(args.get("session_id") or ""),
     ))
 
 
@@ -1652,9 +1724,11 @@ def h_memory_diff(mf, args: Dict[str, Any]) -> Dict[str, Any]:
     err = _require_args(args, "version_a", "version_b")
     if err:
         return err
+    actor = _caller(args)
     return _clean(mf.memory_diff(
         str(args["version_a"]),
         str(args["version_b"]),
+        actor=actor, session_id=str(args.get("session_id") or ""),
     ))
 
 
@@ -1681,13 +1755,16 @@ def h_memory_supersede(mf, args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def h_memory_valid_at(mf, args: Dict[str, Any]) -> Dict[str, Any]:
+    actor = str(args.get("actor") or "")
+    if not actor:
+        return {"ok": False, "error": "memory_valid_at requires a non-empty actor"}
     ts_raw = args.get("ts")
     ts_v = None if ts_raw is None else _safe_float(ts_raw, 0.0, 0.0)
     entries = mf.valid_at(
         timestamp=ts_v,
         category=args.get("category"),
         limit=_safe_int(args.get("limit", 50), 50, 1, 500),
-        actor=args.get("actor") or "",
+        actor=actor,
         session_id=args.get("session_id") or "",
     )
     return {
@@ -1743,7 +1820,7 @@ def h_memory_connector_ingest(mf, args):
         stats = mf.connector_ingest(
             str(args["connector"]), str(args["source"]),
             category=args.get("category"),
-            source_agent=args.get("source_agent") or "connector")
+            source_agent=_caller(args) or "connector")
     except ValueError as e:
         return {"ok": False, "error": _safe_error_msg(e)}
     return {"ok": True, "stats": stats}
@@ -1760,7 +1837,7 @@ def h_experience_record(mf, args):
             outcome=str(args.get("outcome", "success") or "success"),
             duration_seconds=float(args.get("duration_seconds", 0.0) or 0.0),
             tags=args.get("tags"), source_memory_ids=args.get("source_memory_ids"),
-            agent_id=str(args.get("agent_id", "") or ""))
+            agent_id=_caller(args) or str(args.get("agent_id", "") or ""))
         return {"ok": True, "case": case}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
@@ -1779,14 +1856,22 @@ def h_chat_import(mf, args):
 
 def h_timeline_viz(mf, args):
     try:
+        days = int(args.get("days", 365))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "days must be an integer between 1 and 3650"}
+    if not 1 <= days <= 3650:
+        return {"ok": False, "error": "days must be between 1 and 3650"}
+    try:
         return {"ok": True, **mf.timeline_visual(
-            category=args.get("category") or None,
-            days=int(args.get("days", 365) or 365))}
+            category=args.get("category") or None, days=days,
+            actor=_caller(args), session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
-def h_gdpr_report(mf, _args):
+def h_gdpr_report(mf, args):
+    if _caller(args):
+        return {"ok": False, "error": "Global GDPR report requires a trusted local administrator"}
     try:
         return {"ok": True, **mf.gdpr_report()}
     except Exception as e:
@@ -1794,6 +1879,8 @@ def h_gdpr_report(mf, _args):
 
 
 def h_gdpr_erase(mf, args):
+    if _caller(args):
+        return {"ok": False, "error": "Global erase requires a trusted local administrator"}
     if args.get("confirm") is not True:
         return {"ok": False,
                 "error": "被遗忘权操作不可逆：必须显式传 confirm=true"}
@@ -1807,6 +1894,9 @@ def h_gdpr_erase(mf, args):
 
 
 def h_memory_compress(mf, args):
+    actor = _caller(args)
+    if not actor:
+        return {"ok": False, "error": "memory_compress requires a non-empty actor"}
     try:
         kwargs = {}
         if "threshold" in args:
@@ -1817,14 +1907,16 @@ def h_memory_compress(mf, args):
             kwargs["categories"] = args["categories"]
         if "min_cluster_size" in args:
             kwargs["min_cluster_size"] = int(args["min_cluster_size"])
+        kwargs["actor"] = actor
+        kwargs["session_id"] = str(args.get("session_id") or "")
         return {"ok": True, **mf.compress_memories(**kwargs)}
     except Exception as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
-def h_skill_pack_export(mf, _args):
+def h_skill_pack_export(mf, args):
     try:
-        return {"ok": True, **mf.skill_pack_export()}
+        return {"ok": True, **mf.skill_pack_export(actor=_caller(args))}
     except Exception as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -1839,7 +1931,7 @@ def h_skill_pack_import(mf, args):
             return {"ok": False, "error": "Invalid skill pack",
                     "details": v.get("errors")}
         return {"ok": True, **mf.skill_pack_import(
-            pack, mode=args.get("mode", "merge"))}
+            pack, mode=args.get("mode", "merge"), actor=_caller(args))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -1849,9 +1941,11 @@ def h_memory_evolve(mf, args):
     if err:
         return err
     try:
+        actor = _caller(args)
         return {"ok": True, **mf.evolve_memory(
             args["memory_id"], content=args.get("content"),
-            category=args.get("category"), reason=args.get("reason", ""))}
+            category=args.get("category"), reason=args.get("reason", ""),
+            actor=actor, session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -1863,7 +1957,9 @@ def h_memory_evolution_history(mf, args):
     try:
         return {"ok": True, "memory_id": args["memory_id"],
                 "evolutions": mf.list_evolutions(
-                    args["memory_id"], limit=int(args.get("limit", 50) or 50))}
+                    args["memory_id"], limit=int(args.get("limit", 50) or 50),
+                    actor=_caller(args),
+                    session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -1873,16 +1969,20 @@ def h_memory_learn_outcome(mf, args):
     if err:
         return err
     try:
+        actor = _caller(args)
         return {"ok": True, **mf.learn_from_outcome(
             args["memory_id"], outcome=args.get("outcome", "success"),
-            note=args.get("note", ""))}
+            note=args.get("note", ""), actor=actor,
+            session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
-def h_passport_export(mf, _args):
+def h_passport_export(mf, args):
     try:
-        return {"ok": True, **mf.passport_export()}
+        actor = _caller(args)
+        return {"ok": True, **mf.passport_export(
+            actor=actor, session_id=str(args.get("session_id") or ""))}
     except Exception as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -1892,8 +1992,10 @@ def h_passport_import(mf, args):
     if not isinstance(pp, dict):
         return {"ok": False, "error": "Field 'passport' must be an object"}
     try:
+        actor = _caller(args)
         return {"ok": True, **mf.passport_import(
-            pp, mode=args.get("mode", "merge"))}
+            pp, mode=args.get("mode", "merge"), actor=actor,
+            session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -1903,7 +2005,10 @@ def h_passport_revoke(mf, args):
     if err:
         return err
     try:
-        return {"ok": True, **mf.passport_revoke(args["passport_id"])}
+        actor = _caller(args)
+        return {"ok": True, **mf.passport_revoke(
+            args["passport_id"], actor=actor,
+            session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -1913,7 +2018,10 @@ def h_forget_explain(mf, args):
     if err:
         return err
     try:
-        return {"ok": True, **mf.forget_explain(args["memory_id"])}
+        actor = _caller(args)
+        return {"ok": True, **mf.forget_explain(
+            args["memory_id"], actor=actor,
+            session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -1921,9 +2029,11 @@ def h_forget_explain(mf, args):
 def h_forget_run(mf, args):
     try:
         # v6.1.2：接通 days 冷却窗口（此前 core 有参数但三层都传不进去）
+        actor = _caller(args)
         return {"ok": True, **mf.forget_run(
             dry_run=bool(args.get("dry_run", False)),
-            days=_safe_int(args.get("days", 30), default=30, lo=0, hi=3650))}
+            days=_safe_int(args.get("days", 30), default=30, lo=0, hi=3650),
+            actor=actor, session_id=str(args.get("session_id") or ""))}
     except Exception as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -1933,17 +2043,21 @@ def h_follow_up_create(mf, args):
     if err:
         return err
     try:
+        actor = _caller(args)
         return {"ok": True, **mf.follow_up_create(
             args["memory_id"], note=args.get("note", ""),
-            due_at=float(args.get("due_at", 0) or 0))}
+            due_at=float(args.get("due_at", 0) or 0), actor=actor,
+            session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
 def h_follow_up_due(mf, args):
     try:
+        actor = _caller(args)
         return {"ok": True, "due": mf.follow_up_due(
-            limit=int(args.get("limit", 20) or 20))}
+            limit=_safe_int(args.get("limit", 20), 20, 1, 500),
+            actor=actor, session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -1953,16 +2067,21 @@ def h_follow_up_resolve(mf, args):
     if err:
         return err
     try:
-        return {"ok": True, **mf.follow_up_resolve(args["follow_up_id"])}
+        actor = _caller(args)
+        return {"ok": True, **mf.follow_up_resolve(
+            args["follow_up_id"], actor=actor,
+            session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
 def h_follow_up_nag(mf, args):
     try:
+        actor = _caller(args)
         return {"ok": True, **mf.follow_up_nag(
             interval_hours=float(args.get("interval_hours", 24.0) or 24.0),
-            max_nags=int(args.get("max_nags", 3) or 3))}
+            max_nags=_safe_int(args.get("max_nags", 3), 3, 1, 100),
+            actor=actor, session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -1979,12 +2098,15 @@ def h_v6_status(mf, _args):
 
 
 def h_space_create(mf, args):
-    err = _require_args(args, "name", "owner_agent")
+    err = _require_args(args, "name")
     if err:
         return err
+    actor = _caller(args)
+    if not actor:
+        return {"ok": False, "error": "space_create requires a non-empty actor"}
     try:
         return {"ok": True, **mf.multi_agent.create_space(
-            name=args["name"], owner_agent=args["owner_agent"],
+            name=args["name"], owner_agent=actor,
             description=args.get("description", ""),
             policy=args.get("policy", "shared"))}
     except (ValueError, TypeError) as e:
@@ -1993,67 +2115,84 @@ def h_space_create(mf, args):
 
 def h_space_list(mf, args):
     try:
-        agent_id = args.get("agent_id", "")
-        if args.get("mine") and not agent_id:
-            agent_id = "mcp"
         return {"ok": True, "spaces": mf.multi_agent.list_spaces(
-            agent_id=agent_id)}
+            agent_id=_caller(args))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
 def h_space_join(mf, args):
-    err = _require_args(args, "space", "agent_id")
+    err = _require_args(args, "space")
     if err:
         return err
+    actor = _caller(args)
+    if not actor:
+        return {"ok": False, "error": "space_join requires a non-empty actor"}
     try:
         return {"ok": True, **mf.multi_agent.add_member(
-            space_ref=args["space"], agent_id=args["agent_id"],
-            role="reader", actor=args["agent_id"])}
+            space_ref=args["space"], agent_id=actor,
+            role="reader", actor=actor)}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
 def h_space_add_member(mf, args):
-    err = _require_args(args, "space", "member_agent", "actor")
+    err = _require_args(args, "space", "member_agent")
     if err:
         return err
+    actor = _caller(args)
+    if not actor:
+        return {"ok": False, "error": "space_add_member requires a non-empty actor"}
     try:
         return {"ok": True, **mf.multi_agent.add_member(
             space_ref=args["space"], agent_id=args["member_agent"],
-            role=args.get("role", "reader"), actor=args["actor"])}
+            role=args.get("role", "reader"), actor=actor)}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
 def h_space_share(mf, args):
-    err = _require_args(args, "space", "memory_id", "actor")
+    err = _require_args(args, "space", "memory_id")
     if err:
         return err
+    actor = _caller(args)
+    if not actor:
+        return {"ok": False, "error": "space_share requires a non-empty actor"}
     try:
         return {"ok": True, **mf.multi_agent.share_memory(
             space_ref=args["space"], memory_id=args["memory_id"],
-            actor=args["actor"])}
+            actor=actor)}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
 def h_space_memories(mf, args):
-    err = _require_args(args, "space", "actor")
+    err = _require_args(args, "space")
     if err:
         return err
+    actor = _caller(args)
+    if not actor:
+        return {"ok": False, "error": "space_memories requires a non-empty actor"}
     try:
         return {"ok": True, **mf.multi_agent.list_space_memories(
-            space_ref=args["space"], actor=args["actor"],
+            space_ref=args["space"], actor=actor,
             limit=int(args.get("limit", 50) or 50))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
 def h_space_stats(mf, args):
+    actor = _caller(args)
+    space_ref = args.get("space", "")
+    if actor and not space_ref:
+        return {"ok": False, "error": "space_stats requires a space for scoped callers"}
+    if actor:
+        space = mf.multi_agent._resolve_space(space_ref)
+        if space is None or not mf.multi_agent.check_permission(
+                space.space_id, actor):
+            return {"ok": False, "error": "space not found or not accessible"}
     try:
-        return {"ok": True, **mf.multi_agent.space_stats(
-            space_ref=args.get("space", ""))}
+        return {"ok": True, **mf.multi_agent.space_stats(space_ref=space_ref)}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -2063,7 +2202,9 @@ def h_preview_open(mf, args):
         cfg = args.get("config")
         if cfg is not None and not isinstance(cfg, dict):
             return {"ok": False, "error": "Field 'config' must be an object"}
-        return {"ok": True, **mf.memory_preview.open_preview_channel(cfg)}
+        actor = _caller(args)
+        return {"ok": True, **mf.memory_preview.open_preview_channel(
+            cfg, actor=actor, session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -2073,16 +2214,20 @@ def h_preview_close(mf, args):
     if err:
         return err
     try:
+        actor = _caller(args)
         return {"ok": True, **mf.memory_preview.close_preview_channel(
-            args["channel_id"], purge=bool(args.get("purge", True)))}
+            args["channel_id"], purge=bool(args.get("purge", True)),
+            actor=actor, session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
 def h_preview_channels(mf, args):
     try:
+        actor = _caller(args)
         return {"ok": True, "channels": mf.memory_preview.list_preview_channels(
-            include_closed=bool(args.get("include_closed", False)))}
+            include_closed=bool(args.get("include_closed", False)),
+            actor=actor, session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -2092,8 +2237,10 @@ def h_preview_snapshot(mf, args):
     if err:
         return err
     try:
+        actor = _caller(args)
         return {"ok": True, **mf.memory_preview.snapshot_memory(
-            args["channel_id"], args["memory_id"])}
+            args["channel_id"], args["memory_id"], actor=actor,
+            session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -2103,15 +2250,19 @@ def h_preview_distill(mf, args):
     if not isinstance(mids, list) or not mids:
         return {"ok": False, "error": "Missing 'memory_ids' array field"}
     try:
+        actor = _caller(args)
         return {"ok": True, **mf.memory_preview.distill_context(
-            mids, max_tokens=int(args.get("max_tokens", 2000) or 2000))}
+            mids, max_tokens=_safe_int(args.get("max_tokens", 2000), 2000, 1, 128000),
+            actor=actor, session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
-def h_preview_index(mf, _args):
+def h_preview_index(mf, args):
     try:
-        return {"ok": True, **mf.memory_preview.incremental_index_stats()}
+        actor = _caller(args)
+        return {"ok": True, **mf.memory_preview.incremental_index_stats(
+            actor=actor, session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -2121,7 +2272,10 @@ def h_preview_timeline(mf, args):
     if err:
         return err
     try:
-        return {"ok": True, **mf.memory_preview.timeline(args["memory_id"])}
+        actor = _caller(args)
+        return {"ok": True, **mf.memory_preview.timeline(
+            args["memory_id"], actor=actor,
+            session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -2130,7 +2284,8 @@ def h_skill_distill(mf, args):
     try:
         stats = mf.distill_skills(
             min_cluster_size=int(args.get("min_cluster_size", 2) or 2),
-            max_skills=int(args.get("max_skills", 50) or 50))
+            max_skills=int(args.get("max_skills", 50) or 50),
+            actor=_caller(args), session_id=str(args.get("session_id") or ""))
         return {"ok": True, **stats}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
@@ -2143,7 +2298,8 @@ def h_skill_match(mf, args):
     try:
         return {"ok": True, "query": args["query"],
                 "skills": mf.skill_match(str(args["query"]),
-                                          limit=int(args.get("limit", 5) or 5))}
+                                          limit=int(args.get("limit", 5) or 5),
+                                          actor=_caller(args))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -2154,7 +2310,7 @@ def h_skill_render(mf, args):
         return err
     try:
         params = args.get("params") or {}
-        out = mf.skill_render(str(args["name"]), **params)
+        out = mf.skill_render(str(args["name"]), actor=_caller(args), **params)
         if out is None:
             return {"ok": False, "error": f"skill not found: {args['name']}"}
         return {"ok": True, "rendered": out}
@@ -2164,14 +2320,15 @@ def h_skill_render(mf, args):
 
 def h_skill_stats(mf, args):
     try:
-        return {"ok": True, "stats": mf.skill_stats()}
+        return {"ok": True, "stats": mf.skill_stats(actor=_caller(args))}
     except Exception as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
 def h_graph_stats(mf, args):
     try:
-        return {"ok": True, "stats": mf.graph_stats()}
+        return {"ok": True, "stats": mf.graph_stats(
+            actor=_caller(args), session_id=str(args.get("session_id") or ""))}
     except Exception as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -2182,7 +2339,11 @@ def h_graph_related(mf, args):
         return err
     try:
         return {"ok": True, "entity": args["entity"],
-                "related": mf.graph_related(str(args["entity"]), depth=int(args.get("depth", 2)))}
+                "related": mf.graph_related(
+                    str(args["entity"]), depth=int(args.get("depth", 2)),
+                    max_results=int(args.get("max_results", 20) or 20),
+                    actor=_caller(args),
+                    session_id=str(args.get("session_id") or ""))}
     except Exception as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -2190,20 +2351,27 @@ def h_graph_related(mf, args):
 def h_graph_extract(mf, args):
     try:
         mid = args.get("memory_id", "") or ""
-        stats = mf.extract_graph(memory_id=mid) if mid else mf.extract_graph()
+        actor = _caller(args)
+        session_id = str(args.get("session_id") or "")
+        stats = (mf.extract_graph(memory_id=mid, actor=actor, session_id=session_id)
+                 if mid else mf.extract_graph(actor=actor, session_id=session_id))
         return {"ok": True, **stats}
     except ValueError as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
 
 def h_conflict_reconcile(mf, args):
+    actor = _caller(args)
+    if not actor:
+        return {"ok": False,
+                "error": "conflict_reconcile requires a non-empty actor"}
     try:
         auto = args.get("auto", True)
         if not isinstance(auto, bool):
             raise ValueError("Field 'auto' must be a boolean")
         result = mf.reconcile_conflicts(
-            memory_ids=args.get("memory_ids"),
-            auto=auto)
+            memory_ids=args.get("memory_ids"), auto=auto,
+            actor=actor, session_id=str(args.get("session_id") or ""))
     except ValueError as e:
         return {"ok": False, "error": _safe_error_msg(e)}
     return {"ok": True, **result}
@@ -2214,61 +2382,91 @@ def h_conflict_reconcile(mf, args):
 # v5.8.6 新增：联邦共享 MCP 工具（对等节点管理 + 跨节点共享/检索）
 # ---------------------------------------------------------------------------
 def h_fed_peer_register(mf, args):
+    denied = _fed_admin_error(args)
+    if denied:
+        return denied
     err = _require_args(args, "peer_id", "name")
     if err:
         return err
     return _clean(mf.federated.register_peer(
         str(args["peer_id"]), str(args["name"]),
-        trust_level=float(args.get('trust_level', 0.5)),
+        trust_level=_safe_float(args.get('trust_level', 0.5), 0.5, 0.0, 1.0),
         shared_categories=args.get('shared_categories')))
 
 
 def h_fed_peer_remove(mf, args):
+    denied = _fed_admin_error(args)
+    if denied:
+        return denied
     err = _require_args(args, "peer_id")
     if err:
         return err
     return _clean(mf.federated.remove_peer(str(args["peer_id"])))
 
 
-def h_fed_peer_list(mf, _args):
-    return _clean(mf.federated.get_peers())
+def h_fed_peer_list(mf, args):
+    return _clean([p.to_dict() for p in mf.federated.get_peers(actor=_fed_actor(args))])
 
 
 def h_fed_memory_share(mf, args):
     err = _require_args(args, "memory_id", "peer_ids")
     if err:
         return err
+    peer_ids = args["peer_ids"]
+    if not isinstance(peer_ids, list):
+        return {"ok": False, "error": "peer_ids must be an array"}
     return _clean(mf.federated.share_memory(
-        str(args["memory_id"]), list(args["peer_ids"]),
+        str(args["memory_id"]), [str(pid) for pid in peer_ids],
         access_policy=str(args.get('access_policy', 'read_only')),
-        expires_hours=args.get('expires_hours')))
+        expires_hours=args.get('expires_hours'),
+        actor=_fed_actor(args), session_id=str(args.get("session_id") or "")))
 
 
 def h_fed_memory_revoke(mf, args):
     err = _require_args(args, "memory_id")
     if err:
         return err
+    peer_ids = args.get("peer_ids")
+    if peer_ids is not None and not isinstance(peer_ids, list):
+        return {"ok": False, "error": "peer_ids must be an array"}
     return _clean(mf.federated.revoke_share(
-        str(args["memory_id"]), args.get("peer_ids")))
+        str(args["memory_id"]),
+        [str(pid) for pid in peer_ids] if peer_ids is not None else None,
+        actor=_fed_actor(args), session_id=str(args.get("session_id") or "")))
 
 
 def h_fed_memory_list_shared(mf, args):
-    return _clean(mf.federated.get_shared_memories(
-        peer_id=args.get('peer_id')))
+    records = mf.federated.get_shared_memories(
+        peer_id=str(args["peer_id"]) if args.get("peer_id") else None,
+        actor=_fed_actor(args), session_id=str(args.get("session_id") or ""))
+    return _clean([{
+        "memory_id": s.memory_id,
+        "original_peer": s.original_peer,
+        "shared_with": list(s.shared_with),
+        "access_count": dict(s.access_count),
+        "shared_at": s.shared_at,
+        "expires_at": s.expires_at,
+        "access_policy": s.access_policy,
+    } for s in records])
 
 
 def h_fed_search(mf, args):
     err = _require_args(args, "query")
     if err:
         return err
+    peer_ids = args.get("peer_ids")
+    if peer_ids is not None and not isinstance(peer_ids, list):
+        return {"ok": False, "error": "peer_ids must be an array"}
     return _clean(mf.federated.federated_search(
         str(args["query"]),
-        peer_ids=args.get('peer_ids'),
-        max_per_peer=_safe_int(args.get('max_per_peer', 5), 5, 1, 50)))
+        peer_ids=[str(pid) for pid in peer_ids] if peer_ids is not None else None,
+        max_per_peer=_safe_int(args.get('max_per_peer', 5), 5, 1, 50),
+        actor=_fed_actor(args), session_id=str(args.get("session_id") or "")))
 
 
-def h_fed_stats(mf, _args):
-    return _clean(mf.federated.compute_federated_stats())
+def h_fed_stats(mf, args):
+    return _clean(mf.federated.compute_federated_stats(
+        actor=_fed_actor(args), session_id=str(args.get("session_id") or "")))
 
 HANDLERS: Dict[str, Any] = {
     "memory_add": h_memory_add,
@@ -2427,7 +2625,13 @@ class _JsonRpcError(ValueError):
         self.message = message
 
 
-def _handle_tools_call(mf, request: Dict[str, Any]) -> Dict[str, Any]:
+_FEDERATED_TOOL_NAMES = {
+    name for name in HANDLERS
+    if name.startswith("fed_") or name.startswith("share_conflict_")
+}
+
+
+def _handle_tools_call(mf, request: Dict[str, Any], actor: str = "") -> Dict[str, Any]:
     params = request.get("params") or {}
     # v6.6.2（F4）修复：params 非对象与未知工具名按 JSON-RPC 2.0 规范回
     # -32602 Invalid params；此前 raise ValueError 被 serve_forever 顶层
@@ -2440,6 +2644,16 @@ def _handle_tools_call(mf, request: Dict[str, Any]) -> Dict[str, Any]:
         arguments = {}
     if name not in HANDLERS:
         raise _JsonRpcError(-32602, f"Unknown tool: {name}")
+    if name in _FEDERATED_TOOL_NAMES:
+        # 联邦工具的身份只能由服务端注入；无服务端 actor 时表示受信
+        # 本机 CLI，必须清除客户端伪造的 actor/agent_id，而不是回落采信。
+        arguments = {k: v for k, v in arguments.items()
+                     if k not in ("actor", "agent_id")}
+    if actor:
+        if name == "agent_emotion" and arguments.get("agent_id"):
+            arguments = {**arguments, "actor": actor}
+        else:
+            arguments = {**arguments, "actor": actor, "agent_id": actor}
     result = HANDLERS[name](mf, arguments)
     text = json.dumps(result, ensure_ascii=False, indent=2, default=str)
     envelope: Dict[str, Any] = {"content": [{"type": "text", "text": text}]}
@@ -2535,15 +2749,20 @@ def serve_forever(db_path: Optional[str] = None, key_file: Optional[str] = None,
         from mindforge.core.paths import get_default_db_path
         db_path = get_default_db_path()
     _log(f"db: {db_path}")
-    kwargs: Dict[str, Any] = {"db_path": db_path, "encrypted": False}
-    if key_file:
-        kwargs["key_file"] = key_file
-        kwargs["encrypted"] = True
-    mf = MindForge(**kwargs)
+    from mindforge.core.paths import encryption_config
+    resolved_key, encrypted = encryption_config(db_path, key_file)
+    if encrypted:
+        _log("ERROR: encrypted database requires password unlocking; MCP refuses "
+             "to open it as plaintext. Use the CLI instead.")
+        return 2
+    mf = MindForge(db_path=db_path, key_file=resolved_key, encrypted=False)
 
     # v5.6.5 P2 #17：认证状态收敛到加锁的 _AuthState 持有者
     _auth = _AuthState()
     expected_secret = auth_secret or os.environ.get("MINDFORGE_MCP_SECRET", "")
+    actor = os.environ.get("MINDFORGE_AGENT_ID", "").strip()[:128]
+    if expected_secret and not actor:
+        actor = "anonymous"
 
     # v5.6.3 安全增强：未设置认证密钥时，MCP 服务对所有能连上的客户端开放。
     # 信任模型：MCP 走 stdin/stdout，传输层本身不认证对端——能拉起本进程或向
@@ -2638,7 +2857,7 @@ def serve_forever(db_path: Optional[str] = None, key_file: Optional[str] = None,
                     if method == "tools/list":
                         _respond(msg, _handle_tools_list(msg))
                     elif method == "tools/call":
-                        _respond(msg, _handle_tools_call(mf, msg))
+                        _respond(msg, _handle_tools_call(mf, msg, actor=actor))
                     elif method == "ping":
                         _respond(msg, {})
                     elif method in ("shutdown", "exit"):
@@ -2653,7 +2872,7 @@ def serve_forever(db_path: Optional[str] = None, key_file: Optional[str] = None,
                 elif method == "tools/list":
                     _respond(msg, _handle_tools_list(msg))
                 elif method == "tools/call":
-                    _respond(msg, _handle_tools_call(mf, msg))
+                    _respond(msg, _handle_tools_call(mf, msg, actor=actor))
                 elif method == "ping":
                     _respond(msg, {})
                 elif method in ("shutdown", "exit"):

@@ -2,7 +2,7 @@
 # v6.7.2（Issue #18）：61.0（2022 年首个 PEP 621 支持）→ 84.2.1，
 # 消除跨 23 个大版本的构建链陈旧差距；84.2.1 修复 wheel 标签与
 # stable-ABI 校验改用 sysconfig 数据、free-threaded 3.13/3.14 扩展后缀问题。
-requires = ["setuptools>=84.2.1", "wheel"]
+requires = ["setuptools==84.2.1", "wheel==0.48.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -10,13 +10,12 @@ name = "mindforge-memory"
 dynamic = ["version"]
 description = "AI Agent 终身记忆系统 - 四层记忆架构 · 知识图谱 · 多模态支持"
 readme = {file = "README.md", content-type = "text/markdown"}
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.10"
 keywords = ["ai", "agent", "memory", "knowledge-graph", "llm"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",

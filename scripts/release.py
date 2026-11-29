@@ -17,7 +17,7 @@ CHANGELOG.md 条目仍需手写（内容无法自动化），脚本会提醒。
 spots 清单（与 docs consistency guard、版本钉测试的断言一一对应）：
   1. mindforge/core/version.py        __version__ + VERSION_INFO
   2. tests/test_v5*_fixes.py 等 7 钉   字符串钉 "X.Y.Z" + 元组钉 (X, Y, Z)
-  3. website/index.html               版本位 9 处 + 测试计数 4 处
+  3. website/index.html               版本位 9 处 + 测试计数 5 处
   4. README.md / README.zh-CN.md      badge / 架构图 / 开发历程 / 计数
 """
 import argparse
@@ -109,7 +109,7 @@ def scan_spots(ver: str) -> dict:
 
 
 def scan_test_count_spots() -> dict:
-    """扫描测试计数 spots（官网 4 处 + README 计数行）"""
+    """扫描测试计数 spots（官网 5 处 + README 计数行）"""
     out = {}
     for f in [WEBSITE] + READMES:
         p = ROOT / f
@@ -155,21 +155,24 @@ def apply_bump(old: str, new: str, test_count: int) -> list:
             (rf'\({ox}, {oy}, {oz}\)', f'({nx}, {ny}, {nz})'),
         ], required=False)
 
-    # 3. 官网（版本位 + 计数）
-    sub_file(WEBSITE, [
-        (re.escape(old), new),
-        (r'"testCount"\s*:\s*\d+', f'"testCount": {test_count}'),
-    ])
+    # 3. 官网（版本位；仅在显式给计数时同步）
+    website_patterns = [(re.escape(old), new)]
+    if test_count > 0:
+        website_patterns.append(
+            (r'"testCount"\s*:\s*\d+', f'"testCount": {test_count}'))
+    sub_file(WEBSITE, website_patterns)
 
-    # 4. README ×2（badge / 架构图 / 开发历程 / 计数行）
+    # 4. README ×2（badge / 架构图 / 开发历程；计数同上）
     for f in READMES:
-        sub_file(f, [
-            (re.escape(old), new),
-            (r'(\d+) passing tests \(\d+ skipped',
-             f'{test_count - 1} passing tests ($ skipped'),
-            (r'(\d+) 项测试通过（\d+ 项中',
-             f'{test_count - 1} 项测试通过（{test_count} 项中'),
-        ])
+        patterns = [(re.escape(old), new)]
+        if test_count > 0:
+            patterns.extend([
+                (r'(\d{1,3}(?:,\d{3})*) tests in the suite',
+                 f'{test_count:,} tests in the suite'),
+                (r'(\d+) 项测试的完整套件',
+                 f'{test_count} 项测试的完整套件'),
+            ])
+        sub_file(f, patterns)
     return changed
 
 
@@ -179,20 +182,19 @@ def run_guard() -> bool:
     r = subprocess.run(
         [sys.executable, "scripts/check_docs_consistency.py"],
         cwd=ROOT, capture_output=True, text=True)
-    ok = "PASS" in r.stdout
     tail = (r.stdout or r.stderr).strip().splitlines()
     for ln in tail[-3:]:
         print("   ", ln)
-    return ok
+    return r.returncode == 0 and "PASS" in r.stdout
 
 
 def run_pin_tests() -> bool:
     r = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "--tb=no"] + PIN_TEST_FILES,
         cwd=ROOT, capture_output=True, text=True)
-    ok = " failed" not in r.stdout.splitlines()[-1] if r.stdout else False
-    print("   ", (r.stdout or "").strip().splitlines()[-1] if r.stdout else "无输出")
-    return ok
+    lines = (r.stdout or "").strip().splitlines()
+    print("   ", lines[-1] if lines else "无输出")
+    return r.returncode == 0
 
 
 # ---- CLI ------------------------------------------------------------------
@@ -230,7 +232,7 @@ def main():
             for f, lines in scan_spots(old).items():
                 print(f"  {f}: {len(lines)} 处")
             if args.count:
-                print(f"  测试计数 -> {args.count}（官网 4 处 + README 计数行）")
+                print(f"  测试计数 -> {args.count}（官网 5 处 + README 计数行）")
             return
         changed = apply_bump(old, new, args.count or 0)
         print(f"已修改 {len(changed)} 个文件：")

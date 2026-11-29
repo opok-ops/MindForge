@@ -7953,6 +7953,7 @@ class StorageEngine:
         added_count = 0
 
         for entry_data in entries:
+            conn.execute("SAVEPOINT batch_add_entry")
             try:
                 entry_id = str(uuid.uuid4())
                 content = entry_data.get("content", "")
@@ -8008,10 +8009,12 @@ class StorageEngine:
                         VALUES ((SELECT rowid FROM memories WHERE id = ?), ?, ?, ?)
                     """, (entry_id, content, category, json.dumps(tags, ensure_ascii=False)))
 
+                conn.execute("RELEASE SAVEPOINT batch_add_entry")
                 added_count += 1
             except (sqlite3.OperationalError, sqlite3.IntegrityError, ValueError):
-                # v5.4.1：ValueError（内容超长等校验失败）按单条失败处理，不中断批量
-                logger.warning("FTS operation failed", exc_info=True)
+                conn.execute("ROLLBACK TO SAVEPOINT batch_add_entry")
+                conn.execute("RELEASE SAVEPOINT batch_add_entry")
+                logger.warning("Batch entry failed and was rolled back", exc_info=True)
 
         conn.commit()
         return added_count
@@ -10529,6 +10532,8 @@ class StorageEngine:
         # 平均 strength 和 forgetting_score
         merged_strength = (source.strength + target.strength) / 2
         merged_forgetting = (source.forgetting_score + target.forgetting_score) / 2
+        merged_privacy = (target.privacy if target.privacy.to_int() >= source.privacy.to_int()
+                          else source.privacy)
 
         # 更新目标记忆
         # v5.5.6 fix: contentless FTS5 必须先删旧索引再插新索引
@@ -10550,7 +10555,7 @@ class StorageEngine:
         merged_tags_json = json.dumps(merged_tags, ensure_ascii=False)
         conn.execute(
             """UPDATE memories SET
-                   content = ?, tags = ?, importance = ?, layer = ?,
+                   content = ?, tags = ?, importance = ?, layer = ?, privacy = ?,
                    access_count = ?, metadata = ?, strength = ?,
                    forgetting_score = ?, updated_at = ?
                WHERE id = ?""",
@@ -10559,6 +10564,7 @@ class StorageEngine:
                 merged_tags_json,
                 merged_importance_val,
                 merged_layer.value,
+                merged_privacy.value,
                 merged_access_count,
                 json.dumps(merged_metadata, ensure_ascii=False),
                 merged_strength,
@@ -10607,7 +10613,7 @@ class StorageEngine:
                 logger.warning("FTS operation failed", exc_info=True)
 
         # 审计日志
-        self._add_audit("update", target_id, actor, session_id, target.privacy.value,
+        self._add_audit("update", target_id, actor, session_id, merged_privacy.value,
                          details={"action": "merge_from", "source_id": source_id})
         self._add_audit("delete", source_id, actor, session_id, source.privacy.value,
                          details={"reason": "merge_into", "target_id": target_id})
@@ -14279,7 +14285,8 @@ class StorageEngine:
 
     def memory_importance(self,
                           agent_id: str,
-                          days: int = 30) -> Dict[str, Any]:
+                          days: int = 30,
+                          allowed_ids: Optional[set] = None) -> Dict[str, Any]:
         """记忆重要度分析（v5.3.7 新增）
 
         分析 Agent 记忆的重要度分布趋势、重要度漂移、
@@ -14303,6 +14310,8 @@ class StorageEngine:
             (aid, since)
         )
         rows = _limited_fetch(cur, limit=10000)
+        if allowed_ids is not None:
+            rows = [row for row in rows if row[0] in allowed_ids]
 
         if not rows:
             return {
@@ -14405,7 +14414,8 @@ class StorageEngine:
     def memory_context(self,
                        agent_id: str,
                        query: str,
-                       max_tokens: int = 4000) -> Dict[str, Any]:
+                       max_tokens: int = 4000,
+                       allowed_ids: Optional[set] = None) -> Dict[str, Any]:
         """上下文记忆注入（v5.3.7 新增）
 
         给定查询，选择并格式化最相关的记忆以适配 token 预算。
@@ -14447,6 +14457,8 @@ class StorageEngine:
             (aid, since)
         )
         rows = _limited_fetch(cur, limit=10000)
+        if allowed_ids is not None:
+            rows = [row for row in rows if row[0] in allowed_ids]
 
         # 复用 memory_recall 评分逻辑
         scored: List[Dict[str, Any]] = []
@@ -14537,7 +14549,8 @@ class StorageEngine:
 
     def agent_emotion(self,
                      agent_id: str,
-                     days: int = 30) -> Dict[str, Any]:
+                     days: int = 30, actor: str = "",
+                     session_id: str = "", authorizer=None) -> Dict[str, Any]:
         """Agent 情感追踪（v5.3.7 新增）
 
         基于记忆情感的时间追踪，构建情感时间线、转换序列、
@@ -14553,13 +14566,19 @@ class StorageEngine:
 
         # v5.3.7 安全：参数化 SQL + 行数限制
         cur = conn.execute(
-            "SELECT content, importance, created_at "
+            "SELECT id, content, importance, created_at "
             "FROM memories "
             "WHERE source_agent = ? AND category != 'trash' AND created_at >= ? "
             "ORDER BY created_at ASC",
             (aid, since)
         )
         rows = _limited_fetch(cur, limit=10000)
+        if actor:
+            if authorizer is None:
+                rows = []
+            else:
+                rows = [row for row in rows
+                        if authorizer(row[0], actor, session_id) is not None]
 
         if not rows:
             return {
@@ -14592,8 +14611,8 @@ class StorageEngine:
         prev_emotion: Optional[str] = None
 
         for r in rows:
-            content = (r[0] or "").lower()
-            created_at = r[2] if isinstance(r[2], (int, float)) else now
+            content = (r[1] or "").lower()
+            created_at = r[3] if isinstance(r[3], (int, float)) else now
             day_key = time.strftime("%Y-%m-%d", time.localtime(created_at))
 
             pos_hits = sum(1 for w in positive_words if w in content)
@@ -15143,7 +15162,8 @@ class StorageEngine:
 
     def memory_reflection(self,
                           agent_id: str,
-                          days: int = 30) -> Dict[str, Any]:
+                          days: int = 30,
+                          allowed_ids: Optional[set] = None) -> Dict[str, Any]:
         """记忆反思（v5.4.1 新增）
 
         对时间窗口内的记忆做元认知反思：聚合主题分布、情感基调、
@@ -15168,6 +15188,8 @@ class StorageEngine:
             (aid, since)
         )
         rows = _limited_fetch(cur, limit=10000)
+        if allowed_ids is not None:
+            rows = [row for row in rows if row[0] in allowed_ids]
 
         if not rows:
             return {
@@ -15460,7 +15482,8 @@ class StorageEngine:
     def memory_reinforce(self,
                          agent_id: str,
                          days: int = 90,
-                         limit: int = 10) -> Dict[str, Any]:
+                         limit: int = 10,
+                         allowed_ids: Optional[set] = None) -> Dict[str, Any]:
         """记忆强化候选（v5.4.1 新增）
 
         前瞻性识别「高价值但正在衰减」的记忆：综合重要度、星标、
@@ -15485,6 +15508,8 @@ class StorageEngine:
             (aid, since)
         )
         rows = _limited_fetch(cur, limit=10000)
+        if allowed_ids is not None:
+            rows = [row for row in rows if row[0] in allowed_ids]
 
         if not rows:
             return {

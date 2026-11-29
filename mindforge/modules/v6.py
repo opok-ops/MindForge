@@ -317,13 +317,15 @@ class MemoryPreviewPort(V6Port):
     STATUS = V6Status.AVAILABLE
     requires_args = True
 
-    def __init__(self, storage: Any) -> None:
+    def __init__(self, storage: Any, authorize=None) -> None:
         """用主库存储实例初始化。
 
         Args:
             storage: `mindforge.core.storage.MindForgeStorage` 实例
+            authorize: 可选的记忆授权回调，供远程接口隔离 PRIVATE/STRICT 内容
         """
         self.storage = storage
+        self._authorize = authorize
         self._data_dir = getattr(storage, "data_dir", None) or "."
         self._channels_dir = os.path.join(self._data_dir, _PREVIEW_DIRNAME)
         os.makedirs(self._channels_dir, exist_ok=True)
@@ -346,14 +348,20 @@ class MemoryPreviewPort(V6Port):
                 status TEXT DEFAULT 'open',
                 config TEXT DEFAULT '{}',
                 created_at REAL,
-                updated_at REAL
+                updated_at REAL,
+                owner TEXT DEFAULT ''
             )
         """)
+        try:
+            conn.execute("ALTER TABLE preview_channels ADD COLUMN owner TEXT DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass
         conn.commit()
         return conn
 
     def open_preview_channel(self,
-                             config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                             config: Optional[Dict[str, Any]] = None,
+                             actor: str = "", session_id: str = "") -> Dict[str, Any]:
         """开启预览通道（与稳定版并行、互不污染）。
 
         每个通道是一个独立的 SQLite 库文件，通道内的记忆快照/实验数据
@@ -392,8 +400,9 @@ class MemoryPreviewPort(V6Port):
         reg = self._registry_conn()
         reg.execute(
             "INSERT INTO preview_channels (channel_id, name, db_path, status,"
-            " config, created_at, updated_at) VALUES (?, ?, ?, 'open', ?, ?, ?)",
-            (channel_id, name, db_path, json.dumps(config), now, now),
+            " config, created_at, updated_at, owner) "
+            "VALUES (?, ?, ?, 'open', ?, ?, ?, ?)",
+            (channel_id, name, db_path, json.dumps(config), now, now, actor),
         )
         reg.commit()
         reg.close()
@@ -407,8 +416,22 @@ class MemoryPreviewPort(V6Port):
             "created_at": now,
         }
 
+    @staticmethod
+    def _channel_accessible(row, actor: str) -> bool:
+        return not actor or row["owner"] == actor
+
+    @staticmethod
+    def _channel_path_is_safe(path: str, channels_dir: str) -> bool:
+        try:
+            return os.path.commonpath(
+                [os.path.realpath(path), os.path.realpath(channels_dir)]
+            ) == os.path.realpath(channels_dir)
+        except (OSError, ValueError):
+            return False
+
     def close_preview_channel(self, channel_id: str,
-                              purge: bool = True) -> Dict[str, Any]:
+                              purge: bool = True, actor: str = "",
+                              session_id: str = "") -> Dict[str, Any]:
         """关闭并清理预览通道。
 
         将通道状态置为 closed；`purge=True`（默认）同时删除独立库文件，
@@ -429,9 +452,9 @@ class MemoryPreviewPort(V6Port):
         row = reg.execute(
             "SELECT * FROM preview_channels WHERE channel_id = ?",
             (channel_id,)).fetchone()
-        if row is None:
+        if row is None or not self._channel_accessible(row, actor):
             reg.close()
-            return {"success": False, "error": f"预览通道不存在: {channel_id}"}
+            return {"success": False, "error": f"预览通道不存在或无权访问: {channel_id}"}
         db_path = row["db_path"]
         now = time.time()
         reg.execute(
@@ -441,8 +464,8 @@ class MemoryPreviewPort(V6Port):
         reg.close()
         # 删除独立库文件（仅当存在且处于本通道目录内，防止路径穿越）
         purged = False
-        if purge and db_path and os.path.abspath(db_path).startswith(
-                os.path.abspath(self._channels_dir)):
+        if purge and db_path and self._channel_path_is_safe(
+                db_path, self._channels_dir):
             try:
                 if os.path.exists(db_path):
                     os.remove(db_path)
@@ -453,16 +476,20 @@ class MemoryPreviewPort(V6Port):
                 "status": "closed", "closed_at": now,
                 "purged": purged, "db_path_kept": ("" if purged else db_path)}
 
-    def list_preview_channels(self, include_closed: bool = False) -> List[Dict[str, Any]]:
-        """列出预览通道。"""
+    def list_preview_channels(self, include_closed: bool = False,
+                              actor: str = "", session_id: str = "") -> List[Dict[str, Any]]:
+        """列出当前调用者可访问的预览通道。"""
         reg = self._registry_conn()
+        owner_filter = " AND owner = ?" if actor else ""
+        params = (actor,) if actor else ()
         if include_closed:
             rows = reg.execute(
-                "SELECT * FROM preview_channels ORDER BY created_at DESC").fetchall()
+                "SELECT * FROM preview_channels WHERE 1=1"
+                + owner_filter + " ORDER BY created_at DESC", params).fetchall()
         else:
             rows = reg.execute(
                 "SELECT * FROM preview_channels WHERE status = 'open'"
-                " ORDER BY created_at DESC").fetchall()
+                + owner_filter + " ORDER BY created_at DESC", params).fetchall()
         reg.close()
         result = []
         for r in rows:
@@ -475,21 +502,23 @@ class MemoryPreviewPort(V6Port):
                 "channel_id": r["channel_id"],
                 "name": r["name"],
                 "status": r["status"],
+                "owner": r["owner"] or "",
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
                 "config": cfg,
             })
         return result
 
-    def channel_stats(self, channel_id: str) -> Dict[str, Any]:
+    def channel_stats(self, channel_id: str, actor: str = "",
+                      session_id: str = "") -> Dict[str, Any]:
         """预览通道统计（记忆快照数、分类分布）。"""
         reg = self._registry_conn()
         row = reg.execute(
             "SELECT * FROM preview_channels WHERE channel_id = ?",
             (channel_id,)).fetchone()
         reg.close()
-        if row is None:
-            return {"success": False, "error": f"预览通道不存在: {channel_id}"}
+        if row is None or not self._channel_accessible(row, actor):
+            return {"success": False, "error": "预览通道不存在或无权访问"}
         if not os.path.exists(row["db_path"]):
             return {"success": False, "error": "预览库文件不存在（可能已关闭清理）"}
         conn = sqlite3.connect(row["db_path"])
@@ -509,18 +538,25 @@ class MemoryPreviewPort(V6Port):
             "by_category": {r["category"]: r["c"] for r in by_cat},
         }
 
-    def snapshot_memory(self, channel_id: str, memory_id: str) -> Dict[str, Any]:
+    def _get_authorized_memory(self, memory_id: str, actor: str = "",
+                               session_id: str = ""):
+        if self._authorize is not None:
+            return self._authorize(memory_id, actor, session_id)
+        return self.storage.get_memory(memory_id, actor, session_id)
+
+    def snapshot_memory(self, channel_id: str, memory_id: str,
+                        actor: str = "", session_id: str = "") -> Dict[str, Any]:
         """把主库的一条记忆快照进预览通道（不修改主库）。"""
-        entry = self.storage.get_memory(memory_id)
+        entry = self._get_authorized_memory(memory_id, actor, session_id)
         if entry is None:
-            return {"success": False, "error": "记忆不存在"}
+            return {"success": False, "error": "记忆不存在或无权访问"}
         reg = self._registry_conn()
         row = reg.execute(
             "SELECT * FROM preview_channels WHERE channel_id = ?",
             (channel_id,)).fetchone()
         reg.close()
-        if row is None:
-            return {"success": False, "error": f"预览通道不存在: {channel_id}"}
+        if row is None or not self._channel_accessible(row, actor):
+            return {"success": False, "error": "预览通道不存在或无权访问"}
         if not os.path.exists(row["db_path"]):
             return {"success": False, "error": "预览库文件不存在（可能已关闭清理）"}
         conn = sqlite3.connect(row["db_path"])
@@ -543,7 +579,8 @@ class MemoryPreviewPort(V6Port):
     # ===== 上下文蒸馏 =====
 
     def distill_context(self, memory_ids: List[str],
-                        max_tokens: int = 2000) -> Dict[str, Any]:
+                        max_tokens: int = 2000, actor: str = "",
+                        session_id: str = "") -> Dict[str, Any]:
         """上下文蒸馏：长程记忆分层摘要与 Token 压缩。
 
         按重要度分层压缩：
@@ -585,7 +622,7 @@ class MemoryPreviewPort(V6Port):
             mid = coerce_memory_id(mid)
             if mid is None:
                 continue
-            entry = self.storage.get_memory(mid)
+            entry = self._get_authorized_memory(mid, actor, session_id)
             if entry is None:
                 continue
             content = entry.content or ""
@@ -661,7 +698,8 @@ class MemoryPreviewPort(V6Port):
 
     # ===== 增量索引统计 =====
 
-    def incremental_index_stats(self) -> Dict[str, Any]:
+    def incremental_index_stats(self, actor: str = "",
+                                session_id: str = "") -> Dict[str, Any]:
         """增量索引统计：写入即索引的近实时召回指标。
 
         统计主库记忆总量、近 24h / 近 7d 增量、索引覆盖
@@ -681,18 +719,34 @@ class MemoryPreviewPort(V6Port):
         conn = self.storage._get_conn()
         now = time.time()
         day = 86400.0
-        total = conn.execute(
-            "SELECT COUNT(*) AS c FROM memories WHERE category != 'trash'"
-        ).fetchone()["c"]
-        new_24h = conn.execute(
-            "SELECT COUNT(*) AS c FROM memories WHERE created_at >= ?"
-            " AND category != 'trash'", (now - day,)).fetchone()["c"]
-        new_7d = conn.execute(
-            "SELECT COUNT(*) AS c FROM memories WHERE created_at >= ?"
-            " AND category != 'trash'", (now - 7 * day,)).fetchone()["c"]
-        latest = conn.execute(
-            "SELECT MAX(created_at) AS m FROM memories WHERE category != 'trash'"
-        ).fetchone()["m"]
+        total = 0
+        new_24h = 0
+        new_7d = 0
+        latest = None
+        if actor:
+            rows = conn.execute(
+                "SELECT id, created_at FROM memories WHERE category != 'trash'"
+            ).fetchall()
+            visible_times = [float(row["created_at"] or 0.0) for row in rows
+                             if self._get_authorized_memory(
+                                 row["id"], actor, session_id) is not None]
+            total = len(visible_times)
+            new_24h = sum(ts >= now - day for ts in visible_times)
+            new_7d = sum(ts >= now - 7 * day for ts in visible_times)
+            latest = max(visible_times, default=None)
+        else:
+            total = conn.execute(
+                "SELECT COUNT(*) AS c FROM memories WHERE category != 'trash'"
+            ).fetchone()["c"]
+            new_24h = conn.execute(
+                "SELECT COUNT(*) AS c FROM memories WHERE created_at >= ?"
+                " AND category != 'trash'", (now - day,)).fetchone()["c"]
+            new_7d = conn.execute(
+                "SELECT COUNT(*) AS c FROM memories WHERE created_at >= ?"
+                " AND category != 'trash'", (now - 7 * day,)).fetchone()["c"]
+            latest = conn.execute(
+                "SELECT MAX(created_at) AS m FROM memories WHERE category != 'trash'"
+            ).fetchone()["m"]
         lag = max(0.0, now - (latest or now))
         fts_available = False
         try:
@@ -729,7 +783,8 @@ class MemoryPreviewPort(V6Port):
 
     # ===== 单记忆时间线 =====
 
-    def timeline(self, memory_id: str) -> Dict[str, Any]:
+    def timeline(self, memory_id: str, actor: str = "",
+                 session_id: str = "") -> Dict[str, Any]:
         """记忆时间线可视化数据（单记忆：版本历史 + 演变历史 + 访问足迹）。
 
         Args:
@@ -745,7 +800,10 @@ class MemoryPreviewPort(V6Port):
                 "audit_trail": [...审计足迹...],
             }
         """
-        entry = self.storage.get_memory(memory_id)
+        entry = self._get_authorized_memory(memory_id, actor, session_id)
+        if entry is None:
+            return {"success": False, "error": "记忆不存在或无权访问",
+                    "memory_id": memory_id}
         versions = self.storage.list_versions(memory_id, limit=50)
         evolutions = self.storage.list_evolutions(memory_id, limit=50)
         audit = []

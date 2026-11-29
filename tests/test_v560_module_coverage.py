@@ -316,7 +316,7 @@ class TestSharedConflictResolverMore(unittest.TestCase):
         self.assertEqual(len(resolved), 0)
 
         # 解决后变成 resolved
-        resolver.resolve(conflict_id, strategy="lww", actor="test_user")
+        resolver.resolve(conflict_id, strategy="lww")
         resolved = resolver.list_conflicts(status="resolved")
         self.assertEqual(len(resolved), 1)
 
@@ -357,7 +357,7 @@ class TestSharedConflictResolverMore(unittest.TestCase):
         result = resolver.detect_incoming(incoming)
         conflict_id = result["conflict_id"]
 
-        dismissed = resolver.dismiss(conflict_id, actor="user_a")
+        dismissed = resolver.dismiss(conflict_id)
         self.assertTrue(dismissed["success"])
         self.assertEqual(dismissed["status"], "dismissed")
 
@@ -381,10 +381,10 @@ class TestSharedConflictResolverMore(unittest.TestCase):
         conflict_id = result["conflict_id"]
 
         # 先解决
-        resolver.resolve(conflict_id, strategy="lww", actor="user")
+        resolver.resolve(conflict_id, strategy="lww")
 
         # 再 dismiss 应该失败
-        dismiss_result = resolver.dismiss(conflict_id, actor="user")
+        dismiss_result = resolver.dismiss(conflict_id)
         self.assertFalse(dismiss_result["success"])
         self.assertIn("已处于", dismiss_result["error"])
 

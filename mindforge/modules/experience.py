@@ -69,7 +69,8 @@ class SkillStore:
 
     def __init__(self, storage=None):
         self.storage = storage
-        self._skills: Dict[str, SkillTemplate] = {}
+        self._skills: Dict[Any, SkillTemplate] = {}
+        self._skill_owners: Dict[Any, str] = {}
         if self.storage is not None:
             self._ensure_tables()
             self._load_skills()
@@ -93,7 +94,7 @@ class SkillStore:
                     created_at REAL
                 );
                 CREATE TABLE IF NOT EXISTS experience_skills (
-                    name TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
                     description TEXT DEFAULT '',
                     triggers TEXT DEFAULT '[]',
                     slots TEXT DEFAULT '[]',
@@ -103,9 +104,44 @@ class SkillStore:
                     source_memory_ids TEXT DEFAULT '[]',
                     confidence REAL DEFAULT 0.0,
                     cluster_size INTEGER DEFAULT 0,
-                    updated_at REAL
+                    owner TEXT DEFAULT '',
+                    updated_at REAL,
+                    PRIMARY KEY (owner, name)
                 );
             """)
+            conn.commit()
+            columns = {row[1] for row in conn.execute(
+                "PRAGMA table_info(experience_skills)")}
+            if "owner" not in columns:
+                conn.execute("ALTER TABLE experience_skills ADD COLUMN owner TEXT DEFAULT ''")
+            primary_key = [row[1] for row in conn.execute(
+                "PRAGMA table_info(experience_skills)") if row[5]]
+            if primary_key != ["owner", "name"]:
+                conn.executescript("""
+                    CREATE TABLE experience_skills_v675 (
+                        name TEXT NOT NULL,
+                        description TEXT DEFAULT '',
+                        triggers TEXT DEFAULT '[]',
+                        slots TEXT DEFAULT '[]',
+                        steps TEXT DEFAULT '[]',
+                        examples TEXT DEFAULT '[]',
+                        tags TEXT DEFAULT '[]',
+                        source_memory_ids TEXT DEFAULT '[]',
+                        confidence REAL DEFAULT 0.0,
+                        cluster_size INTEGER DEFAULT 0,
+                        owner TEXT DEFAULT '',
+                        updated_at REAL,
+                        PRIMARY KEY (owner, name)
+                    );
+                    INSERT INTO experience_skills_v675
+                        (name, description, triggers, slots, steps, examples, tags,
+                         source_memory_ids, confidence, cluster_size, owner, updated_at)
+                    SELECT name, description, triggers, slots, steps, examples, tags,
+                           source_memory_ids, confidence, cluster_size, owner, updated_at
+                    FROM experience_skills;
+                    DROP TABLE experience_skills;
+                    ALTER TABLE experience_skills_v675 RENAME TO experience_skills;
+                """)
             conn.commit()
         except sqlite3.OperationalError as _err:
             import logging
@@ -117,11 +153,11 @@ class SkillStore:
             conn = self.storage._get_conn()
             for row in conn.execute(
                 "SELECT name, description, triggers, slots, steps, examples, tags, "
-                "source_memory_ids, confidence, cluster_size, updated_at "
+                "source_memory_ids, confidence, cluster_size, owner, updated_at "
                 "FROM experience_skills"
             ):
                 (name, desc, triggers, slots, steps, examples, tags,
-                 source_ids, confidence, cluster_size, _updated) = row
+                 source_ids, confidence, cluster_size, owner, _updated) = row
                 from mindforge.modules.skill_extractor import SkillSlot
                 parsed_slots = []
                 for s in json.loads(slots) if slots else []:
@@ -134,7 +170,8 @@ class SkillStore:
                         ))
                     except Exception:
                         continue
-                self._skills[name] = SkillTemplate(
+                key = (owner or "", name)
+                self._skills[key] = SkillTemplate(
                     name=name, description=desc or "",
                     triggers=json.loads(triggers) if triggers else [],
                     slots=parsed_slots,
@@ -145,6 +182,7 @@ class SkillStore:
                     confidence=float(confidence or 0.0),
                     cluster_size=int(cluster_size or 0),
                 )
+                self._skill_owners[key] = owner or ""
         except sqlite3.OperationalError as _err:
             import logging
             logging.getLogger(__name__).warning("加载技能失败: %s", _err)
@@ -205,22 +243,27 @@ class SkillStore:
             conn.commit()
         return case
 
-    def list_cases(self, limit: int = 100, outcome: str = "") -> List[Dict[str, Any]]:
+    def list_cases(self, limit: int = 100, outcome: str = "",
+                   actor: str = "") -> List[Dict[str, Any]]:
         if self.storage is None:
             return []
         limit = max(1, min(10000, int(limit)))
         conn = self.storage._get_conn()
+        owner_filter = " AND agent_id = ?" if actor else ""
+        owner_params = (actor,) if actor else ()
         if outcome:
             rows = conn.execute(
                 "SELECT id, task, content, result, outcome, duration_seconds, tags, "
                 "source_memory_ids, agent_id, created_at FROM experience_cases "
-                "WHERE outcome = ? ORDER BY created_at DESC LIMIT ?",
-                (str(outcome), limit)).fetchall()
+                "WHERE outcome = ?" + owner_filter +
+                " ORDER BY created_at DESC LIMIT ?",
+                (str(outcome),) + owner_params + (limit,)).fetchall()
         else:
             rows = conn.execute(
                 "SELECT id, task, content, result, outcome, duration_seconds, tags, "
                 "source_memory_ids, agent_id, created_at FROM experience_cases "
-                "ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+                "WHERE 1=1" + owner_filter +
+                " ORDER BY created_at DESC LIMIT ?", owner_params + (limit,)).fetchall()
         out = []
         for r in rows:
             out.append({
@@ -232,40 +275,53 @@ class SkillStore:
             })
         return out
 
-    def delete_case(self, case_id: str) -> bool:
+    def delete_case(self, case_id: str, actor: str = "") -> bool:
         if self.storage is None:
             return False
         conn = self.storage._get_conn()
-        cur = conn.execute("DELETE FROM experience_cases WHERE id = ?", (case_id,))
+        if actor:
+            cur = conn.execute(
+                "DELETE FROM experience_cases WHERE id = ? AND agent_id = ?",
+                (case_id, actor))
+        else:
+            cur = conn.execute("DELETE FROM experience_cases WHERE id = ?", (case_id,))
         conn.commit()
         return cur.rowcount > 0
 
-    def delete_skill(self, name: str) -> bool:
-        """删除指定技能（v6.0.0 技能包功能：replace 模式先删后写）"""
+    def delete_skill(self, name: str, actor: str = "") -> bool:
+        """删除指定 owner 的技能。"""
         if self.storage is None or not name:
             return False
         conn = self.storage._get_conn()
-        cur = conn.execute("DELETE FROM experience_skills WHERE name = ?", (name,))
+        if actor:
+            cur = conn.execute(
+                "DELETE FROM experience_skills WHERE name = ? COLLATE NOCASE AND owner = ?",
+                (name, actor))
+        else:
+            cur = conn.execute(
+                "DELETE FROM experience_skills WHERE name = ? COLLATE NOCASE", (name,))
         conn.commit()
-        if cur.rowcount > 0:
-            self._skills.pop(name, None)
-            return True
-        # 大小写不敏感兜底：get_skill 已按小写匹配，这里同步删内存态
-        for key in [k for k in self._skills if k.lower() == name.lower()]:
-            self._skills.pop(key, None)
-            return True
-        return False
+        if cur.rowcount <= 0:
+            return False
+        for key in list(self._skills):
+            owner = self._skill_owners.get(key, "")
+            if (key[1] if isinstance(key, tuple) else key).lower() == name.lower() \
+                    and (not actor or owner == actor):
+                self._skills.pop(key, None)
+                self._skill_owners.pop(key, None)
+        return True
 
     # -- skills -----------------------------------------------------------
 
-    def save_skills(self, templates: List[SkillTemplate]) -> int:
+    def save_skills(self, templates: List[SkillTemplate], actor: str = "") -> int:
         """UPSERT 技能模板（按 name 合并 source_memory_ids）"""
         saved = 0
         if self.storage is None:
             return 0
         conn = self.storage._get_conn()
         for t in templates:
-            existing = self._skills.get(t.name)
+            key = (actor or "", t.name)
+            existing = self._skills.get(key)
             source_ids = list(t.source_memory_ids)
             if existing:
                 for sid in existing.source_memory_ids:
@@ -274,14 +330,14 @@ class SkillStore:
             now = time.time()
             conn.execute(
                 "INSERT INTO experience_skills (name, description, triggers, slots, "
-                " steps, examples, tags, source_memory_ids, confidence, cluster_size, "
-                " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(name) DO UPDATE SET "
+                " steps, examples, tags, source_memory_ids, confidence, cluster_size, owner, "
+                " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(owner, name) DO UPDATE SET "
                 " description=excluded.description, triggers=excluded.triggers, "
                 " slots=excluded.slots, steps=excluded.steps, examples=excluded.examples, "
                 " tags=excluded.tags, source_memory_ids=excluded.source_memory_ids, "
                 " confidence=excluded.confidence, cluster_size=excluded.cluster_size, "
-                " updated_at=excluded.updated_at",
+                " owner=excluded.owner, updated_at=excluded.updated_at",
                 (t.name, t.description,
                  json.dumps(t.triggers, ensure_ascii=False),
                  json.dumps([s.to_dict() for s in t.slots], ensure_ascii=False),
@@ -289,16 +345,17 @@ class SkillStore:
                  json.dumps(t.examples, ensure_ascii=False),
                  json.dumps(t.tags, ensure_ascii=False),
                  json.dumps(source_ids, ensure_ascii=False),
-                 float(t.confidence), int(t.cluster_size), now))
-            self._skills[t.name] = t
+                 float(t.confidence), int(t.cluster_size), actor or "", now))
+            self._skills[key] = t
+            self._skill_owners[key] = actor or ""
             saved += 1
         conn.commit()
         return saved
 
     def distill(self, min_cluster_size: int = 2, max_skills: int = 50,
-                outcome: str = "success") -> Dict[str, Any]:
-        """从成功案例批量蒸馏技能模板并落库"""
-        cases = self.list_cases(limit=10000, outcome=outcome)
+                outcome: str = "success", actor: str = "") -> Dict[str, Any]:
+        """从当前 owner 的成功案例批量蒸馏技能模板并落库"""
+        cases = self.list_cases(limit=10000, outcome=outcome, actor=actor)
         mem_dicts = []
         for c in cases:
             content = c["content"] or c["task"] or ""
@@ -314,7 +371,7 @@ class SkillStore:
         extractor = SkillExtractor(min_cluster_size=max(1, int(min_cluster_size)),
                                    max_skills=max_skills)
         templates = extractor.extract(mem_dicts)
-        saved = self.save_skills(templates)
+        saved = self.save_skills(templates, actor=actor)
         return {
             "cases_processed": len(mem_dicts),
             "skills_found": len(templates),
@@ -322,29 +379,32 @@ class SkillStore:
             "skills": [t.to_dict() for t in templates[:50]],
         }
 
-    def list_skills(self, limit: int = 50) -> List[Dict[str, Any]]:
-        # v6.1.2 修复：原来是「先按插入序截前 limit，再排序」，于是返回的是
-        # 「插入顺序前 N 名内部有序」，而不是「全局 top-N」——limit 小于技能总数
-        # 时，置信度更高但入库更晚的技能会被整批漏掉。改为先排序后截断。
+    def list_skills(self, limit: int = 50, actor: str = "") -> List[Dict[str, Any]]:
         limit = max(1, min(1000, int(limit)))
-        out = [t.to_dict() for t in self._skills.values()]
+        out = [t.to_dict() for key, t in self._skills.items()
+               if not actor or self._skill_owners.get(key, "") == actor]
         out.sort(key=lambda s: (-s["confidence"], -s["cluster_size"]))
         return out[:limit]
 
-    def get_skill(self, name: str) -> Optional[SkillTemplate]:
+    def get_skill(self, name: str, actor: str = "") -> Optional[SkillTemplate]:
         for key, t in self._skills.items():
-            if key.lower() == name.lower():
+            skill_name = key[1] if isinstance(key, tuple) else key
+            if skill_name.lower() == name.lower() and (
+                    not actor or self._skill_owners.get(key, "") == actor):
                 return t
         return None
 
-    def match_skills(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
-        """按新任务查询最匹配的已存技能（触发词/标签/bigram 三重评分）"""
+    def match_skills(self, query: str, limit: int = 5,
+                     actor: str = "") -> List[Dict[str, Any]]:
+        """按新任务查询当前 owner 最匹配的已存技能。"""
         q = str(query or "").strip().lower()
         if not q:
             return []
         qn = self._ngrams(q)
         scored = []
-        for t in self._skills.values():
+        for key, t in self._skills.items():
+            if actor and self._skill_owners.get(key, "") != actor:
+                continue
             score = 0.0
             if any(tg.lower() in q or q in tg.lower() for tg in t.triggers):
                 score += 0.6
@@ -359,27 +419,39 @@ class SkillStore:
         scored.sort(key=lambda x: (-x[0], -x[1].confidence))
         return [t.to_dict() for _, t in scored[:max(1, min(50, int(limit)))]]
 
-    def render_skill(self, name: str, **kwargs) -> Optional[str]:
-        t = self.get_skill(name)
+    def render_skill(self, name: str, actor: str = "", **kwargs) -> Optional[str]:
+        t = self.get_skill(name, actor=actor)
         if t is None:
             return None
         return t.render(**kwargs)
 
-    def stats(self) -> Dict[str, Any]:
+    def stats(self, actor: str = "") -> Dict[str, Any]:
         conn = self.storage._get_conn() if self.storage is not None else None
         case_count = 0
-        skill_count = len(self._skills)
+        skill_count = sum(1 for key in self._skills
+                          if not actor or self._skill_owners.get(key, "") == actor)
         if conn is not None:
             try:
-                case_count = conn.execute(
-                    "SELECT COUNT(*) FROM experience_cases").fetchone()[0]
+                if actor:
+                    case_count = conn.execute(
+                        "SELECT COUNT(*) FROM experience_cases WHERE agent_id = ?",
+                        (actor,)).fetchone()[0]
+                else:
+                    case_count = conn.execute(
+                        "SELECT COUNT(*) FROM experience_cases").fetchone()[0]
             except sqlite3.OperationalError:
                 case_count = 0
         outcome_counts: Dict[str, int] = {}
         if conn is not None:
             try:
-                for row in conn.execute(
-                        "SELECT outcome, COUNT(*) FROM experience_cases GROUP BY outcome"):
+                if actor:
+                    rows = conn.execute(
+                        "SELECT outcome, COUNT(*) FROM experience_cases "
+                        "WHERE agent_id = ? GROUP BY outcome", (actor,))
+                else:
+                    rows = conn.execute(
+                        "SELECT outcome, COUNT(*) FROM experience_cases GROUP BY outcome")
+                for row in rows:
                     outcome_counts[row[0]] = row[1]
             except sqlite3.OperationalError:
                 pass

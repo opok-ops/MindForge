@@ -3,19 +3,27 @@
 All notable changes to MindForge will be documented in this file.
 
 
-## [6.7.5] - 2026-11-25
+## [6.7.5] - 2026-11-29
 
-缺陷清扫维护版：本版遵循「先清空缺陷、再进入功能新增」的策略，不新增功能面。全量 1547 项测试通过（1545 passed + 2 skipped，0 failed）；pyflakes 源码包无残留，bandit `-lll` High 级 0；MCP 工具 90、REST 路由 65，docs consistency guard 94 项断言 PASS。
+终极缺陷与安全修复版：围绕加密密钥、接口隐私、文件边界、事务原子性、资源上限与发布可复现性完成全链路加固。Windows / Python 3.12 本地全量 1612 项测试通过（1611 passed + 1 skipped，0 failed）；生产源码 pyflakes 无告警，bandit `-lll` High 级 0。
 
-### 修复与清理
+### 安全与正确性
 
-- **停用词集合重复字面量移除（indexer）**：停用词集合中 `"的"`、`"什么"` 各重复一次；集合成员与检索行为不变，仅消除静态告警（B033）与源码噪音。
-- **加密异常保留原始异常链（encryption）**：KDF 派生失败与解密失败包装为 `SecurityError` 时补 `raise ... from exc`；对外异常类型与错误消息不变，仅改善排查时的 traceback 因果链。
+- **跨进程密钥轮换互斥**：新增持久化 sidecar 文件锁（Windows `msvcrt` / POSIX `fcntl`），实例内 `rekey`、跨进程轮换与 `.rekey-tmp` 崩溃恢复全部串行化，避免并发覆盖唯一新密钥或竞争临时文件。
+- **加密状态 fail-closed**：统一只读检测数据库密文与默认/旧版密钥文件；CLI、daemon 与 MCP 不再把未解锁加密库静默打开为明文库。显式指定但不存在的密钥路径不再回退到其他密钥。
+- **MCP 身份与隐私边界**：启用共享密钥时由服务端绑定 `MINDFORGE_AGENT_ID`；list/search/valid-at 要求 actor，context 校验 actor 与 agent_id 一致，lineage 先验证记忆访问权，避免客户端伪造身份或读取 PRIVATE / STRICT 内容。
+- **写权限与聚合隐私**：冲突自动调和、冲突衰减要求所有者或显式写授权，只读授权不再改写记忆；统计、时间线、情感分析、技能、联邦与共享冲突仅聚合或返回当前 actor 可见数据，压缩摘要不得降低源记忆隐私。
+- **REST 身份防伪**：护照导出、agent/forget 与 GDPR erase 使用服务端派生 actor，不再信任请求体自报身份；时间线天数限制为 1–3650。
+- **连接器文件沙箱**：JSON / CSV / Markdown / File 连接器校验真实路径，默认仅允许数据库目录及 `MINDFORGE_CONNECTOR_ROOTS`；限制 5 MiB、UTF-8 与换行归一。仅受信任本地 CLI 可显式导入外部路径，远程 MCP 无此旁路。
+- **护照隐私与解密**：改为分页走存储读取、隐私过滤与内存解密，STRICT 始终排除；修复 PRIVATE 导出越权及加密库导出空白明文。
+- **批量写入原子性**：`batch_add` 每条记录使用 savepoint，FTS 写入失败时回滚该条内存及索引，不再留下半提交记录。
+- **资源与协议稳定性**：时间线核心函数强制 1–3650 天上限；daemon stdin/stdout/stderr 固定 UTF-8 JSONL，修复 Windows cp936 下中文响应无法按 UTF-8 解析的问题。
 
-### 审计备注（非运行时缺陷）
+### 质量与发布工程
 
-- `pytest` 为开发/CI 工具链（非运行时依赖）：`PYSEC-2026-1845` 修复版本为 9.0.3；升级需在 CI 矩阵上先验证 `pytest-cov` / `pytest-timeout` 兼容。运行时依赖 `cryptography==50.0.2` 未变动。
-- dsh-mindforge 桥接 e2e 26 项在本地安装 MindForge CLI 后全绿；本次未改桥接协议。
+- **基准真实性**：并发错误、仍存活线程与并发写入计数不一致均计入失败，HTML 报告展示线程和异常诊断，不再误报 PASS。
+- **可复现构建**：新增 `requirements-build.txt` 固定 build / twine / setuptools / wheel；发布工作流使用锁定工具，CI Action 全部固定为不可变提交 SHA；许可证元数据迁移到 SPDX `MIT`，消除构建弃用警告。
+- **回归守护**：新增 61 项安全与隐私契约，覆盖跨进程锁、加密检测、actor 隐私、连接器越界、护照解密、批次回滚、中文 daemon 响应、只读越权、派生数据与聚合信息泄漏；同步更新 explain 和 bitemporal 的 actor 调用契约。
 
 ## [6.7.4] - 2026-11-24
 

@@ -30,9 +30,9 @@ MAX_CASES_PER_PACK = 2000
 
 def export_skill_pack(skill_store, names: Optional[List[str]] = None,
                       include_cases: bool = True,
-                      max_cases: int = 200) -> Dict[str, Any]:
-    """按技能名导出技能包（可分享文件内容）。"""
-    skills = skill_store.list_skills(limit=MAX_SKILLS_PER_PACK)
+                      max_cases: int = 200, actor: str = "") -> Dict[str, Any]:
+    """按技能名导出当前 owner 的技能包。"""
+    skills = skill_store.list_skills(limit=MAX_SKILLS_PER_PACK, actor=actor)
     if names:
         wanted = {n.lower() for n in names if n and n.strip()}
         skills = [s for s in skills if (s.get("name") or "").lower() in wanted]
@@ -64,7 +64,8 @@ def export_skill_pack(skill_store, names: Optional[List[str]] = None,
         "skills": pack_skills,
     }
     if include_cases:
-        cases = skill_store.list_cases(limit=min(max_cases, MAX_CASES_PER_PACK))
+        cases = skill_store.list_cases(
+            limit=min(max_cases, MAX_CASES_PER_PACK), actor=actor)
         pack["cases"] = [{
             "task": c.get("task", ""),
             "content": (c.get("content") or "")[:2000],
@@ -162,16 +163,17 @@ def import_skill_pack(skill_store, pack: Any,
     if mode == "replace":
         # 先删除现有全部技能（仅在包非空时）
         try:
-            existing = skill_store.list_skills(limit=MAX_SKILLS_PER_PACK)
+            existing = skill_store.list_skills(
+                limit=MAX_SKILLS_PER_PACK, actor=actor)
             for e in existing:
-                skill_store.delete_skill(e.get("name", ""))
+                skill_store.delete_skill(e.get("name", ""), actor=actor)
         except Exception as ex:
             return {"success": False, "error": f"替换模式清空失败: {ex}"}
 
     saved = 0
     if templates:
         try:
-            saved = skill_store.save_skills(templates)
+            saved = skill_store.save_skills(templates, actor=actor)
         except Exception as ex:
             return {"success": False, "error": f"技能保存失败: {ex}"}
 

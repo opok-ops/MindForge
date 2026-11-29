@@ -311,14 +311,14 @@ class TestMCP(unittest.TestCase):
 
         mf, tmp = _make_mf()
         try:
-            e0 = mf.add("MCP 事实：住在深圳")
+            e0 = mf.add("MCP 事实：住在深圳", source_agent="tester")
             r = _handle_tools_call(mf, {"params": {
                 "name": "memory_supersede",
                 "arguments": {"id": e0.id, "content": "MCP 事实：住在东莞"}}})
             d = json.loads(r["content"][0]["text"])
             self.assertTrue(d["ok"])
             r2 = _handle_tools_call(mf, {"params": {
-                "name": "memory_valid_at", "arguments": {}}})
+                "name": "memory_valid_at", "arguments": {"actor": "tester"}}})
             d2 = json.loads(r2["content"][0]["text"])
             self.assertEqual(d2["total"], 1)
             self.assertEqual(d2["memories"][0]["content"], "MCP 事实：住在东莞")

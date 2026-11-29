@@ -186,8 +186,8 @@ class TestRestGraphEndpoint(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="mf_v593_api_", dir=_REPO)
         db = os.path.join(cls.tmp, "m.db")
         cls.mf = MindForge(db_path=db, encrypted=False)
-        cls.mf.add("python 使用 mysql")
-        cls.mf.add("飞书 包含 抖音", privacy="PRIVATE")
+        cls.mf.add("python 使用 mysql", privacy="PUBLIC")
+        cls.mf.add("飞书 包含 抖音", privacy="PRIVATE", source_agent="alice")
         cls.mf.extract_graph()
 
         MindForgeAPIHandler.mindforge = cls.mf
@@ -229,12 +229,12 @@ class TestRestGraphEndpoint(unittest.TestCase):
         self.assertIn(("python", "mysql"), pairs)
         self.assertNotIn(("飞书", "抖音"), pairs)
 
-    def test_graph_endpoint_max_privacy(self):
+    def test_graph_endpoint_cannot_escalate_privacy(self):
         status, data = self._get("/api/meta/graph?max_privacy=STRICT",
                                  token="v593-test-key")
         self.assertEqual(status, 200)
         pairs = {(e["source_name"], e["target_name"]) for e in data["edges"]}
-        self.assertIn(("飞书", "抖音"), pairs)
+        self.assertNotIn(("飞书", "抖音"), pairs)
 
     def test_graph_endpoint_requires_auth(self):
         status, _data = self._get("/api/meta/graph")

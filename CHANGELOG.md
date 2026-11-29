@@ -5,7 +5,7 @@ All notable changes to MindForge will be documented in this file.
 
 ## [6.7.5] - 2026-11-29
 
-终极缺陷与安全修复版：围绕加密密钥、接口隐私、文件边界、事务原子性、资源上限与发布可复现性完成全链路加固。Windows / Python 3.12 本地全量 1612 项测试通过（1611 passed + 1 skipped，0 failed）；生产源码 pyflakes 无告警，bandit `-lll` High 级 0。
+终极缺陷与安全修复版：围绕加密密钥、接口隐私、文件边界、事务原子性、资源上限与发布可复现性完成全链路加固。Windows / Python 3.12 本地全量 1613 项测试通过（1612 passed + 1 skipped，0 failed）；生产源码 pyflakes 无告警，bandit `-lll` High 级 0。
 
 ### 安全与正确性
 
@@ -22,8 +22,8 @@ All notable changes to MindForge will be documented in this file.
 ### 质量与发布工程
 
 - **基准真实性**：并发错误、仍存活线程与并发写入计数不一致均计入失败，HTML 报告展示线程和异常诊断，不再误报 PASS。
-- **可复现构建**：新增 `requirements-build.txt` 固定 build / twine / setuptools / wheel；发布工作流使用锁定工具，CI Action 全部固定为不可变提交 SHA；许可证元数据迁移到 SPDX `MIT`，消除构建弃用警告。
-- **回归守护**：新增 61 项安全与隐私契约，覆盖跨进程锁、加密检测、actor 隐私、连接器越界、护照解密、批次回滚、中文 daemon 响应、只读越权、派生数据与聚合信息泄漏；同步更新 explain 和 bitemporal 的 actor 调用契约。
+- **可复现构建**：新增 `requirements-build.txt` 固定 build / twine / setuptools / wheel；发布工作流使用锁定工具，CI Action 全部固定为不可变提交 SHA；许可证元数据迁移到 SPDX `MIT`，消除构建弃用警告；reportlab 按 Python 版本分流，3.10 保留 5.1.0，避免 Pillow 13 的兼容性回归。
+- **回归守护**：新增 62 项安全与隐私契约，覆盖跨进程锁、加密检测、actor 隐私、连接器越界、护照解密、批次回滚、中文 daemon 响应、只读越权、派生数据与聚合信息泄漏；同步更新 explain 和 bitemporal 的 actor 调用契约。
 
 ## [6.7.4] - 2026-11-24
 

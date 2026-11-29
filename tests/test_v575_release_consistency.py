@@ -24,6 +24,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from packaging.requirements import Requirement
+
 import mindforge.core.version as core_version
 from scripts import release
 
@@ -247,6 +249,22 @@ class TestReleaseTooling(unittest.TestCase):
             self.assertIn('"testCount": 1600', (root / release.WEBSITE).read_text(encoding="utf-8"))
             self.assertIn("1,600 tests in the suite", (root / "README.md").read_text(encoding="utf-8"))
             self.assertIn("1600 项测试的完整套件", (root / "README.zh-CN.md").read_text(encoding="utf-8"))
+
+    def test_reportlab_pin_respects_python_310_compatibility(self):
+        requirements = [
+            Requirement(line)
+            for line in _read("requirements-dev.txt").splitlines()
+            if line.startswith("reportlab==")
+        ]
+        for python_version, expected in (("3.10", "==5.1.0"),
+                                         ("3.11", "==5.1.1")):
+            with self.subTest(python_version=python_version):
+                selected = [
+                    str(req.specifier) for req in requirements
+                    if req.marker is None or req.marker.evaluate(
+                        {"python_version": python_version})
+                ]
+                self.assertEqual(selected, [expected])
 
     def test_preflight_requires_zero_exit_code(self):
         cases = [

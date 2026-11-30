@@ -801,7 +801,9 @@ class MindForge:
 
         self._encryption = new_engine
         if self._storage:
-            self._storage.encryption = new_engine
+            # v6.7.6 F12：统一入口（写闸串行化 + 缓存清空），
+            # 不再绕过 setter 直接赋值 storage.encryption
+            self._storage._set_encryption(new_engine)
         _set_global_engine(new_engine)
 
         new_iterations_val = new_kdf_params.iterations
@@ -811,7 +813,9 @@ class MindForge:
             "old_iterations": old_iterations,
             "new_iterations": new_iterations_val,
             "new_algorithm": new_kdf_params.algorithm,
-            "backup_path": str(Path(self.config.key_file).with_suffix(".key.bak")),
+            # v6.7.6 F6：返回实际写入的备份路径（此前重算成
+            # data/.key.bak，与实际写入的 data/.key.key.bak 不一致）。
+            "backup_path": str(backup_path),
         }
 
     def get_encryption_info(self) -> Optional[dict]:

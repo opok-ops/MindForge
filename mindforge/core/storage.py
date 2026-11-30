@@ -783,7 +783,9 @@ class StorageEngine:
         # sqlite3.connect() 会创建空文件，事后 exists() 恒为 True。
         self._is_new_db = not self.db_path.exists()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.encryption = encryption
+        # v6.7.6 F12：唯一底层赋值点；外部读写统一走 encryption property →
+        # _set_encryption()（写闸串行 + 缓存清空），禁止散落直接赋值。
+        self._encryption_engine = encryption
         self.encrypted = encrypted and encryption is not None
         # v6.7.6 F5：派生加密仅对加密库有意义；明文库强制不生效（fail-safe），
         # 避免产生无密钥语义可解释的密文向量。默认 False 保持字节级兼容。
@@ -820,6 +822,24 @@ class StorageEngine:
         if self.encrypt_derived:
             self._set_encrypt_derived_meta(True)
 
+    @property
+    def encryption(self) -> Optional[EncryptionEngine]:
+        """当前加密引擎（只读属性语义；写入统一走 _set_encryption）。"""
+        return getattr(self, "_encryption_engine", None)
+
+    @encryption.setter
+    def encryption(self, engine: Optional[EncryptionEngine]) -> None:
+        # v6.7.6 F12：兼容存量 `storage.encryption = engine` 写法，但把
+        # 所有写入收敛到单点 setter，避免绕过写闸与缓存清空。
+        self._set_encryption(engine)
+
+    def _set_encryption(self, engine: Optional[EncryptionEngine]) -> None:
+        """v6.7.6 F12：引擎切换唯一入口——写闸内切换并清空缓存。"""
+        with self._write_gate:
+            self._encryption_engine = engine
+            if hasattr(self, "_memory_cache"):
+                self._memory_cache.clear()
+
     def _get_conn(self) -> sqlite3.Connection:
         conn = getattr(self._conn_local, "conn", None)
         if conn is None:
@@ -835,27 +855,30 @@ class StorageEngine:
             # close() 时可关闭其他线程遗留连接。Windows 上未关的
             # sqlite 连接会锁住文件（WinError 32），临时目录清理
             # 直接炸；Linux 无文件锁所以此前从未暴露。
-            try:
-                # v6.6.1 修复（缺陷 #5 续）：sqlite3.Connection 不支持弱
-                # 引用（TypeError: cannot create weak reference to
-                # 'sqlite3.Connection'），旧 WeakSet 注册被本 except 静默
-                # 吞掉，_all_conns 从未有成员——v6.5.7 的"关遗留连接"在
-                # 注册层就无效。改为强引用集合；_close_conns 关闭后统一
-                # clear，不泄漏。
-                if not hasattr(self, "_all_conns"):
-                    self._all_conns = set()
-                if not hasattr(self, "_conn_owners"):
-                    self._conn_owners = {}
-                self._all_conns.add(conn)
-                # v6.6.1：记录属主线程——_close_conns 只关属主已死亡的
-                # 遗留连接，绝不从外部关闭存活线程正在使用的连接
-                # （实测会触发 SQLite 原生层 access violation）。
-                # v6.6.4（缺陷 #10）：存 Thread 对象而非 ident——pthread
-                # handle 复用会让死线程 ident 撞上新线程（实测 5 连发全
-                # 同），ident 判活系统性误判；is_alive() 与复用无关。
-                self._conn_owners[id(conn)] = threading.current_thread()
-            except Exception:
-                pass
+            # v6.7.6 F21：注册段与 _close_conns 的注销段共用 _access_lock，
+            # 消除 check-then-act 竞态；连接创建/PRAGMA 仍留在锁外（无 IO 放大）。
+            with self._access_lock:
+                try:
+                    # v6.6.1 修复（缺陷 #5 续）：sqlite3.Connection 不支持弱
+                    # 引用（TypeError: cannot create weak reference to
+                    # 'sqlite3.Connection'），旧 WeakSet 注册被本 except 静默
+                    # 吞掉，_all_conns 从未有成员——v6.5.7 的"关遗留连接"在
+                    # 注册层就无效。改为强引用集合；_close_conns 关闭后统一
+                    # clear，不泄漏。
+                    if not hasattr(self, "_all_conns"):
+                        self._all_conns = set()
+                    if not hasattr(self, "_conn_owners"):
+                        self._conn_owners = {}
+                    self._all_conns.add(conn)
+                    # v6.6.1：记录属主线程——_close_conns 只关属主已死亡的
+                    # 遗留连接，绝不从外部关闭存活线程正在使用的连接
+                    # （实测会触发 SQLite 原生层 access violation）。
+                    # v6.6.4（缺陷 #10）：存 Thread 对象而非 ident——pthread
+                    # handle 复用会让死线程 ident 撞上新线程（实测 5 连发全
+                    # 同），ident 判活系统性误判；is_alive() 与复用无关。
+                    self._conn_owners[id(conn)] = threading.current_thread()
+                except Exception:
+                    pass
             conn.row_factory = sqlite3.Row
             # v5.5.7 安全加固：网络文件系统不支持 WAL，检测后降级
             if _is_network_fs(self.db_path):
@@ -1503,15 +1526,12 @@ class StorageEngine:
         # 同事务原子提交，audit 失败仍按 fail-closed 抛异常回滚。
         self._add_audit("add", entry.id, source_agent, source_session,
                         privacy.value, commit=False)
-        conn.commit()
 
-        # v5.4.5: 生成嵌入向量（失败不影响记忆写入）
-        # v5.7.0 P2：嵌入失败属检索能力降级，记录警告便于排查
-        try:
-            self._store_embedding(entry.id, content)
-        except Exception as _emb_err:
-            logger.warning("add 记忆 %s 后生成嵌入失败（向量检索降级）: %s",
-                           entry.id, _emb_err)
+        # v6.7.6 F20：向量写入纳入主事务（commit=False），位于 commit 之前。
+        # 此前在 commit 后独立 try/except warning，失败会留下孤立记忆且
+        # 永久漏召回；现在任一失败由 @_with_rollback 统一回滚。
+        self._store_embedding(entry.id, content, commit=False)
+        conn.commit()
 
         # v5.5.7 fix: 加密分支入库用空串，但返回值应保留明文 content（与 combined 版本对齐）
         entry.content = content
@@ -1643,9 +1663,10 @@ class StorageEngine:
     def decrypt_content(self, entry: MemoryEntry) -> str:
         """解密记忆内容
 
-        解密固定使用 ``self.encryption``（构造期注入、生命周期内稳定）。
-        rekey 期间 ``_global_engine`` 会被新引擎替换，但 ``self.encryption``
-        不变，因此不会出现「用新引擎去解旧密文」的失败。
+        v6.7.6 F12：解密始终使用当前 ``self.encryption``。引擎会在 rekey
+        写闸内切换（``_set_encryption``），切换由 ``_write_gate`` 串行化并
+        同步清空缓存；因此解密看到的引擎与库中密文状态一致，不会出现
+        「用新引擎去解旧密文」的窗口。
 
         P1-6 修复：重建 EncryptedBlob 时补齐 ``kdf_params``。此前丢弃该字段，
         导致密文级 KDF 参数版本化信息在解密路径上被抹掉（v5.6.0 设计的
@@ -1669,7 +1690,8 @@ class StorageEngine:
         """返回用于进程内检索（TF-IDF 水合 / fuzzy 打分）的明文。
 
         v5.6.6 P2 修复（v5.5.7 遗留）：非加密条目直接返回 content；加密条目用
-        生命周期内稳定的 ``self.encryption`` 在内存中解密。明文仅用于进程内
+        当前 ``self.encryption``（rekey 时由写闸串行切换）在内存中解密。
+        明文仅用于进程内
         索引，调用方不得写入磁盘或 FTS5（保持磁盘静态加密）。解密失败
         （密钥不符/密文损坏）返回空串，由调用方跳过该条。
         """
@@ -1904,8 +1926,11 @@ class StorageEngine:
                         "VALUES('delete', ?, ?, ?, ?)",
                         (old_fts_row[0], old_fts_row[1] or "", old_fts_row[2] or "", old_fts_row[3] or "[]")
                     )
-                except sqlite3.OperationalError:
-                    logger.warning("FTS operation failed", exc_info=True)
+                except sqlite3.OperationalError as exc:
+                    # v6.7.6 F7：FTS delete 失败不得静默提交不一致状态；
+                    # update_memory 带 @_with_rollback，异常穿透后整条回滚。
+                    raise RuntimeError(
+                        f"FTS delete 失败，拒绝提交不一致状态: {exc}") from exc
 
         # v5.2.7: 更新前读取旧内容，用于保存历史版本
         old_entry = None
@@ -1942,8 +1967,10 @@ class StorageEngine:
                         "INSERT INTO memory_fts (rowid, content, category, tags) VALUES (?, ?, ?, ?)",
                         (new_row[0], new_row[1] or "", new_row[2] or "", new_row[3] or "[]")
                     )
-                except sqlite3.OperationalError:
-                    logger.warning("FTS operation failed", exc_info=True)
+                except sqlite3.OperationalError as exc:
+                    # v6.7.6 F7：FTS insert 失败同样 fail-closed（见 delete 分支）
+                    raise RuntimeError(
+                        f"FTS insert 失败，拒绝提交不一致状态: {exc}") from exc
 
         # v5.2.7: 保存历史版本（仅当 content 变更时）
         if content is not None and old_entry:
@@ -3734,7 +3761,7 @@ class StorageEngine:
             if not rows:
                 # v6.6.2：空库也要在持锁状态下完成引擎切换——否则窗口内
                 # 到达的首条写入仍以旧引擎加密，切钥后不可解
-                self.encryption = new_engine
+                self._set_encryption(new_engine)
                 return 0
 
             # 2. 在事务中批量重加密
@@ -3781,11 +3808,11 @@ class StorageEngine:
                 # 否则 _memory_cache 里的旧 ciphertext 会被后续检索读到，
                 # 用新引擎解旧密文 → 「解密失败已跳过」→ 检索 0 命中
                 self._memory_cache.clear()
-                # v6.6.2（C3）：引擎切换在本闸门内完成——门面随后对
-                # storage.encryption 的赋值幂等；回滚分支
-                # rekey_memories(new, old) 同样把 encryption 切回旧引擎，
-                # 与库内回滚后的密文状态保持一致
-                self.encryption = new_engine
+                # v6.6.2（C3）：引擎切换在本闸门内完成——统一走
+                # _set_encryption()（写闸 + 缓存清空），门面 rekey 亦调用
+                # 同一入口；回滚分支 rekey_memories(new, old) 同样把 engine
+                # 切回旧引擎，与库内回滚后的密文状态保持一致。
+                self._set_encryption(new_engine)
                 return count
 
             except Exception as e:
@@ -8036,6 +8063,11 @@ class StorageEngine:
                         VALUES ((SELECT rowid FROM memories WHERE id = ?), ?, ?, ?)
                     """, (entry_id, content, category, json.dumps(tags, ensure_ascii=False)))
 
+                # v6.7.6 F20：与单条 add 同语义——向量写入位于本条
+                # SAVEPOINT 内、commit=False；失败随该 savepoint 回滚，
+                # 不产生「记忆已入库但向量永久缺失」的孤立条目。
+                self._store_embedding(entry_id, content, commit=False)
+
                 conn.execute("RELEASE SAVEPOINT batch_add_entry")
                 added_count += 1
             except (sqlite3.OperationalError, sqlite3.IntegrityError, ValueError):
@@ -8303,8 +8335,11 @@ class StorageEngine:
                     "INSERT INTO memory_fts (rowid, content, category, tags) VALUES (?, ?, ?, ?)",
                     (fts_row[0], fts_row[1] or "", new_cat, fts_row[3] or "[]")
                 )
-            except sqlite3.OperationalError:
-                logger.warning("FTS operation failed", exc_info=True)
+            except sqlite3.OperationalError as exc:
+                # v6.7.6 F7：rename_category 带 @_with_rollback，
+                # 任一行 FTS 同步失败即整批回滚，不留半同步索引。
+                raise RuntimeError(
+                    f"FTS rename 同步失败，拒绝提交不一致状态: {exc}") from exc
 
         # v6.5.7：写路径缓存失效（rename 影响全部含该 tag 的记忆）
         self._memory_cache.clear()
@@ -9050,6 +9085,24 @@ class StorageEngine:
 
     # ===== 归档机制（v5.4.6 新增）=====
 
+    def _archived_crypto_columns_available(self) -> bool:
+        """v6.7.6 F24：探测 0002 迁移是否已加归档密文列。
+
+        未迁移的存量库没有这些列，按 DEFAULT（encrypted=0）走旧语义；
+        本方法只做读取探测，不执行任何 DDL。
+        """
+        cached = getattr(self, "_archived_crypto_cols", None)
+        if cached is None:
+            try:
+                cols = {row[1] for row in self._get_conn().execute(
+                    "PRAGMA table_info(archived_memories)")}
+                cached = {"encrypted", "ciphertext", "nonce", "salt",
+                          "kdf_params"}.issubset(cols)
+            except sqlite3.Error:
+                cached = False
+            self._archived_crypto_cols = cached
+        return cached
+
     def auto_archive(self, max_age_hours: int = 24,
                      layer: str = "sensory",
                      actor: str = "system") -> Dict[str, Any]:
@@ -9070,15 +9123,22 @@ class StorageEngine:
         now = time.time()
         cutoff_time = now - (max_age_hours * 3600)
 
-        rows = conn.execute(
-            "SELECT id, content, category, tags, privacy, importance,"
+        # v6.7.6 F24：迁移后额外取加密字段，归档时保留原始密文态。
+        select_cols = (
+            "id, content, category, tags, privacy, importance,"
             " memory_type, layer, source_session, source_agent, metadata,"
             " created_at, updated_at"
-            " FROM memories"
+        )
+        crypto_cols = self._archived_crypto_columns_available()
+        if crypto_cols:
+            select_cols += ", encrypted, ciphertext, nonce, salt"
+        rows = conn.execute(
+            "SELECT " + select_cols
+            + " FROM memories"
             # v6.5.8：created_at <= cutoff（Windows 15.6ms 计时精度下
             # max_age_hours=0 时 created_at 与 cutoff 同 tick，严格
             # < 恒 False → 归档 0 条；Linux 高精度时钟从未暴露）
-            " WHERE layer = ? AND category != 'trash' AND created_at <= ?",
+            + " WHERE layer = ? AND category != 'trash' AND created_at <= ?",
             (layer, cutoff_time)
         ).fetchall()
 
@@ -9092,18 +9152,33 @@ class StorageEngine:
             try:
                 import uuid as _uuid
                 archive_id = str(_uuid.uuid4())
+                arch_cols = [
+                    "id", "original_id", "content", "category", "tags",
+                    "privacy", "importance", "memory_type", "layer",
+                    "source_session", "source_agent", "metadata",
+                    "original_created_at", "original_updated_at",
+                    "archived_at", "archived_reason",
+                ]
+                arch_vals = [
+                    archive_id, row["id"], row["content"], row["category"],
+                    row["tags"], row["privacy"], row["importance"],
+                    row["memory_type"], row["layer"], row["source_session"],
+                    row["source_agent"], row["metadata"],
+                    row["created_at"], row["updated_at"], now, "expired",
+                ]
+                if crypto_cols:
+                    # v6.7.6 F24：密文随归档保留，恢复时可原样重建。
+                    arch_cols += ["encrypted", "ciphertext", "nonce",
+                                  "salt", "kdf_params"]
+                    arch_vals += [
+                        int(row["encrypted"] or 0), row["ciphertext"],
+                        row["nonce"], row["salt"], "",
+                    ]
                 conn.execute(
-                    "INSERT OR REPLACE INTO archived_memories"
-                    " (id, original_id, content, category, tags, privacy,"
-                    " importance, memory_type, layer, source_session,"
-                    " source_agent, metadata, original_created_at,"
-                    " original_updated_at, archived_at, archived_reason)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'expired')",
-                    (archive_id, row["id"], row["content"], row["category"],
-                     row["tags"], row["privacy"], row["importance"],
-                     row["memory_type"], row["layer"], row["source_session"],
-                     row["source_agent"], row["metadata"],
-                     row["created_at"], row["updated_at"], now)
+                    "INSERT OR REPLACE INTO archived_memories ("
+                    + ", ".join(arch_cols) + ") VALUES ("
+                    + ", ".join(["?"] * len(arch_cols)) + ")",
+                    arch_vals,
                 )
                 # v6.6.2 修复（P2）：contentless FTS5 的 'delete' 必须与索引
                 # 中的当前值精确匹配——此前用空串调 'delete' 造成词项/文档
@@ -9191,12 +9266,19 @@ class StorageEngine:
         now = time.time()
         archived_count = 0
 
+        # v6.7.6 F24：与 auto_archive 同语义，迁移后保留密文态。
+        crypto_cols = self._archived_crypto_columns_available()
+        select_cols = (
+            "id, content, category, tags, privacy, importance,"
+            " memory_type, layer, source_session, source_agent, metadata,"
+            " created_at, updated_at"
+        )
+        if crypto_cols:
+            select_cols += ", encrypted, ciphertext, nonce, salt"
         for mid in memory_ids:
             row = conn.execute(
-                "SELECT id, content, category, tags, privacy, importance,"
-                " memory_type, layer, source_session, source_agent, metadata,"
-                " created_at, updated_at"
-                " FROM memories WHERE id = ? AND category != 'trash'",
+                "SELECT " + select_cols
+                + " FROM memories WHERE id = ? AND category != 'trash'",
                 (mid,)
             ).fetchone()
             if not row:
@@ -9204,18 +9286,32 @@ class StorageEngine:
 
             try:
                 archive_id = str(_uuid.uuid4())
+                arch_cols = [
+                    "id", "original_id", "content", "category", "tags",
+                    "privacy", "importance", "memory_type", "layer",
+                    "source_session", "source_agent", "metadata",
+                    "original_created_at", "original_updated_at",
+                    "archived_at", "archived_reason",
+                ]
+                arch_vals = [
+                    archive_id, row["id"], row["content"], row["category"],
+                    row["tags"], row["privacy"], row["importance"],
+                    row["memory_type"], row["layer"], row["source_session"],
+                    row["source_agent"], row["metadata"],
+                    row["created_at"], row["updated_at"], now, reason,
+                ]
+                if crypto_cols:
+                    arch_cols += ["encrypted", "ciphertext", "nonce",
+                                  "salt", "kdf_params"]
+                    arch_vals += [
+                        int(row["encrypted"] or 0), row["ciphertext"],
+                        row["nonce"], row["salt"], "",
+                    ]
                 conn.execute(
-                    "INSERT OR REPLACE INTO archived_memories"
-                    " (id, original_id, content, category, tags, privacy,"
-                    " importance, memory_type, layer, source_session,"
-                    " source_agent, metadata, original_created_at,"
-                    " original_updated_at, archived_at, archived_reason)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (archive_id, row["id"], row["content"], row["category"],
-                     row["tags"], row["privacy"], row["importance"],
-                     row["memory_type"], row["layer"], row["source_session"],
-                     row["source_agent"], row["metadata"],
-                     row["created_at"], row["updated_at"], now, reason)
+                    "INSERT OR REPLACE INTO archived_memories ("
+                    + ", ".join(arch_cols) + ") VALUES ("
+                    + ", ".join(["?"] * len(arch_cols)) + ")",
+                    arch_vals,
                 )
                 # v6.6.2 修复（P2）：UPDATE 前先抓取旧 FTS 值，'delete' 用
                 # 真实旧值而非空串（v6.6.1 cleanup_expired 同款），删旧值
@@ -9337,18 +9433,38 @@ class StorageEngine:
                 )
         else:
             # 原记录已硬删除，新建
+            # v6.7.6 F24：按归档记录的加密状态重建，不再固定 encrypted=0。
             import uuid as _uuid
+            row_keys = set(row.keys())
+            enc = int(row["encrypted"] or 0) if "encrypted" in row_keys else 0
+            cipher = row["ciphertext"] if "ciphertext" in row_keys else None
+            nonce = row["nonce"] if "nonce" in row_keys else None
+            salt = row["salt"] if "salt" in row_keys else None
+            if enc == 1 and not (cipher and nonce and salt):
+                # 旧归档记录缺密文：按明文内容恢复，保持 v6.7.5 语义，
+                # 绝不产出 encrypted=1 但无密文的不可解空记录。
+                enc = 0
             new_id = str(_uuid.uuid4())
+            mem_cols = [
+                "id", "content", "category", "tags", "privacy", "importance",
+                "memory_type", "layer", "encrypted", "access_count",
+                "strength", "forgetting_score", "source_session",
+                "source_agent", "metadata", "created_at", "updated_at",
+            ]
+            mem_vals = [
+                new_id, row["content"], row["category"], row["tags"],
+                row["privacy"], row["importance"], row["memory_type"],
+                row["layer"], enc, 0, 1.0, 0.0, row["source_session"],
+                row["source_agent"], row["metadata"],
+                row["original_created_at"], now,
+            ]
+            if enc == 1:
+                mem_cols += ["ciphertext", "nonce", "salt"]
+                mem_vals += [cipher, nonce, salt]
             conn.execute(
-                "INSERT INTO memories (id, content, category, tags, privacy,"
-                " importance, memory_type, layer, encrypted, access_count,"
-                " strength, forgetting_score, source_session, source_agent,"
-                " metadata, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1.0, 0.0, ?, ?, ?, ?, ?)",
-                (new_id, row["content"], row["category"], row["tags"],
-                 row["privacy"], row["importance"], row["memory_type"],
-                 row["layer"], row["source_session"], row["source_agent"],
-                 row["metadata"], row["original_created_at"], now)
+                "INSERT INTO memories (" + ", ".join(mem_cols) + ") VALUES ("
+                + ", ".join(["?"] * len(mem_cols)) + ")",
+                mem_vals,
             )
             if not self.encrypted:
                 conn.execute(

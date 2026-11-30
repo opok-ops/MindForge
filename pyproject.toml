@@ -47,14 +47,14 @@ embedding = ["sentence-transformers>=2.7.0"]
 packages = [
     "mindforge",
     "mindforge.core",
-    # v6.7.6 F2/R-A4：版本化迁移脚本包，随 wheel 一起发布
-    "mindforge.core.migrations",
     "mindforge.modules",
     "mindforge.cli",
     "mindforge.api",
     "mindforge.mcp",
     "mindforge.adapters",
     "mindforge.daemon",
+    # v6.7.6 F2/R-A4：版本化迁移脚本包，随 wheel 一起发布
+    "mindforge.core.migrations",
 ]
 py-modules = ["MindForge"]
 

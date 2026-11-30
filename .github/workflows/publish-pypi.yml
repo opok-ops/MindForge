@@ -35,6 +35,10 @@ on:
         description: "要发布的分支/标签（默认 master）"
         required: false
         default: "master"
+      force_ci_gate:
+        description: "仅当同 SHA 无 CI run 时允许补发；CI 为红仍阻断"
+        required: false
+        default: "false"
 
 # 默认只读；仅在发布 job 内申请 id-token 写权限用于 OIDC 签发。
 permissions:
@@ -54,6 +58,8 @@ jobs:
       name: pypi
       url: https://pypi.org/p/mindforge-memory
     permissions:
+      contents: read
+      actions: read    # F10：gh run list 反查同 SHA 的 CI 结论
       id-token: write # 必需：向 PyPI/OIDC 提供短期身份令牌
     steps:
       - name: Resolve ref to publish
@@ -74,6 +80,32 @@ jobs:
         with:
           ref: ${{ steps.ref.outputs.ref }}
           fetch-depth: 0
+
+      - name: Gate on CI conclusion for same SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_CI_GATE: ${{ github.event.inputs.force_ci_gate || 'false' }}
+        run: |
+          set -euo pipefail
+          SHA=$(git rev-parse HEAD)
+          if ! CONCLUSION=$(gh run list --workflow=ci.yml --commit "$SHA" \
+            --json conclusion --jq '.[0].conclusion'); then
+            echo "::error::无法查询同 SHA 的 CI run（$SHA），拒绝上传 PyPI"
+            exit 1
+          fi
+          if [ -z "$CONCLUSION" ] || [ "$CONCLUSION" = "null" ]; then
+            if [ "$FORCE_CI_GATE" = "true" ]; then
+              echo "::warning::未找到 SHA $SHA 的 CI run，按 force_ci_gate=true 放行"
+              exit 0
+            fi
+            echo "::error::未找到同 SHA 的 CI run（$SHA），拒绝上传 PyPI"
+            exit 1
+          fi
+          echo "CI conclusion for $SHA = $CONCLUSION"
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "::error::同 SHA 的 CI 未成功（$CONCLUSION），拒绝上传 PyPI"
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5

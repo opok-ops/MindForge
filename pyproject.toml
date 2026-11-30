@@ -55,6 +55,8 @@ packages = [
     "mindforge.daemon",
     # v6.7.6 F2/R-A4：版本化迁移脚本包，随 wheel 一起发布
     "mindforge.core.migrations",
+    # v6.7.6 F8：bench 包此前只声明 console script 未进入 wheel，补入 packages
+    "mindforge.bench",
 ]
 py-modules = ["MindForge"]
 

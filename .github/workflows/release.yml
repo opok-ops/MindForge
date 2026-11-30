@@ -29,10 +29,16 @@ on:
         description: "要补发 Release 的标签（例如 v6.1.2）"
         required: true
         default: ""
+      force_ci_gate:
+        description: "仅当同 SHA 无 CI run 时允许补发；CI 为红仍阻断"
+        required: false
+        default: "false"
 
 # 默认只读；仅 release job 申请 contents: write（创建 Release 需要）。
+# F10：consistency job 需要用 gh run list 反查同 SHA 的 CI 结论，故补 actions: read。
 permissions:
   contents: read
+  actions: read
 
 jobs:
   consistency:
@@ -71,6 +77,32 @@ jobs:
           # 补发时 checkout 到该 tag 本身：版本校验与 CHANGELOG 校验
           # 都必须针对那个版本自己的代码/文档，而不是当前 master。
           git checkout "${{ steps.tag.outputs.tag }}"
+
+      - name: Gate on CI conclusion for same SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_CI_GATE: ${{ github.event.inputs.force_ci_gate || 'false' }}
+        run: |
+          set -euo pipefail
+          SHA=$(git rev-parse HEAD)
+          if ! CONCLUSION=$(gh run list --workflow=ci.yml --commit "$SHA" \
+            --json conclusion --jq '.[0].conclusion'); then
+            echo "::error::无法查询同 SHA 的 CI run（$SHA），拒绝发布"
+            exit 1
+          fi
+          if [ -z "$CONCLUSION" ] || [ "$CONCLUSION" = "null" ]; then
+            if [ "$FORCE_CI_GATE" = "true" ]; then
+              echo "::warning::未找到 SHA $SHA 的 CI run，按 force_ci_gate=true 放行"
+              exit 0
+            fi
+            echo "::error::未找到同 SHA 的 CI run（$SHA），拒绝发布"
+            exit 1
+          fi
+          echo "CI conclusion for $SHA = $CONCLUSION"
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "::error::同 SHA 的 CI 未成功（$CONCLUSION），拒绝发布"
+            exit 1
+          fi
 
       - name: Check version.py matches tag
         env:

@@ -45,14 +45,24 @@ jobs:
 
       - name: Run tests
         run: |
-          python -m pytest tests/ -v --tb=short --cov=mindforge.core --cov=mindforge.modules --cov-report=term-missing
+          # F11：覆盖率口径从 core/modules 扩到整个 mindforge 包（含 CLI/MCP/API）。
+          # Q4 保守基线先设 0；TODO: CI 实测总覆盖率后收紧为向上取整整数。
+          python -m pytest tests/ -v --tb=short \
+            --cov=mindforge \
+            --cov-report=term-missing \
+            --cov-report=html:htmlcov \
+            --cov-report=json:coverage.json \
+            --cov-fail-under=0
 
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: coverage-${{ matrix.python-version }}
-          path: .coverage
+          name: coverage-${{ matrix.python-version }}-${{ matrix.os || 'ubuntu-latest' }}
+          path: |
+            .coverage
+            htmlcov/
+            coverage.json
           retention-days: 14
 
       - name: Smoke test — CLI
@@ -69,6 +79,60 @@ jobs:
           assert len(tools) == 90, f'Expected exactly 90 tools, got {len(tools)}'  # v6.5.6: +3 gdpr/compress
           print(f'MCP tools: {len(tools)} OK')
           "
+
+  smoke-wheel:
+    name: Wheel smoke (clean venv)
+    runs-on: ubuntu-latest
+    needs: [test]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+
+      - name: Build wheel
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip -r requirements-build.txt
+          python -m build --wheel
+
+      - name: Install wheel in clean venv
+        run: |
+          set -euo pipefail
+          python -m venv /tmp/wheelenv
+          /tmp/wheelenv/bin/pip install --upgrade pip
+          /tmp/wheelenv/bin/pip install dist/*.whl
+
+      - name: Console scripts --help
+        run: |
+          set -euo pipefail
+          # 离开仓库根目录，避免源码树 shadow wheel 内容造成假阳性。
+          cd /tmp
+          for cmd in MindForge MindForge-mcp MindForge-bench; do
+            echo "checking $cmd --help"
+            /tmp/wheelenv/bin/$cmd --help >/dev/null
+          done
+
+      - name: Import all packaged packages
+        run: |
+          set -euo pipefail
+          cd /tmp
+          /tmp/wheelenv/bin/python -c "
+          import mindforge
+          import mindforge.core
+          import mindforge.core.migrations
+          import mindforge.modules
+          import mindforge.cli
+          import mindforge.api
+          import mindforge.mcp
+          import mindforge.adapters
+          import mindforge.daemon
+          import mindforge.bench
+          import mindforge.bench.cli
+          print('all packages importable')"
 
   security:
     runs-on: ubuntu-latest
@@ -163,7 +227,6 @@ jobs:
 
   typecheck:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -178,6 +241,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install mypy==1.14.1
 
-      - name: Type check (experimental)
-        run: |
-          mypy mindforge/ --ignore-missing-imports --follow-imports=skip || true
+      - name: Type check (converged scope)
+        # F17/Q1：取消 job 级与命令尾双重放行；mypy.ini 固定到已收敛模块，
+        # 注入类型错误即失败。TODO: 随模块收敛逐步扩大 files。
+        run: mypy --config-file mypy.ini

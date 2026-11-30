@@ -3,6 +3,45 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.7.6] - 2026-11-30
+
+诚实修复收口版：围绕 schema 版本与迁移、加密边界与派生数据、写入一致性、交付门禁、文档口径与索引水化完成 F1–F24 共 24 项修复。公开 API 不变；默认关闭派生数据加密时与上一版本字节级兼容；存量库可读、可迁移。
+
+### P0：加密边界与 schema 迁移
+
+- **F1 schema 版本诚实化**：`new_db` 在连接打开前判定；存量库不再被盖章为最新版本，`get_db_version()` 返回真实值；`doctor` 如实报告 v0 / 版本落后，不再假绿灯。
+- **F2 版本化迁移框架**：新增 `mindforge/core/migrations/` 与 `0001/0002` up/down 脚本；`migrate_to_latest(dry_run=False)` 纯增量执行、整批单事务、失败回滚、升级前备份、迁移审计；新增 `migrate_down_to()`；脚本随 wheel 打包。
+- **F3/F4 加密边界澄清与 ADR**：准确表述改为“正文静态加密（派生索引除外）”；`SECURITY.md` 增静态加密边界表；新增 `docs/ADR-001-derived-data-encryption.md`（8 章）。
+- **F5 可选派生数据加密**：`MINDFORGE_ENCRYPT_DERIVED` / `encrypt_derived` 默认关闭，仅加密库可用；v2 blob (`MFv2` + nonce + salt + AES-GCM(base64(float32))) 与 v1 读路径兼容；开关状态持久化到 `mindforge_meta`；存在派生密文或开关开启时 `rekey()` fail-closed。
+
+### P1：rekey、写入一致性、打包与 CI 门禁
+
+- **F6 rekey 备份路径**：返回实际写入的 `backup_path`，修复 `data/.key` 误报为 `data/.key.key.bak`；覆盖三种 key_file 形态。
+- **F7 FTS fail-closed**：update / rename_category 等三处 FTS 写入失败不再 warning 吞掉，纳入 `_with_rollback` 回滚主数据。
+- **F8/F9 bench 打包与 wheel 冒烟**：`mindforge.bench` 进入 packages；CI 新增 `smoke-wheel`，干净 venv 安装 wheel 后验证 3 个 console script 与全部 packages import。
+- **F10 发布 gate**：`release.yml` / `publish-pypi.yml` 发布前按同 SHA 反查 `ci.yml` 结论，CI 红阻断；保留补发幂等与显式 force 通道。
+- **F11 覆盖率**：口径改为 `--cov=mindforge --cov-fail-under=0`，上传 `.coverage` / HTML / JSON artifact，阈值收紧留 TODO。
+- **F12 写闸注释与单点 setter**：`encryption` 改为 property + setter，所有切换走 `_set_encryption()` 并在写闸内清空缓存。
+- **F17 typecheck 真实化**：移除 `continue-on-error` 与命令尾放行；新增 `mypy.ini` 限定已收敛模块，注入类型错误即失败。
+- **F20 embedding 同事务**：`_store_embedding(commit=False)` 并入 `add_memory` 主事务与 `batch_add` savepoint，失败随主事务回滚。
+- **F21 连接注册表竞态**：`_all_conns` / `_conn_owners` 注册移入 `_access_lock`，与注销对称。
+- **F24 归档恢复语义**：按归档记录 `encrypted` 状态重建密文/明文；缺密文时降级为明文，避免不可解记录；不新增 DDL。
+
+### P2：文档、索引、脚本与版本收口
+
+- **F13/F14 文档偏差**：部署指南删除无效 `MINDFORGE_RATE_LIMIT`，审计改为 SQLite `audit_log` 表 + `audit-prune` + 备份，MCP 仅 stdio；KDF 统一为 scrypt 默认 / PBKDF2 历史兼容；cryptography 版本统一为 `>=50.0.2,<52`，FastAPI 表述改为 Python 标准库 `http.server`。
+- **F15 产品表述与一致性**：P2P 联邦网络改为“联邦协议与本地队列（传输由宿主提供）”；RRF-style 改为“未校准逐路最大分数融合”（权重校准记 M3）；100k / 700MB 明确为单机边界；production-grade 限定为“生产可用的单机工具”；README / 中文 README / 官网同步，文档一致性守卫 91 项 PASS。
+- **F16 版本升级**：`__version__` 与 `VERSION_INFO` 升到 6.7.6；`pyproject.toml` dynamic version 自动跟随；README / 中文 README / 官网版本 spots 与测试钉同步。
+- **F18 requests 可选依赖**：新增 `webhook = ["requests>=2.31"]` extra；未安装时 Webhook 降级 urllib 并显式告警。
+- **F19 索引水化上限**：`get_indexable_documents(limit=100000, offset=0)` 支持按 `created_at DESC` 分页；超限时 warning + `hydration_truncated` 状态，明确加密库 FTS 为空时老记忆召回会真实缺失。
+- **F22 SQL f-string lint**：新增 `scripts/check_sql_fstring.py`，AST 检查 `execute/executemany/executescript` 首参，白名单覆盖表名、排序列、占位符与参数化值，支持 `--warn-only`；接入 CI security job。
+- **F23 复合索引**：v6.7.6 全部 DDL 集中在 `0002_v676.up.sql` 增量创建 `(category, created_at)` / `(layer, created_at)` / `(valid_from, valid_to)`；低基数单列索引保留不动。
+
+### 测试数与验证口径（Q2）
+
+- README / 官网历史宣称 1,613 项，AST 静态统计为 1,610；本版新增/适配测试后，**最终测试总数以 CI `pytest --collect-only` 实测为准**。
+- 本地无 pytest / build，文档一致性守卫以 `--no-testcount` 运行；动态门禁（全量测试、wheel smoke、coverage、mypy、发布 gate 预演）以 CI 结果为最终判据。
+
 ## [6.7.5] - 2026-11-29
 
 终极缺陷与安全修复版：围绕加密密钥、接口隐私、文件边界、事务原子性、资源上限与发布可复现性完成全链路加固。Windows / Python 3.12 本地全量 1613 项测试通过（1612 passed + 1 skipped，0 failed）；生产源码 pyflakes 无告警，bandit `-lll` High 级 0。

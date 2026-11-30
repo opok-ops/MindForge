@@ -46,8 +46,8 @@ class TestVersionTruth(unittest.TestCase):
     def test_core_version_matches_release(self):
         # 版本推进时必须一并更新此处的钉值（与 test_v568_fixes 的
         # _EXPECTED_VERSION 同一约定：让「忘记 bump 版本」在测试里显形）。
-        self.assertEqual(core_version.__version__, "6.7.5")
-        self.assertEqual(core_version.VERSION_INFO, (6, 7, 5))
+        self.assertEqual(core_version.__version__, "6.7.6")
+        self.assertEqual(core_version.VERSION_INFO, (6, 7, 6))
 
     def test_pyproject_matches_core_version(self):
         # v5.8.13 起 pyproject 不再写死静态版本：
@@ -215,13 +215,13 @@ class TestChangelog(unittest.TestCase):
 class TestReleaseTooling(unittest.TestCase):
     def _write_bump_fixture(self, root: Path) -> None:
         files = {
-            release.VERSION_FILE: '__version__: str = "6.7.5"\nVERSION_INFO: Tuple[int, int, int] = (6, 7, 5)\n',
-            release.WEBSITE: '"softwareVersion": "6.7.5"\n"testCount": 1547\n',
-            "README.md": "v6.7.5 1,547 tests in the suite\n",
-            "README.zh-CN.md": "v6.7.5 1547 项测试的完整套件\n",
+            release.VERSION_FILE: '__version__: str = "6.7.6"\nVERSION_INFO: Tuple[int, int, int] = (6, 7, 6)\n',
+            release.WEBSITE: '"softwareVersion": "6.7.6"\n"testCount": 1547\n',
+            "README.md": "v6.7.6 1,547 tests in the suite\n",
+            "README.zh-CN.md": "v6.7.6 1547 项测试的完整套件\n",
         }
         for rel in release.PIN_TEST_FILES:
-            files[rel] = '"6.7.5" (6, 7, 5)\n'
+            files[rel] = '"6.7.6" (6, 7, 6)\n'
         for rel, content in files.items():
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -232,7 +232,7 @@ class TestReleaseTooling(unittest.TestCase):
             root = Path(tmp)
             self._write_bump_fixture(root)
             with mock.patch.object(release, "ROOT", root):
-                release.apply_bump("6.7.5", "6.7.6", 0)
+                release.apply_bump("6.7.6", "6.7.6", 0)
             self.assertIn('"testCount": 1547', (root / release.WEBSITE).read_text(encoding="utf-8"))
             self.assertIn("1,547 tests in the suite", (root / "README.md").read_text(encoding="utf-8"))
             self.assertIn("1547 项测试的完整套件", (root / "README.zh-CN.md").read_text(encoding="utf-8"))
@@ -245,7 +245,7 @@ class TestReleaseTooling(unittest.TestCase):
             root = Path(tmp)
             self._write_bump_fixture(root)
             with mock.patch.object(release, "ROOT", root):
-                release.apply_bump("6.7.5", "6.7.6", 1600)
+                release.apply_bump("6.7.6", "6.7.6", 1600)
             self.assertIn('"testCount": 1600', (root / release.WEBSITE).read_text(encoding="utf-8"))
             self.assertIn("1,600 tests in the suite", (root / "README.md").read_text(encoding="utf-8"))
             self.assertIn("1600 项测试的完整套件", (root / "README.zh-CN.md").read_text(encoding="utf-8"))

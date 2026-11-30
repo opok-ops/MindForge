@@ -31,9 +31,10 @@ All data (SQLite database, keys, logs) stays on the user's machine under the use
 ## Cryptography
 
 - **Encryption**: AES-256-GCM (authenticated encryption, provides confidentiality + integrity).
-- **Key derivation**: PBKDF2-HMAC-SHA256, 600,000 iterations (current), with versioned KDF params stored in the ciphertext header for backward compatibility.
+- **Key derivation**: scrypt (N=2^16, r=8, p=1) is the default for new key files and ciphertexts; PBKDF2-HMAC-SHA256 (60,000 / 600,000 iterations) is retained only for historical keys and ciphertext compatibility. Versioned KDF params are stored in the ciphertext header.
 - **Fail-closed**: if the `cryptography` library is unavailable, encryption initialization raises `SecurityError` rather than silently falling back to a weaker algorithm (HMAC-XOR fallback removed in v5.5.7).
 - **Key file permissions**: written with mode `0600` (owner read/write only).
+- **Webhook delivery**: `requests` is an optional extra (`pip install mindforge-memory[webhook]`). Without it, webhook delivery falls back to `urllib` and logs one explicit warning instead of degrading silently.
 
 ## 静态加密边界（Encryption-at-Rest Boundary）
 
@@ -71,13 +72,13 @@ embedding 依赖（实际启用 3~4 路而非全部 6 路）。
 
 ## Supply Chain
 
-- Runtime dependency pinned: `cryptography>=50.0.1,<52` (above the line affected by CVE-2026-69249).
+- Runtime dependency pinned: `cryptography>=50.0.2,<52` (above the line affected by CVE-2026-69249).
 - CI runs `bandit -lll` (HIGH severity only) and `pip-audit --strict` on every push to master.
 - Dependabot opens weekly update PRs; human review required before merge.
 
 ## Scope
 
-- Encryption implementation (AES-256-GCM, PBKDF2-SHA256)
+- Encryption implementation (AES-256-GCM, scrypt default / PBKDF2 historical compatibility)
 - API authentication and rate limiting
 - MCP tool parameter validation
 - Local storage and database access

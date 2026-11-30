@@ -62,6 +62,10 @@ from mindforge.core.version import __version__ as _MF_VERSION
 
 logger = logging.getLogger(__name__)
 
+# v6.7.6 F18：requests 是可选依赖；降级到 urllib 时只告警一次，避免批量 Webhook
+# 投递刷屏，同时消除“功能静默降级”。
+_WEBHOOK_REQUESTS_MISSING_WARNED = False
+
 # 标准事件类型常量
 EVENT_MEMORY_CREATED = "memory_created"
 EVENT_MEMORY_UPDATED = "memory_updated"
@@ -422,6 +426,12 @@ class EventBus:
                 if 400 <= status < 500:
                     break
             except ImportError:
+                global _WEBHOOK_REQUESTS_MISSING_WARNED
+                if not _WEBHOOK_REQUESTS_MISSING_WARNED:
+                    logger.warning(
+                        "requests 未安装，Webhook 降级到 urllib；建议安装 "
+                        "mindforge-memory[webhook] 以使用 requests 后端")
+                    _WEBHOOK_REQUESTS_MISSING_WARNED = True
                 # requests 库不可用时降级到 urllib（自带重试/退避，与 requests 路径一致）
                 last_error = self._deliver_webhook_urllib(config, body, headers)
                 if last_error is True:

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>MindForge — 让 AI Agent 拥有终身记忆</title>
-<meta name="description" content="MindForge 是生产级 AI Agent 终身记忆系统：四层记忆架构、知识图谱、六路混合检索、多模态与端侧 AES-256-GCM 加密。源码安装，本地运行，数据不上云。">
+<meta name="description" content="MindForge 是生产可用的单机 AI Agent 终身记忆工具：四层记忆架构、知识图谱、六路混合检索、多模态与正文静态加密（派生索引除外）。源码安装，本地运行，数据不上云。">
 <meta name="keywords" content="MindForge, AI Agent 记忆, 长期记忆, 知识图谱, 混合检索, MCP, 端侧加密, Python 记忆库, RAG 记忆">
 <meta name="author" content="顾冯雨">
 <meta name="theme-color" content="#07090e">
@@ -31,7 +31,7 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "MindForge",
-  "description": "生产级 AI Agent 终身记忆系统：四层记忆架构、知识图谱、六路混合检索、多模态、联邦网络与端侧 AES-256-GCM 加密。",
+  "description": "生产可用的单机 AI Agent 终身记忆工具：四层记忆架构、知识图谱、六路混合检索、多模态、联邦协议与本地队列，以及正文静态加密（派生索引除外）。",
   "applicationCategory": "DeveloperApplication",
   "applicationSubCategory": "AI Agent Memory System",
   "operatingSystem": "Windows, macOS, Linux",
@@ -466,7 +466,7 @@
           <p style="color:var(--text-faint);font-size:14px">独立开发者 · GitHub @opok-ops · 2008-01-10</p>
         </div>
       </div>
-      <p style="color:var(--text-dim);line-height:1.8;margin-bottom:18px">MindForge 是我一个人打磨的 AI Agent 终身记忆系统：四层记忆架构、知识图谱、六路混合检索、端侧 AES-256-GCM 加密、联邦网络，全部本地运行、数据不上云。没有名校背景，也没有大厂履历，每一行代码都是自己敲出来的。</p>
+      <p style="color:var(--text-dim);line-height:1.8;margin-bottom:18px">MindForge 是我一个人打磨的本地单机 AI Agent 终身记忆工具：四层记忆架构、知识图谱、六路混合检索、正文静态加密（派生索引除外）、联邦协议与本地队列，全部本地运行、数据不上云。没有名校背景，也没有大厂履历，每一行代码都是自己敲出来的。</p>
 
       <div style="border-left:2px solid var(--border);margin:4px 0 26px;padding:2px 0 0 22px">
         <h3 style="font-size:15px;font-weight:700;letter-spacing:.03em;margin:0 0 16px;color:var(--text)">开发历程 · 2026 年 3 月至今</h3>
@@ -669,8 +669,8 @@
       <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-inject"/></svg></span><h3>Context Injection <span class="cap-n">05</span></h3><p>Token 预算感知的上下文格式化，把该记的塞进 Prompt，不该记的别浪费额度。</p><div class="cap-tags"><span class="chip">Token 预算</span><span class="chip">格式化</span></div></article>
       <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-heart"/></svg></span><h3>Emotion Tracking <span class="cap-n">06</span></h3><p>按天情感分类、转换序列追踪与波动性评分，记住对话的情绪走向。</p><div class="cap-tags"><span class="chip">情感时间线</span><span class="chip">波动性</span></div></article>
       <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-persona"/></svg></span><h3>Personality Engine <span class="cap-n">07</span></h3><p>学习正式度、emoji 使用、详情层级与技术深度偏好，让回复对上用户的胃口。</p><div class="cap-tags"><span class="chip">偏好学习</span><span class="chip">风格画像</span></div></article>
-      <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-federated"/></svg></span><h3>Federated Memory <span class="cap-n">08</span></h3><p>多 Agent 之间的 P2P 记忆共享，配合信任等级与访问策略控制谁能看到什么。</p><div class="cap-tags"><span class="chip">P2P</span><span class="chip">信任等级</span></div></article>
-      <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-shield"/></svg></span><h3>Privacy Engine <span class="cap-n">09</span></h3><p>四级隔离 PUBLIC / INTERNAL / PRIVATE / STRICT，AES-256-GCM + PBKDF2-SHA256 派生。</p><div class="cap-tags"><span class="chip">四级隔离</span><span class="chip">AES-256</span></div></article>
+      <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-federated"/></svg></span><h3>Federated Memory <span class="cap-n">08</span></h3><p>多 Agent 之间的联邦协议与本地队列，配合信任等级与访问策略控制谁能看到什么；传输由宿主应用提供。</p><div class="cap-tags"><span class="chip">联邦协议</span><span class="chip">信任等级</span></div></article>
+      <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-shield"/></svg></span><h3>Privacy Engine <span class="cap-n">09</span></h3><p>四级隔离 PUBLIC / INTERNAL / PRIVATE / STRICT，AES-256-GCM + scrypt 默认派生（PBKDF2 历史兼容）。</p><div class="cap-tags"><span class="chip">四级隔离</span><span class="chip">AES-256</span></div></article>
       <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-film"/></svg></span><h3>Short Drama Analytics <span class="cap-n">10</span></h3><p>类型趋势、追剧粘性评分、节奏分析、角色关系与互动矩阵，一套垂直领域分析工具。</p><div class="cap-tags"><span class="chip">节奏分析</span><span class="chip">互动矩阵</span></div></article>
       <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-route"/></svg></span><h3>Intent Router <span class="cap-n">11</span></h3><p>三层路由：规则正则 → 关键词加权 → LLM 兜底，覆盖 10+ 类业务意图。</p><div class="cap-tags"><span class="chip">三层路由</span><span class="chip">意图分类</span></div></article>
       <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-conflict"/></svg></span><h3>Conflict Detector <span class="cap-n">12</span></h3><p>反义词对、属性值不一致、时间线冲突三类检测，并施加自动衰减策略。</p><div class="cap-tags"><span class="chip">冲突检测</span><span class="chip">自动衰减</span></div></article>
@@ -864,7 +864,7 @@
         <h3><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>加密与密钥</h3>
         <div class="spec-list">
           <div class="spec"><svg class="icon icon-md" aria-hidden="true"><use href="#i-lock"/></svg><div><div class="sp-t">AES-256-GCM 认证加密</div><div class="sp-d">对称加密 + 完整性校验，密文被篡改会在解密时直接失败。</div></div></div>
-          <div class="spec"><svg class="icon icon-md" aria-hidden="true"><use href="#i-key"/></svg><div><div class="sp-t">PBKDF2-SHA256 · 100,000 次迭代</div><div class="sp-d">由用户口令派生密钥，十万量级迭代显著抬高离线暴力破解成本。</div></div></div>
+          <div class="spec"><svg class="icon icon-md" aria-hidden="true"><use href="#i-key"/></svg><div><div class="sp-t">scrypt · N=2^16, r=8, p=1</div><div class="sp-d">新密钥默认使用 64 MiB 内存墙的 scrypt 派生；PBKDF2 仅保留历史密钥与密文兼容。</div></div></div>
           <div class="spec"><svg class="icon icon-md" aria-hidden="true"><use href="#i-shield"/></svg><div><div class="sp-t">fail-closed 加密策略</div><div class="sp-d">cryptography 不可用时直接拒绝加密，而不是悄悄降级。</div></div></div>
         </div>
         <div class="harden">
@@ -933,7 +933,7 @@
         <tbody>
           <tr><td class="cap-name">四层记忆生命周期（含衰减与巩固）</td><td class="mf-col"><span class="mk mk-yes"><svg class="g" aria-hidden="true"><use href="#i-check-circle"/></svg>支持</span></td><td><span class="mk mk-part"><svg class="g" aria-hidden="true"><use href="#i-half-circle"/></svg>部分</span></td><td><span class="mk mk-part"><svg class="g" aria-hidden="true"><use href="#i-half-circle"/></svg>部分</span></td><td><span class="mk mk-no"><svg class="g" aria-hidden="true"><use href="#i-minus-circle"/></svg>无</span></td></tr>
           <tr><td class="cap-name">知识图谱与关联推理</td><td class="mf-col"><span class="mk mk-yes"><svg class="g" aria-hidden="true"><use href="#i-check-circle"/></svg>支持</span></td><td><span class="mk mk-yes"><svg class="g" aria-hidden="true"><use href="#i-check-circle"/></svg>支持</span></td><td><span class="mk mk-yes"><svg class="g" aria-hidden="true"><use href="#i-check-circle"/></svg>支持</span></td><td><span class="mk mk-no"><svg class="g" aria-hidden="true"><use href="#i-minus-circle"/></svg>无</span></td></tr>
-          <tr><td class="cap-name">六路混合检索（向量 + FTS5 + TF-IDF + Fuzzy + 扩展 + 精排）</td><td class="mf-col"><span class="mk mk-yes"><svg class="g" aria-hidden="true"><use href="#i-check-circle"/></svg>支持</span></td><td><span class="mk mk-part"><svg class="g" aria-hidden="true"><use href="#i-half-circle"/></svg>部分</span></td><td><span class="mk mk-part"><svg class="g" aria-hidden="true"><use href="#i-half-circle"/></svg>部分</span></td><td><span class="mk mk-part"><svg class="g" aria-hidden="true"><use href="#i-half-circle"/></svg>部分</span></td></tr>
+          <tr><td class="cap-name">六路混合检索（向量 + FTS5 + TF-IDF + 模糊 + 时间锚定 + 知识图谱邻接）</td><td class="mf-col"><span class="mk mk-yes"><svg class="g" aria-hidden="true"><use href="#i-check-circle"/></svg>支持</span></td><td><span class="mk mk-part"><svg class="g" aria-hidden="true"><use href="#i-half-circle"/></svg>部分</span></td><td><span class="mk mk-part"><svg class="g" aria-hidden="true"><use href="#i-half-circle"/></svg>部分</span></td><td><span class="mk mk-part"><svg class="g" aria-hidden="true"><use href="#i-half-circle"/></svg>部分</span></td></tr>
           <tr><td class="cap-name">库内置端侧 AES-256-GCM 加密</td><td class="mf-col"><span class="mk mk-yes"><svg class="g" aria-hidden="true"><use href="#i-check-circle"/></svg>支持</span></td><td><span class="mk mk-no"><svg class="g" aria-hidden="true"><use href="#i-minus-circle"/></svg>无</span></td><td><span class="mk mk-no"><svg class="g" aria-hidden="true"><use href="#i-minus-circle"/></svg>无</span></td><td><span class="mk mk-no"><svg class="g" aria-hidden="true"><use href="#i-minus-circle"/></svg>无</span></td></tr>
           <tr><td class="cap-name">四级隐私隔离（PUBLIC → STRICT）</td><td class="mf-col"><span class="mk mk-yes"><svg class="g" aria-hidden="true"><use href="#i-check-circle"/></svg>支持</span></td><td><span class="mk mk-part"><svg class="g" aria-hidden="true"><use href="#i-half-circle"/></svg>部分</span></td><td><span class="mk mk-part"><svg class="g" aria-hidden="true"><use href="#i-half-circle"/></svg>部分</span></td><td><span class="mk mk-no"><svg class="g" aria-hidden="true"><use href="#i-minus-circle"/></svg>无</span></td></tr>
           <tr><td class="cap-name">联邦多 Agent 记忆共享</td><td class="mf-col"><span class="mk mk-yes"><svg class="g" aria-hidden="true"><use href="#i-check-circle"/></svg>支持</span></td><td><span class="mk mk-no"><svg class="g" aria-hidden="true"><use href="#i-minus-circle"/></svg>无</span></td><td><span class="mk mk-part"><svg class="g" aria-hidden="true"><use href="#i-half-circle"/></svg>部分</span></td><td><span class="mk mk-no"><svg class="g" aria-hidden="true"><use href="#i-minus-circle"/></svg>无</span></td></tr>

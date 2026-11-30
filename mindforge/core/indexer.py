@@ -298,9 +298,10 @@ class IndexEngine:
     v5.6.5 P1 #5：内存结构（``_doc_texts`` / 稀疏向量 / 倒排链）设置
     LRU 上限，默认 ``DEFAULT_MAX_DOCS`` 条，可由构造参数或环境变量
     ``MINDFORGE_INDEX_MAX_DOCS`` 覆盖（设为 0/负数表示不限制）。超限时
-    最久未写入的文档从该进程内加速器淘汰。被淘汰文档不会丢失可检索性：
-    QueryEngine 多路召回同时走 SQLite FTS5 与 fuzzy（直接扫持久层），
-    按 id 取最高分合并，因此 TF-IDF 加速器有界不影响最终召回。
+    最久未写入的文档从该进程内加速器淘汰。明文库中这些文档通常仍可由
+    SQLite FTS5 与 fuzzy 直接扫持久层补回；但加密库 FTS5 为空，且
+    v6.7.6 F19 的水化上限会在 >10 万条时显式告警/暴露截断状态，
+    这部分老记忆的召回边界必须按 SECURITY.md 的静态加密边界理解。
     """
 
     DEFAULT_MAX_DOCS = 100_000

@@ -873,6 +873,12 @@ class QueryEngine:
         # 导致跨进程搜索永远返回 0 结果。搜索前先从持久层水合索引。
         if self.index.needs_hydration:
             self.index.hydrate(self.storage.get_indexable_documents())
+            # v6.7.6 F19：storage 已在截断时告警；这里再暴露一次查询侧状态，
+            # 兼容测试桩/旧 storage（无该方法时不改变既有行为）。
+            if getattr(self.storage, "is_hydration_truncated", lambda: False)():
+                logger.warning(
+                    "查询前索引水化已截断，更老记忆未进入 TF-IDF/fuzzy 内存索引；"
+                    "加密库下 FTS 为空，这部分召回会真实缺失")
 
         # ===== 第一阶段：多路召回 =====
         # score_map: {memory_id: score}，多路结果按 id 合并取最高分

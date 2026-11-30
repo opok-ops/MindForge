@@ -1,6 +1,6 @@
 # MindForge
 
-**生产级 AI Agent 终身记忆系统，本地优先。**
+**生产可用的单机 AI Agent 终身记忆工具，本地优先；无横向扩展路径，10^5 条以上需另行评估。**
 
 > **维护者** — **顾冯雨**，2008 年 1 月 10 日出生 · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -54,7 +54,7 @@ MindForge-bench run --dataset locomo --data locomo10.json \
 - **索引失明修复（v6.4.8）**：TF-IDF 词表自 v6.4.6 起被锁死在前 5 条文档——此后所有增量 add 以空向量入索引（TF-IDF 路实际半瘫痪，既往数字由 FTS5/fuzzy 扛）。本版修复为增量词表生长，上表全部数字自此为**真·全管线实测**。
 - 检索质量（固定种子，`benchmarks/quality_bench.py`，2k 条）：needle Recall@1 = 1.0、MRR = 1.0、topic Recall@1 = 1.0、干扰查询零误召回。
 - 完整 LLM 判官基准（LoCoMo/LongMemEval）接口已备未跑（需外部 LLM API key）。
-- TF-IDF 降级模式 100k 进程内存 ~700MB；索引 LRU 上限 100,000 文档（MINDFORGE_INDEX_MAX_DOCS）。
+- TF-IDF 降级模式 100k 进程内存 ~700MB；索引 LRU 上限 100,000 文档（`MINDFORGE_INDEX_MAX_DOCS`）。这是本地单机边界：无横向扩展路径，超过 10 万条 / 700MB 需另行评估。
 
 ## 项目简介
 
@@ -65,7 +65,7 @@ MindForge-bench run --dataset locomo --data locomo10.json \
 - **本地优先。** 零云端依赖。存储基于 SQLite + FTS5（WAL 模式），单文件携带，可随环境迁移。
 - **结构化记忆。** 四层模型（感官 / 短期 / 长期 / 永久），依据艾宾浩斯遗忘曲线自动晋升与衰减。
 - **检索质量。** 六条互补检索通路融合为一份排序结果，而非单一向量索引。
-- **默认加密。** 落盘 AES-256-GCM + PBKDF2 密钥派生；支持导出受信任的加密备份。
+- **默认加密。** 落盘 AES-256-GCM，新密钥默认 scrypt 派生（PBKDF2 仅历史兼容）；支持导出受信任的加密备份。
 - **开放接口。** MCP Server（90 个工具）、Python SDK、带 Shell 补全的 CLI，以及面向非 Python 应用的 REST API。
 
 ## 快速开始
@@ -140,7 +140,7 @@ v6.1.3 – v6.4.9 连发（2026-11-01 → 11-11，两日内四发），由 **125
 
 **检索**
 
-- **六路混合检索** — 向量、FTS5、TF-IDF、模糊、查询扩展与 Cross-Encoder 重排，融合为单一排序结果。
+- **六路混合检索** — 向量、FTS5、TF-IDF、模糊、时间锚定与知识图谱邻接，融合为单一排序结果。前四路采用未校准的逐路最大分数融合（非标准 RRF；魔数经小样本调优，权重校准记为 M3）；第 5–6 路仅补四路未覆盖的盲区候选。
 - **知识图谱** — 自动实体与关系提取、路径查找、关联推理召回。
 - **加权召回** — 覆盖率、重要度、访问频次、时间衰减多因子打分，而非单纯的相似度排序。
 
@@ -153,13 +153,13 @@ v6.1.3 – v6.4.9 连发（2026-11-01 → 11-11，两日内四发），由 **125
 **隐私与安全**
 
 - **隐私引擎** — 四级隔离（PUBLIC / INTERNAL / PRIVATE / STRICT），细粒度访问控制。
-- **落盘加密** — AES-256-GCM + PBKDF2-SHA256 密钥派生。
+- **落盘加密** — AES-256-GCM + scrypt 默认密钥派生（PBKDF2-SHA256 仅历史密钥/密文兼容）。
 - **加密导出 / 导入** — `export-json --password` 与 `import-json --password` 生成加密备份，文件泄露也无法读取（v5.7.3 新增）。
 
 **集成**
 
 - **MCP Server** — 90 个工具，可直接接入 Claude Code、OpenClaw 或任意 MCP 客户端。
-- **联邦记忆** — Agent 间 P2P 共享，含信任等级、ACL 与冲突解决。
+- **联邦记忆** — 联邦协议与本地队列，含信任等级、ACL 与冲突解决；传输由宿主应用提供。
 - **REST API** — 面向非 Python 应用的标准 HTTP 接口。
 - **CLI** — 200+ 命令，支持 bash / zsh / fish 自动补全。
 - **多后端 Embedding** — sentence-transformers、OpenAI、Ollama 或自定义 HTTP 端点。
@@ -280,7 +280,7 @@ memory:
 
 研究方向：Agent 记忆架构 · 本地优先基础设施（不锁定云服务） · 隐私保护 AI（加密、访问控制、端侧数据） · 混合检索（向量 + 词法 + 图 + 模糊）。
 
-技术栈：`Python` · `TypeScript` · `SQLite` · `FastAPI` · `MCP` · `Embeddings` · `知识图谱`
+技术栈：`Python 核心` · `TypeScript 客户端插件` · `SQLite` · `Python 标准库 http.server（本地 REST）` · `MCP` · `Embeddings` · `知识图谱`
 
 官方插件：[dsh-mindforge](https://github.com/opok-ops/dsh-mindforge) — DeepSeek Harness 的加密记忆桥接。
 

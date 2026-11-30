@@ -1,6 +1,6 @@
 # MindForge
 
-**A local-first, production-grade memory system for AI agents.**
+**A local-first, production-ready single-machine tool for AI agents (no horizontal scaling path; >10^5 entries require separate evaluation).**
 
 > **Maintainer** — **Gu Fengyu (顾冯雨)**, born 2008-01-10 · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · Feedback: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -33,7 +33,7 @@ Key design decisions:
 - **Local-first.** No cloud dependency. Storage runs on SQLite + FTS5 with WAL, a single file that moves with you.
 - **Structured memory.** Four tiers (sensory, short-term, long-term, permanent) with promotion and decay driven by the Ebbinghaus forgetting curve.
 - **Retrieval quality.** Six complementary retrieval paths fused into one ranked result, instead of a single vector index.
-- **Encryption by default.** AES-256-GCM at rest with PBKDF2 key derivation; encrypted backups you can export and trust.
+- **Encryption by default.** AES-256-GCM at rest with scrypt as the default KDF (PBKDF2 retained for historical compatibility); encrypted backups you can export and trust.
 - **Open interfaces.** MCP server (90 tools), Python SDK, CLI with shell completion, and a REST API for non-Python consumers.
 
 ## Quick Start
@@ -99,7 +99,7 @@ MindForge-bench run --dataset locomo --data locomo10.json \
 - Retrieval quality (fixed-seed, `benchmarks/quality_bench.py`, 2k entries): needle Recall@1 = 1.0, MRR = 1.0, topic Recall@1 = 1.0, noise false-recall = 0.
 - **LoCoMo full-suite, LLM-judged (v6.6.0, 2026-11-13)**: 1,986 questions across all 10 conversations — **51.5% accuracy (≥9/10 judge score)**, 2.13× over the 24.2% pre-assembly baseline; cross-validated by two independent judges (DeepSeek 51.5% / Kimi K3.1 52.72%, Δ1.2pt); excluding the adversarial "should-refuse" bucket, **43.05%** (663/1540). Per-bucket: adversarial 93.9%, single-hop 57.8%, multi-hop 25.2%, temporal 9.6%, open-domain 10.4% — temporal evidence recall and two-hop chain retrieval are the named v6.6 targets. Data: `benchmarks/results/`, judge pipeline in `benchmarks/`.
 - LongMemEval — interface ready, not yet run (requires external LLM API key).
-- TF-IDF degraded mode process memory at 100k: ~700 MB. Index LRU cap: 100,000 docs (MINDFORGE_INDEX_MAX_DOCS).
+- TF-IDF degraded mode process memory at 100k: ~700 MB. Index LRU cap: 100,000 docs (`MINDFORGE_INDEX_MAX_DOCS`). These are local single-machine bounds: no horizontal scaling path exists, and >100k entries / >700 MB must be evaluated separately.
 
 ## What's New
 
@@ -140,7 +140,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 **Retrieval**
 
-- **Six-way hybrid retrieval (real, as of v6.6.0)** — six recall paths fused into one ranked result set: vector, FTS5, TF-IDF, fuzzy (the four core paths, RRF-style max-fusion with per-path score breakdown via `search --explain`), **temporal anchoring** (query absolute dates / anchored relative phrases → windowed SQL recall; v6.6.0) and **knowledge-graph adjacency** (entity match → 2-hop relation walk → memory back-references; v6.6.0). Paths 5-6 run in "blind-spot fill" mode — they only add candidates the four core paths missed, never re-rank existing high-quality hits. Degradation is per-path and safe: encrypted stores skip temporal (ciphertext is not SQL-matchable), empty KG skips graph, missing time anchor degrades to absolute-date-only.
+- **Six-way hybrid retrieval (real, as of v6.6.0)** — six recall paths fused into one ranked result set: vector, FTS5, TF-IDF, fuzzy (the four core paths, using uncalibrated per-path max-score fusion rather than standard RRF; per-path breakdown via `search --explain`), **temporal anchoring** (query absolute dates / anchored relative phrases → windowed SQL recall; v6.6.0) and **knowledge-graph adjacency** (entity match → 2-hop relation walk → memory back-references; v6.6.0). Fusion magic weights are tuned on small samples; proper weight calibration is tracked as M3. Paths 5-6 run in "blind-spot fill" mode — they only add candidates the four core paths missed, never re-rank existing high-quality hits. Degradation is per-path and safe: encrypted stores skip temporal (ciphertext is not SQL-matchable), empty KG skips graph, missing time anchor degrades to absolute-date-only.
 - **Knowledge graph** — automatic entity and relation extraction, path finding, and associative recall.
 - **Weighted recall** — multi-factor scoring (coverage, importance, access frequency, time decay) instead of similarity alone.
 
@@ -160,7 +160,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 **Privacy and security**
 
 - **Privacy engine** — four isolation levels (PUBLIC / INTERNAL / PRIVATE / STRICT) with fine-grained access control.
-- **At-rest encryption** — AES-256-GCM with PBKDF2-SHA256 key derivation.
+- **At-rest encryption** — AES-256-GCM with scrypt as the default KDF (PBKDF2-SHA256 retained for historical keys and ciphertexts).
 - **Encrypted export / import** — `export-json --password` and `import-json --password` produce encrypted backups that remain unreadable even if the file leaks (v5.7.3).
 - **GDPR toolkit** — `gdpr-report` / `gdpr-export-all` / `gdpr-erase` for data portability and the right to be forgotten, with automatic backup before erasure (v5.7.6).
 - **Memory health report** — `memory_report()` aggregates four-tier counts, TTL expirations, trash, conflict events, FTS consistency, database health, and encryption status, without exposing any plaintext memory content (v5.9.0).
@@ -173,7 +173,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 **Integration**
 
 - **MCP server** — 90 tools, drop into Claude Code, OpenClaw, or any MCP client.
-- **Federated memory** — P2P sharing between agents with trust levels, ACLs, and conflict resolution.
+- **Federated memory** — federated protocol and local queue with trust levels, ACLs, and conflict resolution; transport is provided by the host application.
 - **REST API** — standard HTTP endpoints for non-Python applications.
 - **CLI** — 200+ commands with bash / zsh / fish completion.
 - **Embedding backends** — sentence-transformers, OpenAI, Ollama, or a custom HTTP endpoint.
@@ -301,7 +301,7 @@ Solo maintainer building **open-source memory infrastructure for AI agents** —
 
 Focus areas: agent memory architecture · local-first AI infrastructure (no cloud lock-in) · privacy-preserving AI (encryption, access control, on-device data) · hybrid retrieval (vector + lexical + graph + fuzzy).
 
-Tech stack: `Python` · `TypeScript` · `SQLite` · `FastAPI` · `MCP` · `Embeddings` · `Knowledge Graphs`
+Tech stack: `Python core` · `TypeScript client plugin` · `SQLite` · `Python stdlib http.server (local REST)` · `MCP` · `Embeddings` · `Knowledge Graphs`
 
 Official plugin: [dsh-mindforge](https://github.com/opok-ops/dsh-mindforge) — encrypted memory bridge for DeepSeek Harness.
 

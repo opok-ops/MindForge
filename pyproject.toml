@@ -39,6 +39,8 @@ MindForge-bench = "mindforge.bench.cli:main"
 [project.optional-dependencies]
 dev = ["pytest", "pytest-cov", "pytest-timeout"]
 embedding = ["sentence-transformers>=2.7.0"]
+# v6.7.6 F18：requests 仅 Webhook 投递需要；未安装时 event_bus 降级到 urllib 并告警
+webhook = ["requests>=2.31"]
 
 # 所有源码统一位于 mindforge.* 命名空间下（物理目录即包目录），
 # 不再以 core/mcp/api/cli/modules/adapters 等顶层名称进入 site-packages，

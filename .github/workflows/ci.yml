@@ -163,6 +163,9 @@ jobs:
         run: |
           bandit -r . -x tests,.venv,venv,website,examples -lll
 
+      - name: SQL f-string lint
+        run: python scripts/check_sql_fstring.py
+
       - name: pip-audit (runtime)
         run: |
           python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']))" > /tmp/reqs.txt

@@ -16,7 +16,8 @@
 | `MINDFORGE_MCP_SECRET` | MCP Server 共享密钥 | **必须设置** | 启用后 initialize 握手须携带 `_meta.authSecret` |
 | `MINDFORGE_ALLOW_NOAUTH` | 是否允许无认证启动 | `0` | 设为 `0` 强制 fail-closed，即使绑定 localhost 也须配密钥 |
 | `MINDFORGE_TRUST_PROXY` | 是否信任 HTTPS 反向代理 | `0` | 置 `1` 且请求带 `X-Forwarded-Proto: https` 时，API 下发 `Strict-Transport-Security` 响应头 |
-| `MINDFORGE_RATE_LIMIT` | API 速率限制（次/分钟） | `60` | 默认 60，按实际流量调整 |
+
+> 限流不由 MindForge 环境变量配置：对外部署请在反向代理层设置速率限制；Web UI 使用硬编码 60 req/min，REST 内部分层常量仅作本地自保护，不应视为对外限流承诺。
 
 ## 生产部署 Checklist
 
@@ -28,7 +29,7 @@
 - [ ] 反向代理透传 `X-Forwarded-For`（限流用）与 `X-Forwarded-Proto: https`（HSTS 判定用），并设 `MINDFORGE_TRUST_PROXY=1` 让 API 下发 HSTS
 - [ ] 数据库文件和密钥文件权限 `600`，属主仅运行用户
 - [ ] 备份文件存储到独立加密卷
-- [ ] 开启审计日志（`audit.log`）并定期轮转
+- [ ] 启用 SQLite `audit_log` 表审计，定期运行 `audit-prune` 裁剪，并将审计表纳入备份
 
 ## 密钥生成建议
 
@@ -39,6 +40,10 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 # 或 openssl
 openssl rand -base64 32
 ```
+
+## 密钥派生
+
+新密钥文件与密文默认使用 scrypt（N=2^16, r=8, p=1）；PBKDF2-HMAC-SHA256（60,000 / 600,000 次迭代）仅用于历史密钥与历史密文兼容，不应用于新部署配置。KDF 参数随密钥文件/密文头版本化保存，`rekey` 可把存量库迁移到当前默认值。
 
 ## Docker / 容器部署
 
@@ -85,8 +90,7 @@ curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/memories
 | 本地 CLI 直接操作 | 无需（本地用户已有文件访问权） |
 | REST API 绑定 127.0.0.1 | 默认允许，设 `ALLOW_NOAUTH=0` 则强制 |
 | REST API 绑定 0.0.0.0 | **强制**要求 `MINDFORGE_API_KEY` |
-| MCP stdio 传输 | 默认允许（同进程可信），生产环境建议设 secret |
-| MCP TCP/网络传输 | **必须**设 `MINDFORGE_MCP_SECRET` |
+| MCP stdio 传输 | 当前仅支持 stdio：默认允许（同进程可信），生产环境建议设 `MINDFORGE_MCP_SECRET`，由 secret 保护 initialize 握手 |
 
 ## 故障排查
 

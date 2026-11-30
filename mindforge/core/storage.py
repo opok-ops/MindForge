@@ -816,6 +816,8 @@ class StorageEngine:
         self._search_dedup: Dict[str, float] = {}
         # v6.4.2 perf: search 审计挂账标记（INSERT 已进事务缓冲未 commit）
         self._search_audit_dirty = False
+        # v6.7.6 F19：最近一次索引水化是否截断（>10 万条老记忆未进入内存索引）
+        self._hydration_truncated = False
         self._init_db()
         # v6.7.6 F5/Q7：开启态持久化到 meta 表；关闭态不覆盖可能为 1 的
         # 历史值，避免多进程场景下抹掉 rekey 的 fail-closed 依据。
@@ -1705,7 +1707,8 @@ class StorageEngine:
             logger.warning("记忆 %s 解密失败，内存检索跳过", entry.id)
             return ""
 
-    def get_indexable_documents(self, limit: int = 100000) -> Dict[str, str]:
+    def get_indexable_documents(self, limit: int = 100000,
+                                offset: int = 0) -> Dict[str, str]:
         """返回可索引的 {memory_id: content} 映射（v5.2.8 新增）
 
         用于 IndexEngine 在新进程启动时水合 TF-IDF 内存索引，
@@ -1714,11 +1717,29 @@ class StorageEngine:
 
         Args:
             limit: 最大加载条数（安全上限）
+            offset: 按 created_at DESC 跳过的条数，默认 0 保持旧行为
 
         Returns:
             {memory_id: content} 字典
         """
         conn = self._get_conn()
+        # v6.7.6 F19：默认 limit/offset 与 v6.7.5 一致（最新 10 万条）；
+        # 超出部分不再静默丢失，而是记录 warning + 暴露 is_hydration_truncated()。
+        safe_limit = max(0, int(limit))
+        safe_offset = max(0, int(offset))
+        total = int(conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE category != 'trash'"
+        ).fetchone()[0])
+        loaded = min(safe_limit, max(0, total - safe_offset))
+        if safe_offset + loaded < total:
+            self._hydration_truncated = True
+            logger.warning(
+                "索引水化截断：总计 %d 条，本次仅加载 %d..%d；"
+                "更老记忆需分页或依赖 FTS/fuzzy（加密库 FTS 为空，"
+                "截断会真实丢失老记忆召回）",
+                total, safe_offset, safe_offset + loaded)
+        else:
+            self._hydration_truncated = False
         # v5.6.6 P2 修复（v5.5.7 遗留）：加密库 content 列为空，且 FTS5 刻意不
         # 落明文以保持磁盘静态加密。此前 WHERE encrypted = 0 直接排除加密条目，
         # 进程重启后 TF-IDF 内存索引不含任何加密记忆 → 关键词/模糊跨进程搜索
@@ -1728,8 +1749,8 @@ class StorageEngine:
         rows = conn.execute(
             "SELECT * FROM memories"
             " WHERE category != 'trash'"
-            " ORDER BY created_at DESC LIMIT ?",
-            (limit,),
+            " ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (safe_limit, safe_offset),
         ).fetchall()
         docs: Dict[str, str] = {}
         for row in rows:
@@ -1742,6 +1763,10 @@ class StorageEngine:
             if text:
                 docs[entry.id] = text
         return docs
+
+    def is_hydration_truncated(self) -> bool:
+        """v6.7.6 F19：最近一次索引水化是否发生截断（只读状态）。"""
+        return bool(self._hydration_truncated)
 
     def list_memories(self,
                       category: Optional[str] = None,

@@ -4,7 +4,7 @@
 
 > **Maintainer** — **Gu Fengyu (顾冯雨)**, born 2008-01-10 · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · Feedback: [2638895480@qq.com](mailto:2638895480@qq.com)
 
-MindForge gives AI agents a persistent, structured long-term memory: a four-tier lifecycle model, knowledge graphs, hybrid retrieval, end-to-end encryption, and MCP / CLI / REST interfaces. All data stays on your machine.
+MindForge gives AI agents a persistent, structured long-term memory: a four-tier lifecycle model, knowledge graphs, hybrid retrieval, at-rest encryption of memory content (derived indexes excluded), and MCP / CLI / REST interfaces. All data stays on your machine.
 
 > **The story** — one developer, eight months, from v1.0 (March 2026) to v6.7.5: no team, no funding, 1,613 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >

@@ -47,6 +47,17 @@ def get_default_db_path() -> str:
     return str(default_data_dir() / _DEFAULT_DB_NAME)
 
 
+def env_encrypt_derived() -> bool:
+    """v6.7.6 F5：读取派生数据加密开关环境变量（默认关闭）。
+
+    接受 1/true/yes/on（大小写与首尾空白不敏感）；其他值一律视为 False。
+    门面构造参数显式指定时优先于本环境变量。
+    """
+    return os.environ.get("MINDFORGE_ENCRYPT_DERIVED", "").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
 def resolve_key_file(db_path: str, key_file: Optional[str] = None) -> str:
     if key_file:
         return str(Path(key_file).expanduser())

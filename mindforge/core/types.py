@@ -111,6 +111,9 @@ class MemoryConfig:
     webhooks: Optional[List[Dict[str, Any]]] = None
     webhook_secret: str = ""
     event_bus_enabled: bool = True
+    # v6.7.6 F5：派生数据（当前为向量 embedding）加密开关，默认关闭。
+    # 仅对加密库生效；明文库即便显式开启也不生效（fail-safe）。
+    encrypt_derived: bool = False
     key_file_explicit: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self):

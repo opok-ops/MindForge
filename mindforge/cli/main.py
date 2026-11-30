@@ -9586,17 +9586,27 @@ def cmd_doctor(args):
         issues.append("存在加密不一致的记忆")
 
     # 5. 数据库版本
+    # v6.7.6 F1：get_db_version() 现在返回真实值；不再恒 1 假绿灯。
     print(c("\n[5/7] 数据库版本...", "cyan"))
     try:
         current_ver = cm.storage.get_db_version()
         latest_ver = cm.storage.get_latest_db_version()
-        if current_ver >= latest_ver:
+        version_detail = cm.storage.get_db_version_detail()
+        if not version_detail.get("table_exists") or current_ver == 0:
+            print("  ⚠️  版本表缺失/未初始化（v0），请执行 migrate")
+            if args.fix:
+                result = cm.storage.migrate_to_latest()
+                print(f"  ✅ 已迁移到 v{result['final_version']}")
+                fixes_applied += 1
+            else:
+                issues.append("数据库版本表缺失/未初始化，建议运行 migrate")
+        elif current_ver >= latest_ver:
             print(f"  ✅ 版本最新 (v{current_ver})")
         else:
-            print(f"  ⚠️  版本落后: v{current_ver} -> v{latest_ver}")
+            print(f"  ⚠️  schema v{current_ver} 落后于 v{latest_ver}，请执行 migrate")
             if args.fix:
-                cm.storage.migrate_to_latest()
-                print("  ✅ 已迁移到最新版本")
+                result = cm.storage.migrate_to_latest()
+                print(f"  ✅ 已迁移到 v{result['final_version']}")
                 fixes_applied += 1
             else:
                 issues.append("数据库版本落后，建议运行 migrate --force")

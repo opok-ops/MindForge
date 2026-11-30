@@ -47,6 +47,8 @@ embedding = ["sentence-transformers>=2.7.0"]
 packages = [
     "mindforge",
     "mindforge.core",
+    # v6.7.6 F2/R-A4：版本化迁移脚本包，随 wheel 一起发布
+    "mindforge.core.migrations",
     "mindforge.modules",
     "mindforge.cli",
     "mindforge.api",
@@ -55,6 +57,11 @@ packages = [
     "mindforge.daemon",
 ]
 py-modules = ["MindForge"]
+
+# v6.7.6 F2/R-A4：迁移 SQL 必须进入 wheel，否则升级时 importlib.resources
+# 找不到脚本（执行器会 fail-closed 报错，不静默跳过迁移）。
+[tool.setuptools.package-data]
+"mindforge.core.migrations" = ["*.sql"]
 
 # 版本号唯一真值：mindforge/core/version.py 的 __version__
 [tool.setuptools.dynamic]

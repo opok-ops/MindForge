@@ -35,6 +35,29 @@ All data (SQLite database, keys, logs) stays on the user's machine under the use
 - **Fail-closed**: if the `cryptography` library is unavailable, encryption initialization raises `SecurityError` rather than silently falling back to a weaker algorithm (HMAC-XOR fallback removed in v5.5.7).
 - **Key file permissions**: written with mode `0600` (owner read/write only).
 
+## 静态加密边界（Encryption-at-Rest Boundary）
+
+v6.7.6 起本项目的准确表述是**正文静态加密（派生索引除外）**；此前覆盖
+全部分数据的全链路加密承诺性说法已停止使用。
+
+| 数据 | 存储位置 | 状态 | 说明 |
+|---|---|---|---|
+| 记忆正文 | `memories.content` / `memories.ciphertext` | **加密** | AES-256-GCM；scrypt N=2^16,r=8,p=1 为默认 KDF，PBKDF2 仅用于历史密钥/密文兼容 |
+| 向量 | `memory_embeddings.embedding` | 默认**明文派生**；v6.7.6 起可选加密 | 默认 v1 blob = float32 小端序；加密库显式 opt-in 后新写入为 v2 blob（`MFv2` + nonce + salt + AES-GCM 密文，float32 先 base64），读路径按魔数自判别 |
+| 知识图谱实体与描述 | `knowledge_graph.entity` / `.description` | **明文派生** | 由正文抽取，不随正文加密 |
+| 审计明细 | `audit_log.details` | **明文派生** | 含操作上下文，备份/同步时按同敏感级处理 |
+| 全文索引 | `memory_fts`（contentless FTS5） | 加密库中**为空** | 加密正文无法建明文索引；检索走其他路径 |
+| 时间有效性 | `memories.valid_from/valid_to` | **明文元数据** | bi-temporal 查询字段；加密库下相关检索跳过 |
+
+**功能代价**：加密库下 FTS5 为空、temporal 检索跳过；向量检索需额外安装
+embedding 依赖（实际启用 3~4 路而非全部 6 路）。
+
+**处理要求**：上述派生数据虽不随正文加密，仍属于派生个人数据（GDPR 视角），
+必须在备份、同步、共享与泄露处置中按**与正文同等敏感级别**处理。派生加密
+开关 `MINDFORGE_ENCRYPT_DERIVED` / `encrypt_derived` 默认关闭，仅对加密库
+生效；存在加密派生数据时 `rekey()` 会 fail-closed，详见
+`docs/ADR-001-derived-data-encryption.md`。
+
 ## API Security Baseline
 
 - Authentication via `Authorization: Bearer <token>` using `hmac.compare_digest` (constant-time comparison).

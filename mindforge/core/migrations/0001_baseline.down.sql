@@ -1,0 +1,3 @@
+-- migration: 0001_baseline.down.sql
+-- target_version: 0
+-- description: v1 -> v0 基线占位，无 DDL（版本值由执行器回退）。

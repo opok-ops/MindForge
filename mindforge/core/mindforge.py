@@ -24,6 +24,8 @@ from .types import (
     coerce_memory_id,
 )
 from .storage import StorageEngine, MemoryEntry
+# v6.7.6 F5：派生数据加密开关的环境变量读取（纯增量）
+from .paths import env_encrypt_derived
 from .encryption import (
     EncryptionEngine,
     SecurityError,
@@ -120,9 +122,17 @@ class _ArchivedEntryView:
 class MindForge:
     """MindForge 主类 - AI Agent 终身记忆系统"""
 
-    def __init__(self, config: Optional[MemoryConfig] = None, **kwargs):
+    def __init__(self, config: Optional[MemoryConfig] = None,
+                 encrypt_derived: Optional[bool] = None, **kwargs):
         if config is None:
             config = MemoryConfig(**kwargs)
+        # v6.7.6 F5：优先级 = 显式构造参数 > 环境变量 > 配置默认值(False)。
+        # 参数默认 None 才不破坏任何既有调用；None 时仍兼容 kwargs 传入。
+        derived_explicit = encrypt_derived is not None
+        if derived_explicit:
+            config.encrypt_derived = bool(encrypt_derived)
+        self._encrypt_derived = bool(config.encrypt_derived) or (
+            env_encrypt_derived() and not derived_explicit)
         self.config = config
         self._encryption: Optional[EncryptionEngine] = None
         self._storage: Optional[StorageEngine] = None
@@ -266,6 +276,8 @@ class MindForge:
             db_path=self.config.db_path,
             encryption=self._encryption,
             encrypted=self.config.encrypted and self._encryption is not None,
+            # v6.7.6 F5：明文库由 StorageEngine 内部强制不生效
+            encrypt_derived=self._encrypt_derived,
         )
 
     def _init_index(self):
@@ -636,6 +648,27 @@ class MindForge:
     def _rekey_locked(self, old_password: str, new_password: str,
                       new_iterations: Optional[int] = None) -> dict:
         """rekey 主体（调用方必须已持有 self._rekey_lock）。"""
+
+        # v6.7.6 F5 / Q7 / R-C1：派生数据 fail-closed，且必须在验证旧密码、
+        # 触碰密钥文件之前检查。既看当前开关与持久化状态，也看库中实际
+        # 残留的 v2 blob——堵住“开→写→关→rekey”产生不可解数据的漏洞。
+        if self._storage is not None:
+            # 注意：本函数后段有局部 `import SecurityError`，此处必须用别名，
+            # 否则 Python 会把名字判为局部变量而触发 UnboundLocalError。
+            from mindforge.core.encryption import SecurityError as _DerivedSecErr
+            try:
+                derived_on = (bool(self._storage.encrypt_derived)
+                              or bool(self._storage._get_encrypt_derived_meta()))
+                sealed_count = self._storage._count_sealed_embeddings()
+            except Exception as exc:
+                raise _DerivedSecErr(
+                    f"rekey 被拒绝：派生数据状态检查失败（{exc}），"
+                    "无法确认切钥后数据仍可解密") from exc
+            if derived_on or sealed_count > 0:
+                raise _DerivedSecErr(
+                    "rekey 被拒绝：库中仍存在加密派生数据（或派生加密开关开启）。"
+                    "请先关闭开关并重建派生数据（清除 v2 向量后重新生成），"
+                    "再执行 rekey。")
 
         # 1. 获取旧参数信息（用于返回报告）
         old_params = get_key_params(self.config.key_file)

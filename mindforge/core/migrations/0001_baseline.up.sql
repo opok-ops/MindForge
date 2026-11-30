@@ -1,0 +1,4 @@
+-- migration: 0001_baseline.up.sql
+-- target_version: 1
+-- description: v0 -> v1 基线占位。v6.7.5 及以前的库已经是 v1 结构，无需 DDL。
+-- 注意：本脚本不含任何 DDL，仅用于迁移框架的版本链完整性。

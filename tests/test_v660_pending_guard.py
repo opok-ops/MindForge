@@ -6,8 +6,9 @@ encrypted=True 且无密码（defer 状态）下调任何公开 API 得到
 AttributeError('NoneType') 哑谜。修复后统一抛 SecurityError 明示。
 
 bug #2：schema_version 表只在 migrate_to_latest() 里创建——全新库
-get_db_version() 恒为 0，doctor 对出厂库恒报「版本落后 v0->v1」伪警告。
-修复后建库即落 schema_version=_LATEST_DB_VERSION。
+get_db_version() 恒为 0，doctor 对出厂库恒报「版本落后」伪警告。
+v6.7.6 F1：建库即落 schema_version=_LATEST_DB_VERSION（现为 2），
+但存量库不再被盖章，真实版本由 migrate_to_latest() 显式升级。
 """
 
 import os
@@ -93,12 +94,13 @@ class SchemaVersionContract(unittest.TestCase):
         st = StorageEngine(db_path=os.path.join(self.tmp, "fresh.db"))
         try:
             self.assertEqual(st.get_db_version(), st._LATEST_DB_VERSION)
-            self.assertEqual(st.get_db_version(), 1)
+            # v6.7.6 Q6：schema 版本已从 1 提升到 2
+            self.assertEqual(st.get_db_version(), 2)
         finally:
             st.close()
 
-    def test_legacy_v0_db_autoupgrades_on_open(self):
-        """存量 v0 老库（无 schema_version 表）打开后自动补到 v1。"""
+    def test_legacy_v0_db_keeps_real_version_on_open(self):
+        """v6.7.6 F1：存量 v0 老库打开后保留真实 v0，不再被盖章。"""
         db = os.path.join(self.tmp, "legacy.db")
         # 手工造 v0 老库：真实 v1 列结构的 memories 表，但无 schema_version
         # （_init_db 的 executescript 引用 starred/pinned 等列，装置须贴近真实存量库）
@@ -123,9 +125,16 @@ class SchemaVersionContract(unittest.TestCase):
 
         st = StorageEngine(db_path=db)  # 打开即触发 _init_db
         try:
-            self.assertEqual(st.get_db_version(), 1)
+            # F1：打开—关闭—再打开，版本值均保持真实 0
+            self.assertEqual(st.get_db_version(), 0)
+            self.assertEqual(self._read_version(db), 0)
         finally:
             st.close()
+        st2 = StorageEngine(db_path=db)
+        try:
+            self.assertEqual(st2.get_db_version(), 0)
+        finally:
+            st2.close()
 
     def test_migrate_to_latest_idempotent(self):
         """migrate_to_latest 在已最新库上幂等（不产生副作用差异）。"""

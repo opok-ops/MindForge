@@ -13,6 +13,7 @@ import logging
 import threading
 import tempfile
 import hashlib
+import base64  # v6.7.6 F5：派生数据 v2 blob 的 float32 base64 封装
 from pathlib import Path
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -764,17 +765,30 @@ _ACCESS_PERSIST_INTERVAL = 60.0
 # v5.6.5 P1 #4：_access_last_flush 过期 ID 的回收检查间隔（秒）。
 _ACCESS_STATE_PRUNE_INTERVAL = 3600.0
 
+# v6.7.6 F5：派生数据加密 blob 自描述魔数。
+# v1 blob = 裸 float32 小端序；v2 blob = MFv2 + nonce(12B) + salt(16B)
+# + AES-GCM(密文)。读路径按魔数判别，关闭开关后旧 blob 仍可读。
+_MAGIC_DERIVED_V2 = b"MFv2"
+
 
 class StorageEngine:
     """存储引擎"""
 
     def __init__(self, db_path: str = "./data/memory.db",
                  encryption: Optional[EncryptionEngine] = None,
-                 encrypted: bool = True):
+                 encrypted: bool = True,
+                 encrypt_derived: bool = False):
         self.db_path = Path(db_path)
+        # v6.7.6 F1/R-A1：必须在 _get_conn() 之前判定新库——
+        # sqlite3.connect() 会创建空文件，事后 exists() 恒为 True。
+        self._is_new_db = not self.db_path.exists()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.encryption = encryption
         self.encrypted = encrypted and encryption is not None
+        # v6.7.6 F5：派生加密仅对加密库有意义；明文库强制不生效（fail-safe），
+        # 避免产生无密钥语义可解释的密文向量。默认 False 保持字节级兼容。
+        self.encrypt_derived = bool(
+            encrypt_derived and self.encrypted and encryption is not None)
         # v5.4.6 线程安全：SQLite 连接不能跨线程复用。
         # 使用 threading.local 为每个线程维护独立连接（REST API 场景必需）。
         self._conn_local = threading.local()
@@ -801,6 +815,10 @@ class StorageEngine:
         # v6.4.2 perf: search 审计挂账标记（INSERT 已进事务缓冲未 commit）
         self._search_audit_dirty = False
         self._init_db()
+        # v6.7.6 F5/Q7：开启态持久化到 meta 表；关闭态不覆盖可能为 1 的
+        # 历史值，避免多进程场景下抹掉 rekey 的 fail-closed 依据。
+        if self.encrypt_derived:
+            self._set_encrypt_derived_meta(True)
 
     def _get_conn(self) -> sqlite3.Connection:
         conn = getattr(self._conn_local, "conn", None)
@@ -866,6 +884,9 @@ class StorageEngine:
         return conn
 
     def _init_db(self):
+        # v6.7.6 F1/R-A1：new_db 在连接打开前由 __init__ 判定并保存；
+        # 此处只读取，绝不事后重算（connect 会创建空文件导致误判）。
+        new_db = getattr(self, "_is_new_db", not Path(self.db_path).exists())
         conn = self._get_conn()
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS memories (
@@ -1168,21 +1189,23 @@ class StorageEngine:
         except sqlite3.OperationalError:
             pass  # columns already exist
 
-        # v6.6.0 fix（bug #2）：建库即落 schema_version。
-        # 此前 schema_version 表只在 migrate_to_latest() 里创建——全新库
-        # get_db_version() 恒为 0，doctor 对出厂库恒报「版本落后 v0->v1」
-        # 伪警告并引导用户跑 migrate --force（当前迁移脚本为空，纯噪音）。
-        # v0->v1 无实际迁移步骤，存量老库下次打开自动补齐，补写安全。
+        # v6.7.6 F1：版本表始终确保存在，但只有全新库才盖章为当前版本；
+        # 存量库保留真实值（含 0 / 缺表后重建为 0），由 doctor 如实告警，
+        # 由 migrate_to_latest() 显式迁移升级。
         conn.execute("""
             CREATE TABLE IF NOT EXISTS schema_version (
                 id INTEGER PRIMARY KEY,
                 value INTEGER NOT NULL
             )
         """)
-        conn.execute(
-            "INSERT OR REPLACE INTO schema_version (id, value) VALUES (1, ?)",
-            (self._LATEST_DB_VERSION,),
-        )
+        if new_db:
+            conn.execute(
+                "INSERT OR REPLACE INTO schema_version (id, value) VALUES (1, ?)",
+                (self._LATEST_DB_VERSION,),
+            )
+            # v6.7.6 Q6：v6.7.6 的全部增量 DDL 只写在 0002 迁移脚本里；
+            # 全新库直接复用同一脚本建结构，避免两处 DDL 定义漂移。
+            self._execute_sql_resource(conn, "0002_v676.up.sql", "up")
         conn.commit()
 
     @staticmethod
@@ -7753,10 +7776,14 @@ class StorageEngine:
                           "space_create", "space_delete", "space_join",
                           "space_leave", "space_share", "space_unshare",
                           "preview_channel_open", "preview_channel_close",
-                          "preview_snapshot"}
+                          "preview_snapshot",
+                          # v6.7.6 F2：schema 迁移审计（迁移同事务内写入）
+                          "schema_migration"}
         # v5.4.2：高敏感操作，审计失败时 fail-closed
         HIGH_SENSITIVE_ACTIONS = {"delete", "purge", "grant", "revoke", "forget",
-                                  "agent_purge", "agent_forget"}
+                                  "agent_purge", "agent_forget",
+                                  # F2：审计写失败必须回滚整批迁移
+                                  "schema_migration"}
         if action not in ACTION_WHITELIST:
             action = "other"  # 非白名单降级为 other
         memory_id = self._strip_control(str(memory_id))[:64]
@@ -8292,12 +8319,15 @@ class StorageEngine:
             "db_size_mb": round(Path(self.db_path).stat().st_size / (1024 * 1024), 2) if Path(self.db_path).exists() else 0,
         }
 
-    # ===== 数据库迁移（v5.1.8 新增）=====
+    # ===== 数据库迁移（v5.1.8 新增；v6.7.6 F1/F2 重写为版本化框架）=====
 
-    _LATEST_DB_VERSION = 1
+    # v6.7.6 Q6：0002 脚本引入 DDL，schema 版本 1 → 2。
+    _LATEST_DB_VERSION = 2
+    # R-A4：脚本随包发布，用 importlib.resources 定位（wheel 内也可用）。
+    _MIGRATIONS_PACKAGE = "mindforge.core.migrations"
 
     def get_db_version(self) -> int:
-        """获取当前数据库版本（v5.1.8 新增）"""
+        """获取当前数据库版本（v5.1.8 新增；v6.7.6 保持真实值读取）"""
         conn = self._get_conn()
         try:
             row = conn.execute(
@@ -8307,46 +8337,222 @@ class StorageEngine:
         except sqlite3.OperationalError:
             return 0
 
+    def get_db_version_detail(self) -> Dict[str, Any]:
+        """v6.7.6 F1（纯增量）：区分“版本表缺失”与“版本值 0”。"""
+        conn = self._get_conn()
+        try:
+            row = conn.execute(
+                "SELECT value FROM schema_version WHERE id = 1"
+            ).fetchone()
+            return {"table_exists": True, "value": int(row[0]) if row else 0}
+        except sqlite3.OperationalError:
+            return {"table_exists": False, "value": 0}
+
     def get_latest_db_version(self) -> int:
         """获取最新数据库版本（v5.1.8 新增）"""
         return self._LATEST_DB_VERSION
 
-    def migrate_to_latest(self) -> Dict[str, Any]:
-        """迁移数据库到最新版本（v5.1.8 新增）"""
-        import time as _time
-        start = _time.time()
-        conn = self._get_conn()
-        current = self.get_db_version()
-        scripts_applied = 0
+    @classmethod
+    def _migration_text(cls, filename: str) -> str:
+        """从包资源读取迁移脚本（源码树与 wheel 内均可）。"""
+        from importlib.resources import files
+        try:
+            return files(cls._MIGRATIONS_PACKAGE).joinpath(
+                filename).read_text(encoding="utf-8")
+        except (ModuleNotFoundError, FileNotFoundError, OSError) as exc:
+            raise RuntimeError(
+                f"迁移脚本不可用：{filename}（请确认 {cls._MIGRATIONS_PACKAGE} "
+                "已随包安装且 package-data 包含 *.sql）") from exc
 
-        # 确保 schema_version 表存在
+    @classmethod
+    def _discover_migration_scripts(cls) -> List[Dict[str, Any]]:
+        """发现 000N_<desc>.<up|down>.sql，按 (版本, 方向, 文件名) 排序。"""
+        import re as _re
+        from importlib.resources import files
+        pattern = _re.compile(r"^(\d{4})_([A-Za-z0-9_]+)\.(up|down)\.sql$")
+        found: List[Dict[str, Any]] = []
+        try:
+            root = files(cls._MIGRATIONS_PACKAGE)
+            for res in root.iterdir():
+                match = pattern.match(res.name)
+                if match and res.is_file():
+                    found.append({
+                        "version": int(match.group(1)),
+                        "desc": match.group(2),
+                        "direction": match.group(3),
+                        "file": res.name,
+                    })
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                f"迁移脚本包缺失：{cls._MIGRATIONS_PACKAGE}") from exc
+        return sorted(found, key=lambda s: (
+            s["version"], s["direction"], s["file"]))
+
+    @staticmethod
+    def _split_sql_statements(sql: str) -> List[str]:
+        """按分号拆分迁移脚本，跳过空行与 -- 注释；不引入第三方 SQL 解析器。"""
+        statements: List[str] = []
+        buffer: List[str] = []
+        for line in sql.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("--"):
+                continue
+            buffer.append(line)
+            if stripped.endswith(";"):
+                statement = "\n".join(buffer).strip()
+                if statement:
+                    statements.append(statement)
+                buffer = []
+        tail = "\n".join(buffer).strip()
+        if tail:
+            statements.append(tail)
+        return statements
+
+    def _execute_sql_resource(self, conn: sqlite3.Connection,
+                              filename: str, direction: str = "up") -> None:
+        """在给定连接上执行一个迁移脚本（DDL 幂等冲突容忍，其余错误抛出）。"""
+        for statement in self._split_sql_statements(
+                self._migration_text(filename)):
+            try:
+                conn.execute(statement)
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                benign = (
+                    "duplicate column name" in msg
+                    or "already exists" in msg
+                    or (direction == "down" and (
+                        "no such column" in msg
+                        or "cannot drop columns" in msg))
+                )
+                if benign:
+                    logger.warning(
+                        "迁移脚本 %s 跳过幂等 DDL 冲突：%s", filename, exc)
+                    continue
+                raise
+
+    def _apply_migration_batch(self, scripts: List[Dict[str, Any]],
+                               direction: str,
+                               target_version: int) -> Dict[str, Any]:
+        """整批单事务执行迁移：任一步失败回滚到起点版本。"""
+        current = self.get_db_version()
+        result: Dict[str, Any] = {
+            "from_version": current,
+            "to_version": target_version,
+            "final_version": current,
+            "applied": [],
+            "scripts_applied": 0,
+            "backup_path": None,
+            "dry_run": False,
+            "duration_ms": 0.0,
+        }
+        if not scripts:
+            return result
+
+        conn = self._get_conn()
+        if conn.in_transaction:
+            raise RuntimeError(
+                "迁移前连接存在未提交事务，拒绝执行以避免半提交状态")
+        # v0 库可能没有版本表；先建表（幂等），版本值仍保持真实 0。
         conn.execute("""
             CREATE TABLE IF NOT EXISTS schema_version (
                 id INTEGER PRIMARY KEY,
                 value INTEGER NOT NULL
             )
         """)
+        # 升级前复用 backup() 钩子；备份失败即 fail-closed，不执行迁移。
+        backup_path = self.backup(str(self.db_path.parent / "backups"))
+        result["backup_path"] = str(backup_path)
 
-        # 迁移脚本（当前只有占位，未来版本可在此扩展）
-        # if current < 2:
-        #     ... 迁移逻辑 ...
-        #     scripts_applied += 1
+        try:
+            conn.execute("BEGIN")
+            for script in scripts:
+                self._execute_sql_resource(conn, script["file"], direction)
+                # up: 应用 0002 后版本=2；down: 撤销 0002 后版本回退到 1。
+                stamped_version = (script["version"] - 1
+                                   if direction == "down" else script["version"])
+                conn.execute(
+                    "INSERT OR REPLACE INTO schema_version (id, value) "
+                    "VALUES (1, ?)", (stamped_version,))
+                result["applied"].append({
+                    "version": script["version"],
+                    "script": script["file"],
+                    "direction": direction,
+                })
+            # 审计与迁移同事务：审计写入失败（SecurityError）即整批回滚。
+            self._add_audit(
+                "schema_migration", "", "system", "", "INTERNAL",
+                details={
+                    "from_version": current,
+                    "to_version": target_version,
+                    "direction": direction,
+                    "applied": result["applied"],
+                    "backup_path": result["backup_path"],
+                },
+                commit=False,
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
 
-        # 更新版本号
-        conn.execute(
-            "INSERT OR REPLACE INTO schema_version (id, value) VALUES (1, ?)",
-            (self._LATEST_DB_VERSION,)
+        result["final_version"] = target_version
+        result["scripts_applied"] = len(scripts)
+        # duration_ms 由公开调用方按真实起点计算覆盖（此处不重复计时）
+        return result
+
+    def migrate_to_latest(self, dry_run: bool = False) -> Dict[str, Any]:
+        """迁移数据库到最新版本（v5.1.8 新增；v6.7.6 F2 纯增量 dry_run）。
+
+        Returns:
+            from_version / to_version / final_version / applied / scripts_applied
+            / backup_path / dry_run / duration_ms。旧调用方读取的
+            final_version 与 scripts_applied 字段语义保持不变。
+        """
+        start = time.time()
+        current = self.get_db_version()
+        target = self._LATEST_DB_VERSION
+        pending = [
+            script for script in self._discover_migration_scripts()
+            if script["direction"] == "up"
+            and current < script["version"] <= target
+        ]
+        if dry_run:
+            return {
+                "from_version": current,
+                "to_version": target,
+                "final_version": current,
+                "applied": [{
+                    "version": script["version"],
+                    "script": script["file"],
+                    "direction": "up",
+                    "ddl": self._migration_text(script["file"]),
+                } for script in pending],
+                "scripts_applied": len(pending),
+                "backup_path": None,
+                "dry_run": True,
+                "duration_ms": round((time.time() - start) * 1000, 2),
+            }
+
+        result = self._apply_migration_batch(pending, "up", target)
+        result["duration_ms"] = round((time.time() - start) * 1000, 2)
+        return result
+
+    def migrate_down_to(self, target_version: int) -> Dict[str, Any]:
+        """v6.7.6 F2（纯增量）：按 down 脚本降序回退到指定版本。"""
+        start = time.time()
+        current = self.get_db_version()
+        if target_version >= current:
+            raise ValueError(
+                f"目标版本 v{target_version} 必须低于当前版本 v{current}")
+        pending = sorted(
+            [script for script in self._discover_migration_scripts()
+             if script["direction"] == "down"
+             and target_version < script["version"] <= current],
+            key=lambda s: s["version"], reverse=True,
         )
-        conn.commit()
-
-        return {
-            # v6.7.4：current 此前为死赋值（pyflakes F841）——迁移起点
-            # 版本本就该进返回体（迁移可观测），消费化而非删除。
-            "from_version": current,
-            "scripts_applied": scripts_applied,
-            "duration_ms": round((_time.time() - start) * 1000, 2),
-            "final_version": self._LATEST_DB_VERSION,
-        }
+        result = self._apply_migration_batch(pending, "down", target_version)
+        result["duration_ms"] = round((time.time() - start) * 1000, 2)
+        return result
 
     def export_as_excel(self,
                         output_path: str,
@@ -8725,12 +8931,75 @@ class StorageEngine:
                 self._embedding_eng = None
         return self._embedding_eng
 
-    def _store_embedding(self, memory_id: str, text_content: str):
+    # v6.7.6 F5：派生数据（向量）加密边界 -----------------------------
+    # v2 blob = b"MFv2" + nonce(12B) + salt(16B) + AES-GCM(ciphertext)
+    # ciphertext 的明文是 base64(float32 bytes)，复用 EncryptionEngine
+    # 的 KDF/salt-as-AAD 语义；读路径按魔数自判别，关开关后仍可读。
+    def _seal_blob(self, raw: bytes) -> bytes:
+        """将 v1 裸向量 bytes 封装为 v2 加密 blob。"""
+        if self.encryption is None:
+            raise SecurityError("派生数据加密需要可用的加密引擎")
+        sealed = self.encryption.encrypt(base64.b64encode(raw).decode("ascii"))
+        return (_MAGIC_DERIVED_V2 + sealed.nonce + sealed.salt
+                + sealed.ciphertext)
+
+    def _unseal_blob(self, blob):
+        """按魔数判别格式：v1 原样返回；v2 解密并还原 float32 bytes。"""
+        if blob is None:
+            return blob
+        raw = bytes(blob)
+        if not raw.startswith(_MAGIC_DERIVED_V2):
+            return raw  # v1 明文 float32：字节级兼容
+        if len(raw) < 32 or self.encryption is None:
+            raise SecurityError("加密向量 blob 格式损坏或缺少加密引擎")
+        sealed = EncryptedBlob(
+            ciphertext=raw[32:], nonce=raw[4:16], salt=raw[16:32],
+            algorithm="AES-256-GCM", kdf_params=self.encryption.kdf_params,
+        )
+        return base64.b64decode(self.encryption.decrypt(sealed))
+
+    def _get_encrypt_derived_meta(self) -> bool:
+        """读取持久化开关状态；未迁移（无 meta 表）的旧库返回 False。"""
+        try:
+            row = self._get_conn().execute(
+                "SELECT value FROM mindforge_meta "
+                "WHERE key = 'encrypt_derived'").fetchone()
+        except sqlite3.OperationalError:
+            return False
+        return bool(row and str(row[0]).strip().lower() in
+                    {"1", "true", "yes", "on"})
+
+    def _set_encrypt_derived_meta(self, enabled: bool) -> None:
+        """持久化开关状态到 mindforge_meta（未迁移的旧库安全跳过）。"""
+        try:
+            conn = self._get_conn()
+            conn.execute(
+                "INSERT OR REPLACE INTO mindforge_meta(key, value) "
+                "VALUES('encrypt_derived', ?)", ("1" if enabled else "0",))
+            conn.commit()
+        except sqlite3.OperationalError:
+            logger.debug("mindforge_meta 表不存在，跳过派生加密开关持久化")
+
+    def _count_sealed_embeddings(self) -> int:
+        """统计库中 v2 blob 数量（Q7/R-C1：rekey fail-closed 的依据）。"""
+        try:
+            row = self._get_conn().execute(
+                "SELECT COUNT(*) FROM memory_embeddings "
+                "WHERE substr(embedding, 1, 4) = ?",
+                (_MAGIC_DERIVED_V2,)).fetchone()
+            return int(row[0]) if row else 0
+        except sqlite3.OperationalError:
+            return 0
+
+    def _store_embedding(self, memory_id: str, text_content: str,
+                         commit: bool = True):
         """为记忆生成并存储嵌入向量
 
         Args:
             memory_id: 记忆 ID
             text_content: 用于生成向量的文本（解密后的明文内容）
+            commit: v6.7.6 纯增量参数（默认 True 保持旧行为）；
+                F20 可将向量写入纳入调用方主事务（传 False）。
         """
         engine = self.embedding_engine
         if engine is None or not engine.is_available:
@@ -8738,7 +9007,9 @@ class StorageEngine:
         vec = engine.encode(text_content)
         if vec is None:
             return
-        blob = engine.serialize(vec)
+        raw = engine.serialize(vec)
+        # 默认关：blob 与 v6.7.5 字节级一致；开启且为加密库才封 v2。
+        blob = self._seal_blob(raw) if self.encrypt_derived else raw
         now = time.time()
         conn = self._get_conn()
         conn.execute(
@@ -8747,7 +9018,8 @@ class StorageEngine:
             " VALUES (?, ?, ?, ?, ?, ?)",
             (memory_id, blob, engine.model_name, engine.dimension, now, now)
         )
-        conn.commit()
+        if commit:
+            conn.commit()
 
     def _delete_embedding(self, memory_id: str):
         """删除记忆的嵌入向量"""
@@ -8773,7 +9045,8 @@ class StorageEngine:
             " LIMIT ?",
             (limit,)
         ).fetchall()
-        return [(row[0], row[1]) for row in rows]
+        # v6.7.6 F5：按魔数透明解封，v1/v2 混合库均可读取。
+        return [(row[0], self._unseal_blob(row[1])) for row in rows]
 
     # ===== 归档机制（v5.4.6 新增）=====
 
@@ -9267,6 +9540,9 @@ class StorageEngine:
         chunk = []
         _dim_mismatch = 0
         for mem_id, blob in cur:
+            # v6.7.6 F5：v2 blob 先按魔数解密成裸 float32，
+            # 后续维度校验/打分逻辑与 v1 完全一致。
+            blob = self._unseal_blob(blob)
             if engine and engine.is_available:
                 # v6.5.0：raw blob 直传，维度由字节数校验，
                 # _score_vector_chunk 内 numpy 零拷贝成矩阵
@@ -9384,7 +9660,9 @@ class StorageEngine:
                 if vec is None:
                     errors += 1
                     continue
-                blob = engine.serialize(vec)
+                raw_vec = engine.serialize(vec)
+                # v6.7.6 F5：重建路径遵循同一开关，避免混合格式。
+                blob = self._seal_blob(raw_vec) if self.encrypt_derived else raw_vec
                 conn.execute(
                     "INSERT OR REPLACE INTO memory_embeddings"
                     " (memory_id, embedding, model_name, dimension, created_at, updated_at)"

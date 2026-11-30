@@ -4,7 +4,7 @@
 
 > **维护者** — **顾冯雨**，2008 年 1 月 10 日出生 · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
-MindForge 为 AI Agent 提供持久、结构化的长期记忆：四层记忆生命周期、知识图谱、混合检索、端到端加密，以及 MCP / CLI / REST 统一接口。所有数据运行并存储在本机。
+MindForge 为 AI Agent 提供持久、结构化的长期记忆：四层记忆生命周期、知识图谱、混合检索、正文静态加密（派生索引除外），以及 MCP / CLI / REST 统一接口。所有数据运行并存储在本机。
 
 > **开发历程** — 一个人，八个多月，从 v1.0（2026 年 3 月）到 v6.7.5：没有团队，没有融资，1613 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 

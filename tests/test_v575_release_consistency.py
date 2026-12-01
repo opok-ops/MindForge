@@ -134,11 +134,12 @@ class TestWebsiteConsistency(unittest.TestCase):
 
     def _changelog_declared_test_count(self) -> str:
         changelog = _read("CHANGELOG.md")
-        # 取 v5.7.5 条目内的「全量 NNN 项通过」
+        # 取当前版本条目内的「全量 NNN 项通过」
         sec = changelog.split(f"## [{_VERSION}] - ", 1)[1]
         sec = sec.split("\n## [", 1)[0]
         m = re.search(r"全量\s*\**(\d+)\**\s*项.*?通过", sec)
-        self.assertIsNotNone(m, "CHANGELOG v5.7.5 条目缺少「全量 NNN 项通过」")
+        self.assertIsNotNone(
+            m, "CHANGELOG v%s 条目缺少「全量 NNN 项通过」" % _VERSION)
         return m.group(1)
 
     def test_website_test_count_spots_consistent(self):

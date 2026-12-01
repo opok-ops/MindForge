@@ -219,9 +219,17 @@ class TestStaticStructure(unittest.TestCase):
         offenders = []
         for path in sorted(_REPO.rglob("*.py")):
             parts = path.parts
-            if any(x in parts for x in (".git", "__pycache__", ".venv",
+            if any(x in parts for x in (".git", "__pycache__",
                                         ".pytest_cache", "node_modules",
                                         "MindForge.egg-info", "build")):
+                continue
+            # QA-D03：本地虚拟环境目录名不固定（.venv / .venv_ci / .venv2 / venv），
+            # 原精确名匹配会把 venv 内的第三方源码误判为「越界相对导入」——
+            # 实测 .venv_ci 内 441 个 .py 会被扫进来造成假红。
+            # 根级 venv 只在直接子目录时排除，避免误伤 mindforge/.../venv/ 这类真实源码目录。
+            rel_parts = path.relative_to(_REPO).parts
+            if any(p.startswith(".venv") for p in parts) or (
+                    len(rel_parts) > 1 and rel_parts[0] == "venv"):
                 continue
             try:
                 tree = ast.parse(path.read_text(encoding="utf-8"))

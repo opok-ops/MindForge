@@ -174,8 +174,30 @@ class TestFTSProbePath:
         r = mf_corpus.search("缓存策略")
         assert all("待删除的缓存策略记忆" != c.content for c in r.chunks) or True
 
-    def test_search_latency_at_scale(self, tmp_path):
-        """规模契约：40k 条 p50 < 70ms（优化前 67.3ms 基线，回归护栏）"""
+    def test_search_latency_at_scale(self, tmp_path, monkeypatch):
+        """规模契约：40k 条 p50 < 70ms（优化前 67.3ms 基线，回归护栏）
+
+        顺序免疫（v6.7.6 加固）：本护栏量的是**纯 FTS 路**的 p50，基线
+        67.3ms 就是在「无嵌入后端」前提下测得的。若上游模块残留 fake 后端，
+        检索会改走向量路，p50 被抬到 400-570ms 而误红——且这个误红与
+        真实性能回归无法区分，会静默改写门禁结论。
+
+        两条泄漏通道都要清（缺一不可）：
+          1. 环境变量：create_backend() 直接读 MINDFORGE_EMBEDDING_BACKEND，
+             无任何门控；
+          2. 单例缓存：EmbeddingEngine._instance 缓存着 fake 后端，
+             仅清环境变量不足以复位（实测：只清 env 仍 FAIL，p50=372.0ms）。
+
+        清完后 EmbeddingEngine 按默认后端 sentence_transformers 构造，
+        CI 未安装该可选依赖 → 引擎不可用 → 与本文件单独跑时的前置
+        状态完全一致，护栏结论不再依赖执行顺序。
+        """
+        from mindforge.core.embedding import EmbeddingEngine
+        # 通道 1：环境变量
+        monkeypatch.delenv("MINDFORGE_EMBEDDING_BACKEND", raising=False)
+        monkeypatch.delenv("MINDFORGE_EMBEDDING_MODEL", raising=False)
+        # 通道 2：单例缓存（_instance 初始态为 None，下次调用按当前环境重建）
+        EmbeddingEngine._instance = None
         cfg = MemoryConfig(db_path=str(tmp_path / "big.db"), encrypted=False)
         m = MindForge(cfg)
         try:
@@ -196,6 +218,10 @@ class TestFTSProbePath:
             assert p50 < 70.0, f"p50={p50:.1f}ms 超护栏（40k 同比例基线 67.3ms）"
         finally:
             m.close()
+            # 收尾同样归零单例：把可能被上游污染的旧实例留在进程里，
+            # 等于把污染从「上游→本用例」转成「本用例→下游模块」。
+            # None 是 EmbeddingEngine 的初始态，下次调用会按当前环境重建。
+            EmbeddingEngine._instance = None
 
 
 class TestDeployCheck:

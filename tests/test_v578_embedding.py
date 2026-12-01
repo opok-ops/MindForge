@@ -36,6 +36,45 @@ def _reset_engine():
     EmbeddingEngine._instance = None
 
 
+# 本模块改动过的进程级环境变量（模块结束时逐一还原）。
+# v6.7.6 复测发现：本模块用裸 os.environ 设置后端/鉴权开关且原先
+# 完全没有 teardown 恢复，进程级污染会存活到会话末尾。
+_TOUCHED_ENV = (
+    "MINDFORGE_EMBEDDING_BACKEND",
+    "MINDFORGE_EMBEDDING_MODEL",
+    "MINDFORGE_ALLOW_NOAUTH",
+)
+
+
+def setup_module(module):
+    """记录模块执行前的环境变量，供 tearDownModule 精确还原。"""
+    for _k in _TOUCHED_ENV:
+        _SAVED_ENV[_k] = os.environ.get(_k)
+
+
+def tearDownModule():
+    """模块结束后还原环境变量与嵌入引擎单例，避免污染后续模块。
+
+    两条泄漏通道都要清，缺一不可：
+
+    1. 环境变量：MINDFORGE_EMBEDDING_BACKEND=fake 被
+       mindforge/core/embedding.py:create_backend() 直接读取（无任何门控）；
+    2. 单例缓存：EmbeddingEngine._instance 是模块级单例，fake 后端会被
+       后续模块复用。仅清环境变量不足以复位。
+
+    后果：tests/test_v671_retrieval_i18n.py 的 p50<70ms 规模护栏本意是量
+    「纯 FTS 路」的 p50（基线 67.3ms），被污染后改走向量路，
+    p50 变成 430-570ms，在整套跑时误红（单独跑该文件必绿）。
+    """
+    for _k in _TOUCHED_ENV:
+        _v = _SAVED_ENV.get(_k)
+        if _v is None:
+            os.environ.pop(_k, None)
+        else:
+            os.environ[_k] = _v
+    _reset_engine()
+
+
 def _make_mf(encrypted=False):
     tmp = tempfile.mkdtemp(prefix="mf_v578_", dir=_REPO)
     db = os.path.join(tmp, "m.db")

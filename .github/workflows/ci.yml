@@ -28,9 +28,6 @@ jobs:
     # test (3.12) 的 Run tests 步骤 dur_s=0），而 v6.7.5 的单行命令时该档是绿的。
     # 统一把 test job 的 run 步骤切到 bash（windows-latest 自带 Git Bash），
     # 让续行与引号规则在两个平台完全一致，避免这类「只在 Windows 上炸」的回归。
-    defaults:
-      run:
-        shell: bash
     strategy:
       fail-fast: false
       matrix:

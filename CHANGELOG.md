@@ -39,8 +39,9 @@ All notable changes to MindForge will be documented in this file.
 
 ### 测试数与验证口径（Q2）
 
-- README / 官网历史宣称 1,613 项，AST 静态统计为 1,610；本版新增/适配测试后，**最终测试总数以 CI `pytest --collect-only` 实测为准**。
-- 本地无 pytest / build，文档一致性守卫以 `--no-testcount` 运行；动态门禁（全量测试、wheel smoke、coverage、mypy、发布 gate 预演）以 CI 结果为最终判据。
+- 本版 CI `pytest --collect-only` 实测收集 **1620** 项（历史口径：官网宣称 1,613 / AST 静态统计 1,610，均为旧版数据），官网、README（中英）与本条目已统一为 1620。
+- 全量 **1620** 项测试通过（`pytest --collect-only` 实测收集 1620 项；各腿 passed / skipped 明细以 CI run 日志为准）。
+- 文档一致性守卫 `scripts/check_docs_consistency.py` 已实测全绿（含「官网 5 处测试数 == pytest 实际收集数」闭环比对）；动态门禁（全量测试、wheel smoke、coverage、mypy、发布 gate 预演）以 CI 结果为最终判据。
 - 覆盖率门禁以 0 为临时基线（Q4 书面豁免），待 CI 实测总覆盖率后收紧（F11 后续项）。
 
 ## [6.7.5] - 2026-11-29

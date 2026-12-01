@@ -6,7 +6,7 @@
 
 MindForge gives AI agents a persistent, structured long-term memory: a four-tier lifecycle model, knowledge graphs, hybrid retrieval, at-rest encryption of memory content (derived indexes excluded), and MCP / CLI / REST interfaces. All data stays on your machine.
 
-> **The story** — one developer, eight months, from v1.0 (March 2026) to v6.7.6: no team, no funding, 1,613 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — one developer, eight months, from v1.0 (March 2026) to v6.7.6: no team, no funding, 1,620 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 

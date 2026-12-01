@@ -1,14 +1,19 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""SQL f-string / 字符串拼接守卫（v6.7.6 F22）。
+"""SQL f-string / 字符串拼接守卫（v6.7.6 F22；F-fix-2 补 ``+`` 拼接与传递链）。
 
 遍历 ``mindforge/**/*.py``，对 ``execute()`` / ``executemany()`` /
 ``executescript()`` 的首个位置参数做 AST 检查：
 
-- 禁止把未白名单的 f-string 插值或 ``+`` 字符串拼接直接送进 SQL；
+- 禁止把未白名单的 f-string 插值、``+`` 字符串拼接、``%`` 格式化或
+  ``.format()`` 直接送进 SQL；间接变量赋值链（``sql = "..." + u`` 后
+  ``execute(sql)``）按同一规则追溯；
 - 允许白名单化的表名、排序列、``?`` 占位符串、由字符串字面量拼出的 WHERE /
-  SET 片段；值必须通过 ``?`` 参数化传入；
-- ``--warn-only`` 时只打印告警不阻断，留作误报降级通道。
+  SET 片段（含 ``" AND actor = ?" if actor else ""`` 形态——分支条件不进
+  SQL 文本）、``_select_cols`` 之类的常量列清单函数；值必须通过 ``?``
+  参数化传入；
+- ``--warn-only`` 时只打印告警不阻断，留作误报降级通道；
+- 仓外路径（不在仓库树内）以绝对路径规范化展示，不再抛 traceback（QA-N1）。
 
 本脚本只用标准库，可在本地与 CI security job 中执行。
 """
@@ -60,8 +65,9 @@ def _is_safe_expr(node: ast.AST, safe: Set[str]) -> bool:
                 and (node.format_spec is None
                      or _is_safe_expr(node.format_spec, safe)))
     if isinstance(node, ast.BinOp):
-        # '?' * len(ids)、字面量/白名单片段的 + 拼接均不会产生注入面。
-        return (isinstance(node.op, (ast.Add, ast.Mult))
+        # '?' * len(ids)、字面量/白名单片段的 + 拼接与 % 格式化均不会产生
+        # 注入面；F-fix-2 把 % 纳入（placeholders = ",".join("?" * n)）。
+        return (isinstance(node.op, (ast.Add, ast.Mult, ast.Mod))
                 and _is_safe_expr(node.left, safe)
                 and _is_safe_expr(node.right, safe))
     if isinstance(node, ast.Call):
@@ -76,6 +82,15 @@ def _is_safe_expr(node: ast.AST, safe: Set[str]) -> bool:
             return True
         if func_name in {"join", "str", "bool"}:
             return all(_is_safe_expr(a, safe) for a in node.args)
+        if func_name == "format":
+            # "...".format(...)：填充进 SQL 文本的每个参数都必须安全。
+            return (all(_is_safe_expr(a, safe) for a in node.args)
+                    and all(_is_safe_expr(kw.value, safe)
+                            for kw in node.keywords))
+        if func_name in {"select_cols", "_select_cols"}:
+            # follow_up._select_cols(conn)：只返回模块级常量列清单
+            # （_SELECT_COLS / _SELECT_COLS_LEGACY），无用户输入参与。
+            return True
         if func_name == "get":
             # SORT_WHITELIST.get(value, "created_at")
             return (isinstance(node.func, ast.Attribute)
@@ -86,8 +101,9 @@ def _is_safe_expr(node: ast.AST, safe: Set[str]) -> bool:
         return (_is_safe_expr(node.value, safe)
                 and _is_safe_expr(node.slice, safe))
     if isinstance(node, ast.IfExp):
-        return (_is_safe_expr(node.test, safe)
-                and _is_safe_expr(node.body, safe)
+        # F-fix-2：" AND actor = ?" if actor else "" 形态：test 只做分支
+        # 判断，不进入 SQL 文本，因此只要两个分支体安全即可。
+        return (_is_safe_expr(node.body, safe)
                 and _is_safe_expr(node.orelse, safe))
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
         return all(_is_safe_expr(e, safe) for e in node.elts)
@@ -104,15 +120,21 @@ def _is_safe_expr(node: ast.AST, safe: Set[str]) -> bool:
     return False
 
 
-def _sql_string_exprs(node: ast.AST) -> List[ast.AST]:
-    """Return JoinedStr nodes embedded in a f-string / + chain."""
-    found: List[ast.AST] = []
+def _is_string_build(node: ast.AST) -> bool:
+    """SQL 文本构造表达式：f-string / ``+`` 拼接 / ``%`` 格式化 / ``.format()``。
+
+    F-fix-2：构造点不再只看 f-string——纯 ``+`` 拼接（如
+    ``"SELECT ... WHERE id=" + u``）同样是注入面。
+    """
     if isinstance(node, ast.JoinedStr):
-        found.append(node)
-    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        found.extend(_sql_string_exprs(node.left))
-        found.extend(_sql_string_exprs(node.right))
-    return found
+        return True
+    if isinstance(node, ast.BinOp):
+        return isinstance(node.op, (ast.Add, ast.Mod))
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Attribute):
+            return node.func.attr == "format"
+        return isinstance(node.func, ast.Name) and node.func.id == "format"
+    return False
 
 
 def _collect_safe_names(tree: ast.AST) -> Set[str]:
@@ -145,20 +167,50 @@ def _collect_safe_names(tree: ast.AST) -> Set[str]:
 
 
 def _collect_unsafe_names(tree: ast.AST, safe: Set[str]) -> Set[str]:
-    """Names assigned from unsafe f-strings (indirect SQL construction)."""
+    """Names assigned from unsafe string builds (indirect SQL construction).
+
+    F-fix-2：覆盖 f-string、``+`` 拼接、``%`` 格式化、``.format()`` 与
+    ``+=`` 累积（AugAssign Add），并沿赋值链传递（``b = a + "x"`` 中
+    ``a`` 已污染名则 ``b`` 同样不可信）。
+    """
     unsafe: Set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                for name in _target_names(target):
-                    if (_sql_string_exprs(node.value)
-                            and not _is_safe_expr(node.value, safe)):
+    changed = True
+    # 不动点：赋值链可任意顺序出现（b = a + "x" 先于 a = "..." + u）。
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            value: Optional[ast.AST]
+            names: List[str] = []
+            if isinstance(node, ast.Assign):
+                value = node.value
+                for target in node.targets:
+                    names.extend(_target_names(target))
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                value = node.value
+                names.extend(_target_names(node.target))
+            elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add):
+                # sql += user_input 等价 sql = sql + user_input
+                value = node.value
+                names.extend(_target_names(node.target))
+                if not _is_safe_expr(value, safe):
+                    for name in names:
+                        if name not in unsafe and name not in safe:
+                            unsafe.add(name)
+                            changed = True
+                continue
+            else:
+                continue
+            tainted = (_is_string_build(value) and not _is_safe_expr(value, safe))
+            if not tainted and value is not None:
+                for sub in ast.walk(value):
+                    if isinstance(sub, ast.Name) and sub.id in unsafe:
+                        tainted = True
+                        break
+            if tainted:
+                for name in names:
+                    if name not in unsafe and name not in safe:
                         unsafe.add(name)
-        elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add):
-            for name in _target_names(node.target):
-                if (_sql_string_exprs(node.value)
-                        and not _is_safe_expr(node.value, safe)):
-                    unsafe.add(name)
+                        changed = True
     return unsafe - safe
 
 
@@ -184,18 +236,19 @@ def check_file(path: Path) -> List[Tuple[int, str]]:
             continue
         sql_expr = call.args[0]
 
-        direct = _sql_string_exprs(sql_expr)
+        # F-fix-2：构造点覆盖 f-string / + 拼接 / % 格式化 / .format()，
+        # 整体非安全即报；变量透传按赋值链追溯（unsafe_names）。
+        direct_unsafe = (_is_string_build(sql_expr)
+                         and not _is_safe_expr(sql_expr, safe))
         indirect = (isinstance(sql_expr, ast.Name)
                     and sql_expr.id in unsafe_names)
-        if not direct and not indirect:
-            continue
-        if direct and all(_is_safe_expr(expr, safe) for expr in direct):
+        if not direct_unsafe and not indirect:
             continue
         if indirect:
-            detail = "变量 %s 由未白名单 f-string 构造" % sql_expr.id
+            detail = ("变量 %s 由未白名单字符串构造"
+                      "（f-string/+ 拼接/格式化）产生" % sql_expr.id)
         else:
-            bad = [expr for expr in direct if not _is_safe_expr(expr, safe)]
-            detail = ast.unparse(bad[0]) if bad else "未白名单 SQL 拼接"
+            detail = ast.unparse(sql_expr)
         findings.append((call.lineno, detail))
     return findings
 
@@ -219,7 +272,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     all_findings: List[Tuple[Path, int, str]] = []
     for path in files:
         for lineno, detail in check_file(path):
-            all_findings.append((path.relative_to(ROOT), lineno, detail))
+            # F-fix-2（QA-N1）：仓外路径 relative_to 会抛 ValueError
+            # traceback，改为绝对路径规范化后展示，报错信息保持清晰。
+            try:
+                display = path.relative_to(ROOT)
+            except ValueError:
+                display = path.resolve()
+            all_findings.append((display, lineno, detail))
 
     if not all_findings:
         print("SQL f-string lint: PASS (%d files, 0 unsafe SQL expressions)"

@@ -8,6 +8,7 @@ import json
 import math
 import uuid
 import os
+import re  # v6.7.6 F-fix-1：迁移脚本 ADD COLUMN 幂等探测
 import time
 import logging
 import threading
@@ -1228,9 +1229,17 @@ class StorageEngine:
                 "INSERT OR REPLACE INTO schema_version (id, value) VALUES (1, ?)",
                 (self._LATEST_DB_VERSION,),
             )
-            # v6.7.6 Q6：v6.7.6 的全部增量 DDL 只写在 0002 迁移脚本里；
-            # 全新库直接复用同一脚本建结构，避免两处 DDL 定义漂移。
-            self._execute_sql_resource(conn, "0002_v676.up.sql", "up")
+        # v6.7.6 Q6：v6.7.6 的全部增量 DDL 只写在 0002 迁移脚本里；
+        # 全新库直接复用同一脚本建结构，避免两处 DDL 定义漂移。
+        # F-fix-1（P2-1 数据风险）：存量库同样幂等执行 0002 做双保险——
+        # v1 存量加密库从未跑过迁移时，archived_memories 缺密文列会导致
+        # 归档后恢复出 encrypted=1 且内容不可解的空记录。CREATE/INDEX 的
+        # IF NOT EXISTS 直接执行；ADD COLUMN 由执行器按 PRAGMA table_info
+        # 逐列探测后添加（SQLite 无 IF NOT EXISTS，绝不重复 ADD）。
+        # schema_version 保持真实值不变（不盖章）：由 doctor 如实报告、
+        # 由 migrate_to_latest() 显式盖章升级；升级时再跑 0002 由同一
+        # 探测逻辑跳过已存在列，两处不冲突。
+        self._execute_sql_resource(conn, "0002_v676.up.sql", "up")
         conn.commit()
 
     @staticmethod
@@ -8095,7 +8104,10 @@ class StorageEngine:
 
                 conn.execute("RELEASE SAVEPOINT batch_add_entry")
                 added_count += 1
-            except (sqlite3.OperationalError, sqlite3.IntegrityError, ValueError):
+            except (sqlite3.OperationalError, sqlite3.IntegrityError,
+                    ValueError, SecurityError):
+                # F-fix-3：SecurityError（如 _seal_blob 加密失败）同样按
+                # 「该条回滚、其余保留」处理，不再让整批 batch_add 崩溃。
                 conn.execute("ROLLBACK TO SAVEPOINT batch_add_entry")
                 conn.execute("RELEASE SAVEPOINT batch_add_entry")
                 logger.warning("Batch entry failed and was rolled back", exc_info=True)
@@ -8468,11 +8480,40 @@ class StorageEngine:
             statements.append(tail)
         return statements
 
+    # v6.7.6 F-fix-1：识别 0002 中 archived_memories 的 ADD COLUMN 语句。
+    # SQLite 的 ADD COLUMN 没有 IF NOT EXISTS 语法，执行前用 PRAGMA
+    # table_info 探测列是否已存在，已存在则跳过（绝不重复 ADD）。
+    _ADD_COLUMN_RE = re.compile(
+        r"^\s*ALTER\s+TABLE\s+archived_memories\s+ADD\s+COLUMN\s+(\w+)",
+        re.IGNORECASE)
+
+    @staticmethod
+    def _archived_memory_columns(conn: sqlite3.Connection) -> set:
+        """v6.7.6 F-fix-1 / F24：PRAGMA 探测 archived_memories 现有列。
+
+        迁移执行器（_init_db 存量库双保险与 migrate_to_latest）与 F24
+        归档读写共用的唯一探测来源，保证「列是否存在」判定一致。
+        """
+        return {row[1] for row in conn.execute(
+            "PRAGMA table_info(archived_memories)")}
+
     def _execute_sql_resource(self, conn: sqlite3.Connection,
                               filename: str, direction: str = "up") -> None:
         """在给定连接上执行一个迁移脚本（DDL 幂等冲突容忍，其余错误抛出）。"""
         for statement in self._split_sql_statements(
                 self._migration_text(filename)):
+            # v6.7.6 F-fix-1：ADD COLUMN 先探测后执行——_init_db 存量库
+            # 双保险与后续 migrate_to_latest() 共用同一探测逻辑，两者
+            # 先后执行不冲突、不重复 ADD，也不改 schema_version。
+            add_col = self._ADD_COLUMN_RE.match(statement)
+            if add_col is not None:
+                existing = {c.lower()
+                            for c in self._archived_memory_columns(conn)}
+                if add_col.group(1).lower() in existing:
+                    logger.info(
+                        "迁移脚本 %s 跳过已存在列 archived_memories.%s"
+                        "（PRAGMA 幂等探测）", filename, add_col.group(1))
+                    continue
             try:
                 conn.execute(statement)
             except sqlite3.OperationalError as exc:
@@ -9114,13 +9155,13 @@ class StorageEngine:
         """v6.7.6 F24：探测 0002 迁移是否已加归档密文列。
 
         未迁移的存量库没有这些列，按 DEFAULT（encrypted=0）走旧语义；
-        本方法只做读取探测，不执行任何 DDL。
+        本方法只做读取探测，不执行任何 DDL。F-fix-1：与迁移执行器共用
+        _archived_memory_columns() 的同一 PRAGMA 探测来源。
         """
         cached = getattr(self, "_archived_crypto_cols", None)
         if cached is None:
             try:
-                cols = {row[1] for row in self._get_conn().execute(
-                    "PRAGMA table_info(archived_memories)")}
+                cols = self._archived_memory_columns(self._get_conn())
                 cached = {"encrypted", "ciphertext", "nonce", "salt",
                           "kdf_params"}.issubset(cols)
             except sqlite3.Error:

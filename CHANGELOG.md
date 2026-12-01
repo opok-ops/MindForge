@@ -41,6 +41,7 @@ All notable changes to MindForge will be documented in this file.
 
 - README / 官网历史宣称 1,613 项，AST 静态统计为 1,610；本版新增/适配测试后，**最终测试总数以 CI `pytest --collect-only` 实测为准**。
 - 本地无 pytest / build，文档一致性守卫以 `--no-testcount` 运行；动态门禁（全量测试、wheel smoke、coverage、mypy、发布 gate 预演）以 CI 结果为最终判据。
+- 覆盖率门禁以 0 为临时基线（Q4 书面豁免），待 CI 实测总覆盖率后收紧（F11 后续项）。
 
 ## [6.7.5] - 2026-11-29
 

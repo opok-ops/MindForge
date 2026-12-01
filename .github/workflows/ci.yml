@@ -12,6 +12,13 @@ permissions:
 
 jobs:
   test:
+    # v6.7.6：显式 job 名，保留既有 4 个 ubuntu 腿的 check 名（test (3.10) 等）。
+    # 原因：GitHub 默认把「所有矩阵维度」拼进 job 名——os 变成基础维度后，
+    # 4 个 ubuntu 腿的名字会变成 test (3.10, ubuntu-latest) 之类，
+    # 而 master 分支保护里登记的 required status check 是旧的 test (3.10)，
+    # 名字对不上会导致任何 PR 都无法满足门禁。
+    # Windows 腿用独立后缀区分（test (3.12) [windows]）。
+    name: test (${{ matrix.python-version }}${{ matrix.os == 'windows-latest' && ' [windows]' || '' }})
     # v6.7.6：os 已成为显式矩阵基础维度，matrix.os 恒有值；
     # 保留 || 'ubuntu-latest' 兜底只为防御 matrix 配置被误改时不至于渲染出空 runs-on。
     runs-on: ${{ matrix.os || 'ubuntu-latest' }}

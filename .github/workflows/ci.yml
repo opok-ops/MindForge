@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   test:
+    # v6.7.6：os 已成为显式矩阵基础维度，matrix.os 恒有值；
+    # 保留 || 'ubuntu-latest' 兜底只为防御 matrix 配置被误改时不至于渲染出空 runs-on。
     runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
@@ -20,10 +22,23 @@ jobs:
         # 自 2026-10-19 起为 Ubuntu 26.04）不再提供 3.9，setup-python 必然失败。
         # 故自 v6.1.0 起最低支持 3.10，与 pyproject 的 requires-python 保持一致。
         python-version: ["3.10", "3.11", "3.12", "3.13"]
-        # v6.5.6：include Windows 3.12 试水档——此前 CI 全 ubuntu，
-        # Windows 特有缺陷（tearDown PermissionError 等 2 例）在
-        # ubuntu 上永不可见（外部评审实测发现的盲区）
+        # os 提升为显式基础维度：默认四档全部 ubuntu。
+        #
+        # v6.7.6 修复（此前 v6.5.6 ~ v6.7.5 的写法有误）：
+        # 旧写法把 os 只写在 include 里（python-version: "3.12" + os: windows-latest）。
+        # GitHub 的 include 语义是「把 include 对象并入原始矩阵值相同的组合」——
+        # python-version: "3.12" 与 ubuntu-3.12 组合同值，于是 include 把
+        # os=windows-latest 并入了那一档、顶替掉 ubuntu-3.12，而非新增第 5 档。
+        # 后果：ubuntu-3.12 这一腿从未真正跑过（远程 run 46634368716 实测：
+        # 9 个 job 中测试腿只有 4 个，且 test (3.12) 的 labels 为 ['windows-latest']）。
+        # 现改为「os 基础维度 + include 纯追加」，得到 4 档 ubuntu + 1 档 windows = 5 腿。
+        os: [ubuntu-latest]
         include:
+          # v6.5.6：Windows 3.12 试水档——此前 CI 全 ubuntu，
+          # Windows 特有缺陷（tearDown PermissionError 等 2 例）在
+          # ubuntu 上永不可见（外部评审实测发现的盲区）。
+          # v6.7.6：因上述 include 顶替语义，此档曾挤掉 ubuntu-3.12；
+          # 现基础维度已显式声明 os: ubuntu-latest，本档为纯追加，不再顶替任何 ubuntu 档。
           - python-version: "3.12"
             os: windows-latest
 

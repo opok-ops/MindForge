@@ -15,6 +15,15 @@ jobs:
     # v6.7.6：os 已成为显式矩阵基础维度，matrix.os 恒有值；
     # 保留 || 'ubuntu-latest' 兜底只为防御 matrix 配置被误改时不至于渲染出空 runs-on。
     runs-on: ${{ matrix.os || 'ubuntu-latest' }}
+    # v6.7.6 修复：Windows 腿的默认 shell 是 pwsh（PowerShell Core），不识别
+    # bash 风格的「行尾反斜杠续行」。v6.7.6 batch C 给 Run tests 加了 \ 续行后，
+    # Windows 档的 "Run tests" 步骤 0 秒内直接失败（远程 run 46634368716 实测：
+    # test (3.12) 的 Run tests 步骤 dur_s=0），而 v6.7.5 的单行命令时该档是绿的。
+    # 统一把 test job 的 run 步骤切到 bash（windows-latest 自带 Git Bash），
+    # 让续行与引号规则在两个平台完全一致，避免这类「只在 Windows 上炸」的回归。
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:

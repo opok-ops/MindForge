@@ -248,7 +248,7 @@ def _validate_path(
     try:
         resolved = target.resolve()
     except (OSError, RuntimeError) as e:
-        raise ValueError(f"路径解析失败: {e}")
+        raise ValueError(f"路径解析失败: {e}") from e
 
     # 校验在允许的基础目录内（防止路径遍历越界）
     base_dirs = [
@@ -8138,8 +8138,8 @@ def _validate_url_safe(url):
     # DNS 解析并检查所有 IP
     try:
         infos = socket.getaddrinfo(hostname, None)
-    except socket.gaierror:
-        raise ValueError("DNS 解析失败")
+    except socket.gaierror as exc:
+        raise ValueError("DNS 解析失败") from exc
     safe_ip = None
     for info in infos:
         ip = info[4][0]

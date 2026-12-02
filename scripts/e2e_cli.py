@@ -47,8 +47,8 @@ def run(args, timeout=120, raw=False):
         return out, ms
     try:
         return json.loads(out), ms
-    except json.JSONDecodeError:
-        raise AssertionError(f"stdout 非纯 JSON: {out[:400]}")
+    except json.JSONDecodeError as exc:
+        raise AssertionError(f"stdout 非纯 JSON: {out[:400]}") from exc
 
 
 def step(name, fn):

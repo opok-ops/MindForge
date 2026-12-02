@@ -172,7 +172,7 @@ def _safe_path(path_str, must_exist=False, allow_symlinks=False,
     try:
         resolved = target.resolve()
     except (OSError, RuntimeError) as e:
-        raise ValueError(f"路径解析失败: {e}")
+        raise ValueError(f"路径解析失败: {e}") from e
 
     if not allow_symlinks:
         import os as _os
@@ -3851,7 +3851,7 @@ class StorageEngine:
 
             except Exception as e:
                 conn.rollback()
-                raise SecurityError(f"重加密失败，已回滚：{e}")
+                raise SecurityError(f"重加密失败，已回滚：{e}") from e
 
     def health_check(self) -> dict:
         """数据库健康检查（v5.0.5 新增）

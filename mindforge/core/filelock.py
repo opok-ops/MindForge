@@ -35,9 +35,9 @@ def exclusive_file_lock(path: Path, timeout: float = 60.0):
             try:
                 acquire()
                 break
-            except OSError:
+            except OSError as exc:
                 if time.monotonic() >= deadline:
-                    raise TimeoutError(f"Timed out waiting for lock: {path}")
+                    raise TimeoutError(f"Timed out waiting for lock: {path}") from exc
                 time.sleep(0.05)
         try:
             yield

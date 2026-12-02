@@ -3,6 +3,22 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.7.7] - 2026-12-02
+
+异常链清偿与全面体检收口版：对 v6.7.6 做全面体检（CI 六 job 本地全量复现 + compileall + ruff F/E9/B/PLE 高信号规则深扫），确认无功能性 bug；清偿全部 9 处 B904 异常链缺失，4 处非功能死代码已随 62981e6 先行合入。公开 API、异常类型与文案零变更；存量库字节级兼容。
+
+### 修复与清偿
+
+- **B904 异常链全量清偿（9 处）**：`api/server.py` 时间戳校验、`cli/main.py` 路径解析与 DNS 校验、`core/filelock.py` 锁竞争超时、`core/mindforge.py` backup key_file 拒绝、`core/storage.py` 路径解析与 rekey 回滚、`scripts/baidu_push.py` Sitemap 解析、`scripts/e2e_cli.py` JSON 契约——统一补 `raise ... from`，底层异常显式保留为 `__cause__`，traceback 不再把原始错误降级为隐式上下文；异常类型与文案不变。
+- **死代码清偿（4 处，62981e6）**：`recall.py` 自赋值改注释化 pass；`e2e_daemon.py` p95 死代码纳入延迟契约输出（断言仍仅 p50<50ms）与多余 f 前缀移除；`check_sql_fstring.py` 未使用 `Dict` 导入移除。
+
+### 测试与验证
+
+- 新增 6 项异常链契约（`tests/test_v677_exception_chains.py`）：API 时间戳 / storage 与 CLI 路径解析（mock 注入 OSError/RuntimeError）/ CLI DNS（mock gaierror，零网络）/ 文件锁超时（真实双 fd 竞争，Linux flock 与 Windows msvcrt 均适用）/ Sitemap 非法 XML（真实临时文件）。
+- 本版 CI `pytest --collect-only` 实测收集 **1626** 项，官网、README（中英）与本条目已统一为 1626。
+- 全量 **1626** 项测试通过情况以 CI run 日志为准（本地 `pytest --collect-only` 实测收集 1626 项）。
+- 本地全量复验全绿：pytest 1625 passed / 1 skipped（LoCoMo 数据集条件跳过）/ 27 subtests、e2e_cli 16/16、daemon 13/13、latency/scale guard、mypy、bandit -lll High 0、SQL f-string lint、docs 一致性守卫、wheel 干净环境冒烟、pip-audit 运行时+开发双扫描；ruff F/E9/B904 复扫 0 发现。
+
 ## [6.7.6] - 2026-11-30
 
 诚实修复收口版：围绕 schema 版本与迁移、加密边界与派生数据、写入一致性、交付门禁、文档口径与索引水化完成 F1–F24 共 24 项修复。公开 API 不变；默认关闭派生数据加密时与上一版本字节级兼容；存量库可读、可迁移。

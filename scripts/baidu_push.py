@@ -79,7 +79,7 @@ def extract_urls_from_sitemap(sitemap_path):
     try:
         root = ET.parse(str(path)).getroot()
     except ET.ParseError as exc:
-        raise ValueError("Sitemap 不是合法的 XML：{}".format(exc))
+        raise ValueError("Sitemap 不是合法的 XML：{}".format(exc)) from exc
 
     urls = []
     for loc in root.iter():

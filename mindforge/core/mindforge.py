@@ -2663,13 +2663,13 @@ class MindForge:
                         _project_root = Path(__file__).resolve().parent.parent
                         try:
                             key_path.resolve().relative_to(_project_root)
-                        except ValueError:
+                        except ValueError as exc:
                             raise ValueError(
                                 f"backup() 拒绝打包：key_file {key_path} 不在项目根目录 "
                                 f"{_project_root} 内，疑似由恶意 config 注入。"
                                 f"如确需使用外部路径，请设置 "
                                 f"MINDFORGE_ALLOW_EXTERNAL_KEY_FILE=1"
-                            )
+                            ) from exc
                     zf.write(key_path, ".key")
 
             # 3. 配置快照

@@ -368,8 +368,8 @@ def _validate_float_ts(value) -> float:
         raise ValueError("Field 'valid_from'/'valid_to' must be a number")
     try:
         f = float(value)
-    except (TypeError, ValueError):
-        raise ValueError("Field 'valid_from'/'valid_to' must be a number")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Field 'valid_from'/'valid_to' must be a number") from exc
     if f < 0:
         raise ValueError("Field 'valid_from'/'valid_to' must be >= 0")
     return f

@@ -16,7 +16,8 @@ TAUGHT = "User's name is Alex. Prefers concise, type-hinted Python."
 
 def _run(args, cwd):
     return subprocess.run(CLI + args, cwd=cwd, capture_output=True,
-                          text=True, timeout=180)
+                          text=True, encoding="utf-8", errors="replace",
+                          timeout=180)
 
 
 def test_demo_recalls_across_processes(tmp_path):

@@ -519,7 +519,8 @@ def cmd_demo(args):
     def run(extra):
         return subprocess.run(
             [sys.executable, "-m", "mindforge.cli.main", "--db-path", db, *extra],
-            cwd=tmp, capture_output=True, text=True, timeout=120,
+            cwd=tmp, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=120,
         )
 
     with tempfile.TemporaryDirectory(prefix="mf_demo_") as tmp:

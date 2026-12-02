@@ -101,7 +101,7 @@ def main():
             assert data["status"] == "ok" and data["id"], data
             ids.append(data["id"])
             lat.append(ms)
-        return f"写入 5 条", int(sum(lat[-5:]))
+        return "写入 5 条", int(sum(lat[-5:]))
     step("add ×5（JSON 契约：status/id）", do_add)
 
     def do_search():
@@ -197,7 +197,7 @@ def main():
         p50 = lat_sorted[len(lat_sorted) // 2]
         p95 = lat_sorted[int(len(lat_sorted) * 0.95) - 1] if len(lat_sorted) >= 20 else max(lat_sorted)
         assert p50 < 50, f"延迟契约：daemon 单请求 p50 应 <50ms，实际 {p50:.1f}ms"
-        return f"n={len(lat)}, p50={p50:.1f}ms, max={max(lat):.1f}ms", 0
+        return f"n={len(lat)}, p50={p50:.1f}ms, p95={p95:.1f}ms, max={max(lat):.1f}ms", 0
     step("延迟契约（p50 < 50ms，对照 CLI 子进程 698ms）", do_latency)
 
     d.close()

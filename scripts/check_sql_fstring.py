@@ -23,7 +23,7 @@ import argparse
 import ast
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Iterable, List, Optional, Set, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCAN_DIR = ROOT / "mindforge"

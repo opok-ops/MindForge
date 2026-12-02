@@ -104,7 +104,7 @@ class RecallEngine:
             elif not isinstance(minimum, Importance):
                 if (isinstance(minimum, int) and not isinstance(minimum, bool)
                         and 0 <= minimum <= 3):
-                    minimum = minimum
+                    pass  # 合法 int rank（0-3）原样保留，下游直接用作 rank
                 else:
                     raise ValueError(
                         "min_importance must be an Importance, valid name, or rank 0-3"

@@ -52,7 +52,7 @@ def main() -> int:
 
     add_times = []
     t0 = time.perf_counter()
-    for i, text in enumerate(seeds):
+    for _i, text in enumerate(seeds):
         ta = time.perf_counter()
         mf.add(text, category="programming", tags=["bench"], source_agent="scale")
         add_times.append((time.perf_counter() - ta) * 1000)

@@ -70,6 +70,13 @@ embedding 依赖（实际启用 3~4 路而非全部 6 路）。
 - All unhandled exceptions return a generic `{"error": "Internal server error"}`; tracebacks go to debug logs only, never to the HTTP response.
 - TLS optional (TLS 1.2+ minimum) when cert/key files are provided.
 
+### Least-privilege / read-only deployments (v6.7.11)
+
+- Set `MINDFORGE_READONLY=1` to run a **read-only instance**: the REST API rejects all `POST`/`PUT`/`DELETE` with `403` (GET search/stats remain), and the MCP server only executes whitelisted read-only tools (fail-closed: anything not on the whitelist returns a tool error without side effects).
+- Use this to issue **least-privilege tokens** to untrusted or third-party agents: point them at a read-only instance so they can recall/query but never add, update, or delete. Destructive tools such as `memory_delete` (dsh plugin) / `gdpr_erase` are intentional capabilities, not defects — scope them away for callers that don't need them.
+- Default is `MINDFORGE_READONLY=0` (full access for authenticated callers); existing deployments are unchanged.
+- The dsh plugin pins exact dependency versions and ships a committed `package-lock.json` (lockfileVersion 3) so `npm ci` reproduces the audited tree.
+
 ## Supply Chain
 
 - Runtime dependency pinned: `cryptography>=50.0.2,<52` (above the line affected by CVE-2026-69249).

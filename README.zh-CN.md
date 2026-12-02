@@ -4,9 +4,9 @@
 
 **AI Agent 的终身记忆库，就在本地一个文件里。** 今晚关掉你的 Agent，明天它还记得你的名字、你的偏好、你的项目。正文静态加密、毫秒级召回、不需要任何云账号。
 
-**硬实力数字，不是下载量：** 1637 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+**硬实力数字，不是下载量：** 1642 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
-> **开发历程** — 一个 18 岁的中专生，一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.7.10：没有团队，没有融资，1637 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个 18 岁的中专生，一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.7.11：没有团队，没有融资，1642 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨**，2008 年 1 月 10 日出生 · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -14,7 +14,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.7.10-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.7.11-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -131,6 +131,8 @@ MindForge stats
 ```
 
 ## 最新动态
+
+- **v6.7.11 — 安全审计复核收口 + 只读最小权限**（2026-12-02）。对照当前源码逐条复核外部审计点名（唯一高危 SSRF 项确为误报：metadata.google.internal 在 webhook 拒绝黑名单；硬编码"密钥"均为测试假口令；base64/Δimp 非混淆）。清偿剩余两项低级别建议：新增 `MINDFORGE_READONLY=1` 只读模式（REST 拒一切写、MCP 只读白名单 fail-closed），便于给不可信 Agent 发最小权限 token；dsh 插件依赖改精确版本并与已入库 lockfile 同步。5 项新契约，全量 1642 项；默认行为不变。
 
 - **v6.7.10 — 「60 秒正反馈」版本**（2026-12-02）。新增 `MindForge demo`：一条命令在临时库跑两个独立进程，教一句话→退出→新进程召回（约 2 秒、零依赖模式、不碰真实库）。README 中英第一屏改为 `pip install mindforge-memory && MindForge demo` + 硬实力数字条（1637 项测试 · 10 万条 p50 3.0ms · 单文件 98MB），不以下载量为卖点。4 项新契约，全量 1637 项。
 

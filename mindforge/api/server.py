@@ -599,6 +599,22 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "Unauthorized"}, 401)
         return False
 
+    def _check_readonly(self):
+        """v6.7.11 最小权限：MINDFORGE_READONLY=1 时拒绝一切写方法。
+
+        只读实例供对外发放最小权限 token（如仅召回/统计的 Agent）：
+        GET 检索/统计保留，POST/PUT/DELETE 一律 403。默认关闭，存量行为不变。
+        返回 True 表示已拒绝（调用方应直接 return）。
+        """
+        flag = os.environ.get("MINDFORGE_READONLY", "0").strip().lower()
+        if flag in ("1", "true", "yes", "on"):
+            self._send_json(
+                {"error": "Read-only mode (MINDFORGE_READONLY=1): write operations disabled"},
+                403,
+            )
+            return True
+        return False
+
     def do_OPTIONS(self):
         # v5.6.2 安全修复：OPTIONS 也走限流，防止 CORS Preflight DoS
         if not self._check_rate_limit():
@@ -1129,6 +1145,9 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
         if not self._check_rate_limit(write=True):
             return
 
+        if self._check_readonly():
+            return
+
         if not self._check_auth():
             return
 
@@ -1570,6 +1589,9 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
         if not self._check_rate_limit(write=True):
             return
 
+        if self._check_readonly():
+            return
+
         if not self._check_auth():
             return
 
@@ -1648,6 +1670,9 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
 
         # v5.6.1: 写操作也加限流；v5.7.0 P2：写路径走更严配额
         if not self._check_rate_limit(write=True):
+            return
+
+        if self._check_readonly():
             return
 
         if not self._check_auth():

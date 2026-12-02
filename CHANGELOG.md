@@ -3,6 +3,27 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.7.11] - 2026-12-02
+
+外部安全审计复核收口版：对照当前源码逐条核验审计点名（高危 SSRF 项确为误报、硬编码密钥均为测试假口令、base64/Δimp 非混淆），并清偿剩余两项低级别建议。公开 API 不变；存量库字节级兼容；默认行为不变。
+
+### 安全 / 最小权限
+
+- **只读最小权限模式（`MINDFORGE_READONLY=1`）**：REST 拒绝一切 POST/PUT/DELETE（403），GET 检索/统计保留；MCP 仅放行只读白名单工具（fail-closed，非白名单返回工具错误且不执行副作用）。为对外发放最小权限 token 提供机制——不可信 Agent 指向只读实例即可召回/查询但无法增删改。默认关闭，存量部署不变。5 项新契约（`tests/test_v6711_readonly.py`）。SECURITY.md 增补最小权限部署说明。
+- **dsh 插件依赖锁版本**：`plugins/dsh/package.json` 的 `^` 浮动依赖/dev 依赖改精确版本（dsh-session/dsh-tools 0.2.0-rc.2、@types/node 22.20.5、typescript 5.9.3），并同步已入库的 `package-lock.json`（lockfileVersion 3）根条目，`npm ci` 复现审计树；peerDependencies 保留范围语义。
+
+### 审计复核结论（误报澄清，见 SECURITY.md / 本条目）
+
+- 高危 `metadata.google.internal`（event_bus.py）位于 SSRF **拒绝黑名单**，命中即 raise，非访问；Webhook 有 DNS 全解析校验、禁跟 3xx、拒内网/回环/链路本地（fail-closed）。
+- 5 项"硬编码密钥"均在 tests/ 下，为 rekey/加密导出/2FA 的假测试口令，非真实凭证。
+- base64 为加解密序列化与多模态/联邦传输编码；`Δimp` 为 CLI 输出符号；均非代码混淆。
+
+### 测试与版本面
+
+- 测试数 1637 → **1642**（+5 只读契约）。全量 **1642** 项测试通过情况以 CI run 日志为准（本地实测 1641 passed / 1 skipped，LoCoMo 数据集条件跳过）。
+- `mindforge/core/version.py`、README（中英）徽章/故事行/硬数字条、官网（JSON-LD / 顶栏 / hero / 安装示例 / 开发者板块 / 五处测试数 / 更新日志）、RELEASE.md、LAUNCH.md、7 个版本钉住测试全量同步到 6.7.11。
+
+
 ## [6.7.10] - 2026-12-02
 
 「60 秒正反馈」版：把安装变成一条命令立刻可见的跨会话记忆证明；首屏改用无法伪造的硬实力数字。公开 API 不变；存量库字节级兼容。

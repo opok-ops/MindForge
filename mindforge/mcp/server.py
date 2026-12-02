@@ -2631,6 +2631,31 @@ _FEDERATED_TOOL_NAMES = {
 }
 
 
+# v6.7.11 最小权限：只读模式下仅放行明确无副作用的查询类工具（fail-closed：
+# 未列入白名单的一律拒绝）。默认 MINDFORGE_READONLY=0 时本表不生效，存量不变。
+_READONLY_TOOLS = frozenset({
+    "memory_search", "memory_list", "memory_stats", "memory_importance",
+    "memory_context", "memory_reflection", "memory_lineage", "memory_diff",
+    "memory_valid_at", "memory_evolution_history", "memory_reinforce",
+    "memory_graph_stats", "memory_graph_related",
+    "memory_skill_match", "memory_skill_render", "memory_skill_stats",
+    "agent_emotion", "char_relationship", "drama_genre_trend",
+    "drama_binge_score", "drama_plot_thread", "drama_episode_curve",
+    "drama_screen_time", "fed_acl_list", "fed_acl_check", "fed_acl_stats",
+    "share_conflict_list", "share_conflict_stats", "intent_router",
+    "conflict_scan", "rerank_search", "embedding_status", "fed_peer_list",
+    "fed_memory_list_shared", "fed_search", "fed_stats", "timeline_viz",
+    "gdpr_report", "forget_explain", "follow_up_due", "v6_status",
+    "space_list", "space_memories", "space_stats", "preview_channels",
+    "preview_snapshot", "preview_timeline", "capabilities",
+})
+
+
+def _readonly_enabled() -> bool:
+    return os.environ.get("MINDFORGE_READONLY", "0").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
 def _handle_tools_call(mf, request: Dict[str, Any], actor: str = "") -> Dict[str, Any]:
     params = request.get("params") or {}
     # v6.6.2（F4）修复：params 非对象与未知工具名按 JSON-RPC 2.0 规范回
@@ -2644,6 +2669,15 @@ def _handle_tools_call(mf, request: Dict[str, Any], actor: str = "") -> Dict[str
         arguments = {}
     if name not in HANDLERS:
         raise _JsonRpcError(-32602, f"Unknown tool: {name}")
+    if _readonly_enabled() and name not in _READONLY_TOOLS:
+        # 只读实例：非白名单工具按工具层失败返回（isError），不执行副作用
+        return {
+            "content": [{"type": "text", "text": json.dumps({
+                "ok": False,
+                "error": f"Read-only mode (MINDFORGE_READONLY=1): tool '{name}' disabled",
+            }, ensure_ascii=False)}],
+            "isError": True,
+        }
     if name in _FEDERATED_TOOL_NAMES:
         # 联邦工具的身份只能由服务端注入；无服务端 actor 时表示受信
         # 本机 CLI，必须清除客户端伪造的 actor/agent_id，而不是回落采信。

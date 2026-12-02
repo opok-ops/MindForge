@@ -21,6 +21,23 @@ _vector_degradation_warned = False
 # 防止低质量向量结果干扰文本检索
 VECTOR_MIN_SCORE_THRESHOLD = 0.40
 
+
+def _fact_current(entry: Any, now: float) -> bool:
+    """v6.7.9：bi-temporal「当前有效」判定，search 主路径只召回现在有效的事实。
+
+    valid_to > 0 且 <= now：已作废（supersede / conflict reconcile 关闭窗口的
+    旧事实）；valid_from > now：尚未生效。两者都不进当前检索结果——历史
+    查询走 valid_at(as-of)，版本与审计完整保留。0 = 无边界（既有默认），
+    行为不变。修复前旧事实关窗后仍被 search 当现状召回（主张与代码不符）。
+    """
+    vt = getattr(entry, "valid_to", 0.0) or 0.0
+    if vt and vt <= now:
+        return False
+    vf = getattr(entry, "valid_from", 0.0) or 0.0
+    if vf and vf > now:
+        return False
+    return True
+
 # v5.5.5 P0 修复：文本+向量加权融合权重
 # 文本检索更精准，权重更高；向量检索补充语义，权重较低
 TEXT_WEIGHT = 0.6
@@ -1084,7 +1101,7 @@ class QueryEngine:
         fill_candidates: Dict[str, Tuple[float, str]] = {}
         temporal_mixed = False
         if not self.storage.encrypted and query:
-            for mid, s, lbl in self._temporal_candidates(query, time_anchor):
+            for mid, s, _lbl in self._temporal_candidates(query, time_anchor):
                 if explain:
                     _bd(mid)["temporal"] = max(s, _bd(mid).get("temporal", 0.0))
                 # v6.6.2 (B-5)：仅当 s > existing 才覆盖（去掉 = 平分
@@ -1100,7 +1117,7 @@ class QueryEngine:
                         _bd(mid)["winner"] = "temporal"
                         _bd(mid)["final"] = s
         if query:
-            for mid, s, lbl in self._graph_candidates(query):
+            for mid, s, _lbl in self._graph_candidates(query):
                 if explain:
                     _bd(mid)["graph"] = max(s, _bd(mid).get("graph", 0.0))
                 if mid not in score_map and s >= fill_candidates.get(mid, (0.0, ""))[0]:
@@ -1147,6 +1164,10 @@ class QueryEngine:
 
             entry = _cached_get(doc_id)
             if not entry:
+                continue
+
+            # v6.7.9：已作废 / 尚未生效的事实不进当前检索（历史走 valid_at）
+            if not _fact_current(entry, start):
                 continue
 
             if categories and entry.category not in categories:
@@ -1212,6 +1233,9 @@ class QueryEngine:
                     break
                 entry = _cached_get(mid)
                 if not entry:
+                    continue
+                # v6.7.9：补盲路同样不召回已作废 / 尚未生效的事实
+                if not _fact_current(entry, start):
                     continue
                 if categories and entry.category not in categories:
                     continue

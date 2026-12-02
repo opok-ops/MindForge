@@ -614,7 +614,7 @@ class MemoryCompressor:
         policy = self._cluster_policy(entries, actor)
         if len(entries) != len(cluster.source_ids) or policy is None:
             return False
-        cluster.source_ids = [getattr(e, "id") for e in entries]
+        cluster.source_ids = [e.id for e in entries]
         cluster.privacy, cluster.owner = policy
         cluster.summary = self.generate_summary(
             cluster.source_ids, actor, session_id, entries=entries)

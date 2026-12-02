@@ -8,8 +8,8 @@
 
 ## 1. 一句话钩子（所有渠道的第一行）
 
-- **EN**: *Your AI forgets you every time you close it. MindForge makes it remember.*
-- **中文**: **你的 AI 关掉再打开，还认得你。**
+- **EN**: *Your agent remembers what you told it last month — and won't feed you facts that expired three months ago.*
+- **中文**: **你的 Agent 会记得你上个月说过什么，也不会拿三个月前就作废的事糊弄你。**
 
 支撑句（第二行，按需取用）：
 
@@ -18,21 +18,21 @@
 
 身份反差句（故事钩子，事实见 README「The story」）：
 
-- EN: Built solo by an 18-year-old vocational-school student over eight months. No team, no funding, 1,626 tests.
-- 中文：一个 18 岁的中专生，一个人写了八个多月。没有团队，没有融资，1626 项测试。
+- EN: Built solo by an 18-year-old vocational-school student over eight months. No team, no funding, 1,633 tests.
+- 中文：一个 18 岁的中专生，一个人写了八个多月。没有团队，没有融资，1633 项测试。
 
 ## 2. 三十秒 pitch（视频口播 / 电梯陈述）
 
 > Every time you close your AI agent, it forgets you. Your name, your preferences, your project — gone.
 > MindForge is a memory layer that lives in one local file. Teach it once; close the process; come back tomorrow — it still remembers. Encrypted on your disk, answers in milliseconds, no cloud account.
-> It's open source, MIT, with 1,626 tests and a reproducible benchmark suite. Built by one 18-year-old developer in eight months.
+> It's open source, MIT, with 1,633 tests and a reproducible benchmark suite. Built by one 18-year-old developer in eight months.
 > pip install mindforge-memory. Your agent, but it remembers you.
 
 中文版：
 
 > 你的 AI 每次关掉都会把你忘掉。名字、偏好、项目，全没了。
 > MindForge 是一个装在本地单个文件里的记忆层。教它一次，关掉进程，明天回来——它还记得。数据加密在你磁盘上，毫秒级想起来，不需要云账号。
-> 开源 MIT 协议，1626 项测试，评测套件可复现。一个 18 岁的开发者，一个人写了八个多月。
+> 开源 MIT 协议，1633 项测试，评测套件可复现。一个 18 岁的开发者，一个人写了八个多月。
 > pip install mindforge-memory。让你的 Agent 认得你。
 
 ## 3. Show HN（英文首发主渠道）
@@ -48,7 +48,7 @@
 > The problem: every time you close your agent, it forgets you. MindForge stores memories in a single local SQLite file: four-tier lifecycle (sensory → short-term → long-term → permanent) with Ebbinghaus-based decay, hybrid retrieval, AES-256-GCM at rest, and MCP / CLI / REST interfaces. Close the process, reopen tomorrow — it still remembers.
 >
 > What's real today:
-> - 1,626 tests; CI matrix: Ubuntu Python 3.10–3.13 + Windows 3.12.
+> - 1,633 tests; CI matrix: Ubuntu Python 3.10–3.13 + Windows 3.12.
 > - 100k entries (~10M chars): search p50 3.0 ms on realistic mixed queries, 98 MB db.
 > - LoCoMo full suite (1,986 questions, LLM-judged): 58.4% vs 24.2% bare-context baseline, same protocol. An open benchmark suite (`mindforge.bench`) lets any memory system compete under one protocol — including beating us.
 > - Zero-dependency mode works with stdlib only (3-path lexical retrieval); `pip install mindforge-memory[embedding]` adds the semantic path.
@@ -64,7 +64,7 @@
 - *Why not mem0?* Different trade-off: local-first single file vs cloud/hosted pipeline. Their published numbers use a different protocol; we invite same-protocol runs via `mindforge.bench`.
 - *Why SQLite?* One file that moves with you, WAL + FTS5, zero ops. Horizontal scaling is explicitly out of scope.
 - *Six-way retrieval?* Only with the embedding extra. Zero-dependency mode is 3-path; we say so everywhere.
-- *Why should I trust a solo project?* 1,626 tests, public CI, reproducible benchmarks, honest limitations list, MIT. Bus factor is real — it's one person.
+- *Why should I trust a solo project?* 1,633 tests, public CI, reproducible benchmarks, honest limitations list, MIT. Bus factor is real — it's one person.
 
 ## 4. Reddit
 
@@ -72,29 +72,29 @@
 
 Body：用 Show HN body 的前四段 + 本地部署细节（Ollama embedding 后端支持、MCP 接 Claude Code / 任意 MCP client、零依赖模式纯 stdlib）。强调 local / privacy / no-telemetry。
 
-**r/Python** — Title: *MindForge: a pure-stdlib-capable memory library for AI agents (SQLite + FTS5, 1,626 tests, MIT)*
+**r/Python** — Title: *MindForge: a pure-stdlib-capable memory library for AI agents (SQLite + FTS5, 1,633 tests, MIT)*
 
 Body：侧重工程质量——type hints、mypy、bandit、pip-audit、契约测试文化、`--explain` 可解释检索。
 
 ## 5. Product Hunt
 
-- **Tagline** (≤60): *Your AI forgets you. MindForge makes it remember.*
-- **Description**: Lifelong memory for AI agents in one local file. Encrypted at rest, millisecond recall, MCP/CLI/REST. Open source, MIT, 1,626 tests. Built solo by an 18-year-old developer in eight months.
+- **Tagline** (≤60): *Remembers last month. Won't cite expired facts.*
+- **Description**: Lifelong memory for AI agents in one local file. Encrypted at rest, millisecond recall, MCP/CLI/REST. Open source, MIT, 1,633 tests. Built solo by an 18-year-old developer in eight months.
 - **First comment**: 用三十秒 pitch + 诚实边界段。
 - **Gallery**: demo.gif（仓库 docs/assets/demo.gif）→ 架构图 → BENCHMARKS 表格截图。
 
 ## 6. X / Twitter thread（5 条）
 
-1. Your AI forgets you every time you close it. I spent 8 months fixing that — solo, 18 years old, no funding. MindForge is open source today. 🧵
+1. Your agent should remember what you told it last month — and never feed you facts that expired three months ago. I spent 8 months building that, solo, 18 years old, no funding. MindForge is open source today. 🧵
 2. One local SQLite file. Teach it once → close the process → reopen tomorrow → it still remembers. AES-256-GCM at rest. No cloud account. [附 demo.gif]
-3. Numbers that reproduce: 100k entries, 3.0 ms p50 search. LoCoMo full suite 58.4% vs 24.2% bare-context baseline, same protocol. 1,626 tests.
+3. Numbers that reproduce: 100k entries, 3.0 ms p50 search. LoCoMo full suite 58.4% vs 24.2% bare-context baseline, same protocol. 1,633 tests.
 4. What it can't do (yet): no horizontal scaling; multi-hop recall is weak; zero-dependency mode misses paraphrases. The limits list ships with the README, not buried.
 5. pip install mindforge-memory · github.com/opok-ops/MindForge — an open benchmark suite lets any memory system beat us under one protocol. Come try.
 
 ## 7. 中文渠道（身份反差叙事）
 
 - **V2EX / 掘金**：标题《18 岁中专生，一个人写了八个多月：给 AI Agent 做一个本地记忆库》。正文 = 开发历程 + 技术干货（FTS5 高频短语剪枝、索引失明修复这类真实踩坑，CHANGELOG 里全是素材）+ 诚实边界。
-- **小红书 / 抖音**：三十秒口播用第 2 节中文版；封面字「你的 AI 关掉再打开，还认得你」；画面用 demo.gif 的三幕结构（教一次 → 关掉 → 还记得）。
+- **小红书 / 抖音**：三十秒口播用第 2 节中文版；封面字「你的 Agent 会记得你上个月说过什么，也不会拿三个月前就作废的事糊弄你」；画面用 demo.gif 的三幕结构（教一次 → 关掉 → 还记得）。
 - **即刻**：钩子 + GIF + 一句「评测套件开放，欢迎同口径来打」。
 
 ## 8. 首发执行清单

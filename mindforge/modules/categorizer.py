@@ -94,7 +94,7 @@ class TaxonomyManager:
         content_lower = content.lower()
         tags = []
 
-        for keyword, cat_id in self._keyword_map.items():
+        for keyword, _cat_id in self._keyword_map.items():
             if keyword in content_lower:
                 if keyword not in tags:
                     tags.append(keyword)

@@ -3,6 +3,29 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.7.9] - 2026-12-02
+
+主张人话化 + 主张审计抓出真 bug 版：价值主张压成一句可复述的人话；审计发现「已作废事实仍被当现状召回」的真实缺陷并修复；全面体检深扫归零。公开 API 不变；存量库字节级兼容。
+
+### 价值主张人话化
+
+- **一句人话**：「你的 Agent 会记得你上个月说过什么，也不会拿三个月前就作废的事糊弄你 / Your agent remembers what you told it last month — and won't feed you facts that expired three months ago.」同步 README（中英）首屏、官网 hero、LAUNCH.md 钩子/Tagline/首推、OG 分享卡片重生成。
+
+### 修复（主张审计发现的真实 bug）
+
+- **P1 已作废 / 尚未生效事实仍被当前检索召回**：`supersede` 与 conflict reconcile 会关闭旧事实有效窗口（`valid_to=now`），但 `query.search` 主路径此前不过滤 bi-temporal 窗口——旧事实关窗后仍被当现状召回，与产品主张和 README「expires the old fact」表述不符。修复：新增 `_fact_current`（`valid_to>0 且 <=now` 或 `valid_from>now` 判非当前），在结果构建点与第 5/6 路补盲点统一过滤；`valid_at` as-of 历史查询、版本与审计保留不受影响；0=无边界的既有默认行为不变。7 项新契约（`tests/test_v679_expired_facts.py`：过期隐藏 / 未来生效隐藏 / 无边界回归 / supersede 旧隐新显 / as-of 历史保留 / temporal 路过期过滤 / 加密库过期隐藏）。
+
+### 全面体检与清偿
+
+- **ruff F/E9/B/PLE 深扫归零**：B905 `zip()` 无 strict 8 处加 `strict=True`（两侧长度同源构造或有 len 守卫，正常路径零行为变更；杜绝静默截断导致的错配缓存/错配向量）；B009 常量 getattr 2 处改直接属性访问；B007 未用循环变量 13 处改名（按循环实例精确改，同名有用循环不动）。
+- 门禁复验：compileall 全过；bandit -lll High 0；SQL f-string lint 69 文件 0 unsafe；mypy（收敛清单）Success；e2e CLI 16/16、daemon 13/13；文档一致性守卫全过。
+
+### 测试与版本面
+
+- 测试数 1626 → **1633**（+7 过期事实契约）。全量 **1633** 项测试通过情况以 CI run 日志为准（本地实测 1632 passed / 1 skipped，LoCoMo 数据集条件跳过）。
+- `mindforge/core/version.py`、README（中英）徽章/架构图/故事行、官网（JSON-LD / 顶栏 / hero / 安装示例 / 开发者板块 / 五处测试数 / 更新日志）、RELEASE.md、LAUNCH.md、7 个版本钉住测试全量同步到 6.7.9。
+
+
 ## [6.7.8] - 2026-12-02
 
 「被看见」版本：功能代码零变更，把工程价值翻译成传播价值。公开 API、异常类型与文案零变更；存量库字节级兼容；测试数维持 1626。

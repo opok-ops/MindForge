@@ -1382,7 +1382,7 @@ class MindForge:
                        token_estimate=0)
         merged = []
         seen = set()
-        for i, q in enumerate(queries[:8]):  # 上限 8 条防御
+        for _i, q in enumerate(queries[:8]):  # 上限 8 条防御
             if not q:
                 continue
             res = self.search(
@@ -3030,13 +3030,13 @@ class MindForge:
                     if _dedup_engine and _existing_vec_cache:
                         new_vec = _dedup_engine.encode(content)
                         if new_vec:
-                            for ex_id, ex_vec in _existing_vec_cache.items():
+                            for _ex_id, ex_vec in _existing_vec_cache.items():
                                 sim = EmbeddingEngine.cosine_similarity(new_vec, ex_vec)
                                 if sim >= dedup_threshold:
                                     is_dup = True
                                     break
                     else:
-                        for ex_id, ex_content in _existing_contents:
+                        for _ex_id, ex_content in _existing_contents:
                             sim = SequenceMatcher(None, content, ex_content).ratio()
                             if sim >= dedup_threshold:
                                 is_dup = True
@@ -6304,7 +6304,7 @@ class MindForge:
         for e in entries:
             created_ts = 0.0
             try:
-                created_ts = getattr(e, "created_at").timestamp()
+                created_ts = e.created_at.timestamp()
             except Exception:
                 pass
             d = {"id": str(e.id), "content": str(e.content),

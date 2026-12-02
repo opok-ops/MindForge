@@ -461,7 +461,7 @@ class KnowledgeGraph:
                 total_w = 1.0
                 return GraphPath(entities=entity_names, relations=rels, total_weight=total_w)
 
-            for neighbor_id, rel_type, weight in self._adjacency.get(current, []):
+            for neighbor_id, rel_type, _weight in self._adjacency.get(current, []):
                 if neighbor_id in visited:
                     continue
                 visited.add(neighbor_id)

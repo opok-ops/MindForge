@@ -1,10 +1,10 @@
 # MindForge
 
-### Your AI forgets you every time you close it. MindForge makes it remember.
+### Your agent remembers what you told it last month — and won't feed you facts that expired three months ago.
 
 **Lifelong memory for AI agents, in one local file.** Close your agent tonight — tomorrow it still knows your name, your preferences, your project. Encrypted at rest, millisecond recall, no cloud account.
 
-> **The story** — built solo by an 18-year-old vocational-school student over eight months, from v1.0 (March 2026) to v6.7.8: no team, no funding, 1,626 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — built solo by an 18-year-old vocational-school student over eight months, from v1.0 (March 2026) to v6.7.9: no team, no funding, 1,633 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 
@@ -14,7 +14,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.7.8-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.7.9-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -116,6 +116,8 @@ MindForge-bench run --dataset locomo --data locomo10.json \
 
 ## What's New
 
+- **v6.7.9 — plain-words promise + the bug the promise audit found** (2026-12-02). The value proposition is now one repeatable sentence: *your agent remembers what you told it last month — and won't feed you facts that expired three months ago.* Auditing that promise against the code found a real bug: superseded / expired facts (closed `valid_to` windows) were still recalled as current by `search`. Fixed with a `_fact_current` filter at both result-build points; as-of history (`valid_at`), versions and audits untouched. 7 new contracts; full suite 1,633. Deep scan (ruff F/E9/B/PLE) cleared to zero: 8 `zip(strict=True)` hardenings, 2 constant-getattr and 13 unused-loop-variable cleanups.
+
 - **v6.7.8 — the "get seen" release** (2026-12-02). Zero functional code changes: hook-first bilingual README, a real-CLI demo GIF (`docs/assets/demo.gif`, regenerable via `scripts/make_demo_gif.py`), a reproducible contract-ID lookup case (**50/50 top-1 hits, p50 2.52 ms**, `examples/contract_lookup_demo.py`), an English launch kit ([LAUNCH.md](LAUNCH.md)), and a single-protocol benchmarks page with an honest limits list ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,400+ tests**.
@@ -199,7 +201,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│           MindForge v6.7.8            │
+│           MindForge v6.7.9            │
 │  Cognitive Layer  Personality · KnowledgeGraph       │
 │                   MemoryEvolution · FederatedMemory  │
 ├──────────────────────────────────────────────────────┤

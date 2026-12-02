@@ -65,7 +65,7 @@ def aggregate_markdown(paths: List[str]) -> str:
                  .get(c, {}).get("acc")) for r, _ in reps) + " |")
 
     env_lines = ["", "## 环境声明", ""]
-    for (rep, p), lab in zip(reps, labels):
+    for (rep, p), lab in zip(reps, labels, strict=True):
         e = rep.get("env", {})
         env_lines.append(
             f"- **{lab}**: bench {e.get('bench_version')} | "

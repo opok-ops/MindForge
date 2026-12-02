@@ -6253,7 +6253,7 @@ class StorageEngine:
 
         # 构建共现矩阵
         co_occurrence: Dict[str, Dict[str, int]] = {}
-        for scene_id, char_set in scene_chars.items():
+        for _scene_id, char_set in scene_chars.items():
             char_list = list(char_set)
             for i in range(len(char_list)):
                 for j in range(i + 1, len(char_list)):
@@ -8155,7 +8155,7 @@ class StorageEngine:
 
         similarities.sort(key=lambda x: x[0], reverse=True)
         results = []
-        for sim, row in similarities[:limit]:
+        for _sim, row in similarities[:limit]:
             entry = self._row_to_entry(row)
             entry.content = self._plaintext_for_index(entry)
             results.append(entry)
@@ -8715,7 +8715,7 @@ class StorageEngine:
             ]
             ws.append(headers)
 
-            for col_num, header in enumerate(headers, 1):
+            for col_num, _header in enumerate(headers, 1):
                 cell = ws.cell(row=1, column=col_num)
                 cell.fill = header_fill
                 cell.font = header_font
@@ -9601,7 +9601,7 @@ class StorageEngine:
         for mem_id, vec in candidates:
             if not vec or len(vec) != len(query_vec):
                 continue
-            dot = sum(a * b for a, b in zip(query_vec, vec))
+            dot = sum(a * b for a, b in zip(query_vec, vec, strict=True))
             norm1 = sum(a * a for a in query_vec) ** 0.5
             norm2 = sum(b * b for b in vec) ** 0.5
             if norm1 == 0.0 or norm2 == 0.0:
@@ -9638,7 +9638,7 @@ class StorageEngine:
                         ok = denom > 0
                         scores = np.zeros(len(blobs), dtype=np.float32)
                         scores[ok] = (mat[ok] @ q) / denom[ok]
-                        for (mid, _), sc in zip(chunk, scores):
+                        for (mid, _), sc in zip(chunk, scores, strict=True):
                             sc = float(sc)
                             if len(heap) < pool:
                                 heapq.heappush(heap, (sc, mid))
@@ -9838,7 +9838,7 @@ class StorageEngine:
                 errors += len(valid)
                 continue
 
-            for (mem_id, _), vec in zip(valid, vecs):
+            for (mem_id, _), vec in zip(valid, vecs, strict=True):
                 if vec is None:
                     errors += 1
                     continue

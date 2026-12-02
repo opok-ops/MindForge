@@ -203,7 +203,7 @@ class QueryExpander:
         # Same length: check for 0 or 1 substitution
         if la == lb:
             diff = 0
-            for ca, cb in zip(a, b):
+            for ca, cb in zip(a, b, strict=True):
                 if ca != cb:
                     diff += 1
                     if diff > 1:
@@ -289,7 +289,7 @@ class QueryExpander:
         if (typo if typo is not None else self.enable_typo):
             suggestions = self._typo_candidates(tokens)
             if suggestions:
-                for bad, goods in suggestions.items():
+                for _bad, goods in suggestions.items():
                     for g in goods:
                         _add(g)
                 typo_parts = [f"{b}→{'/'.join(g)}" for b, g in suggestions.items()]

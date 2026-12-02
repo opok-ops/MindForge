@@ -1,10 +1,10 @@
 # MindForge
 
-### 你的 AI 关掉再打开，还认得你。
+### 你的 Agent 会记得你上个月说过什么，也不会拿三个月前就作废的事糊弄你。
 
 **AI Agent 的终身记忆库，就在本地一个文件里。** 今晚关掉你的 Agent，明天它还记得你的名字、你的偏好、你的项目。正文静态加密、毫秒级召回、不需要任何云账号。
 
-> **开发历程** — 一个 18 岁的中专生，一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.7.8：没有团队，没有融资，1626 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个 18 岁的中专生，一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.7.9：没有团队，没有融资，1633 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨**，2008 年 1 月 10 日出生 · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -12,7 +12,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.7.8-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.7.9-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -111,6 +111,8 @@ MindForge stats
 ```
 
 ## 最新动态
+
+- **v6.7.9 — 主张人话化 + 主张审计抓出真 bug**（2026-12-02）。价值主张压成一句可复述的人话：「你的 Agent 会记得你上个月说过什么，也不会拿三个月前就作废的事糊弄你。」对着这句主张审计代码，抓到真 bug：被 supersede / 冲突 reconcile 关窗的已作废事实仍被 search 当现状召回。修复：`_fact_current` 在结果构建点与补盲点统一过滤；as-of 历史（`valid_at`）、版本与审计不受影响。7 项新契约，全量 1633 项；ruff F/E9/B/PLE 深扫归零（8 处 zip strict 加固、2 处常量 getattr、13 处未用循环变量清偿）。
 
 - **v6.7.8 — 「被看见」版本**（2026-12-02）。功能代码零变更：双语 README 钩子重写、真实 CLI 演示 GIF（`docs/assets/demo.gif`，`scripts/make_demo_gif.py` 可再生成）、可复现合同编号查询案例（**top-1 命中 50/50，p50 2.52ms**，`examples/contract_lookup_demo.py`）、英文首发套件（[LAUNCH.md](LAUNCH.md)）、统一口径评测页与诚实短板清单（[docs/BENCHMARKS.md](docs/BENCHMARKS.md)）。
 

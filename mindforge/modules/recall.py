@@ -133,7 +133,7 @@ class RecallEngine:
                 entity_name, depth=1, max_results=10
             )
 
-            for related_name, rel_type, weight in related:
+            for related_name, _rel_type, weight in related:
                 expanded_query = f"{query} {related_name}"
                 result = self.query_engine.search(
                     query=expanded_query,

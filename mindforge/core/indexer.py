@@ -60,7 +60,7 @@ class TFIDFVectorizer:
 
         self.vocab = {word: idx for idx, word in enumerate(sorted(all_tokens))}
 
-        for word, idx in self.vocab.items():
+        for word, _idx in self.vocab.items():
             self.idf[word] = math.log((self.doc_count + 1) / (df[word] + 1)) + 1
         # v6.4.8: df 表留存，供 incremental_fit 延续精确计数
         self._df = dict(df)

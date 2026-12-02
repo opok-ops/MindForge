@@ -596,7 +596,7 @@ class FastEmbedBackend(EmbeddingBackend):
             return None
         try:
             results = [v.tolist() for v in self._model.embed(texts)]
-            for t, v in zip(texts, results):
+            for t, v in zip(texts, results, strict=True):
                 self._cache_put(t, v)
             return results
         except Exception as e:
@@ -938,7 +938,7 @@ class EmbeddingEngine:
         """
         if not v1 or not v2 or len(v1) != len(v2):
             return 0.0
-        dot = sum(a * b for a, b in zip(v1, v2))
+        dot = sum(a * b for a, b in zip(v1, v2, strict=True))
         norm1 = sum(a * a for a in v1) ** 0.5
         norm2 = sum(b * b for b in v2) ** 0.5
         if norm1 == 0.0 or norm2 == 0.0:

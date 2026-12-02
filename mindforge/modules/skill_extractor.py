@@ -305,7 +305,7 @@ class SkillExtractor:
         for cl in clusters[: self.max_skills]:
             cl_mems = [memories[i] for i in cl]
             texts = [str(m.get("content", "")) for m in cl_mems]
-            ids = [str(m.get("id", i)) for i, m in zip(cl, cl_mems)]
+            ids = [str(m.get("id", i)) for i, m in zip(cl, cl_mems, strict=True)]
             name, desc = self._summarize_name(cl_mems)
             slots = self._extract_slots(texts)
             steps = self._extract_steps(texts)

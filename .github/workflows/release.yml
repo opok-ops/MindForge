@@ -85,17 +85,24 @@ jobs:
         run: |
           set -euo pipefail
           SHA=$(git rev-parse HEAD)
-          if ! CONCLUSION=$(gh run list --workflow=ci.yml --commit "$SHA" \
-            --json conclusion --jq '.[0].conclusion'); then
+          # v6.7.7 修复：ci.yml 对 tag 推送也会触发 CI——打 tag 发版时，同 SHA
+          # 会立刻多出一条「进行中」的新 run（conclusion=null）。旧写法取 .[0]
+          # （最新一条）必然拿到这条 null，把「发布触发的新 run 还没跑完」误判成
+          # 「未找到 CI run」，v6.7.6/v6.7.7 两次 tag 发布均被自己的门禁误拒
+          # （远程 Release run #63/#64 实测 11s/14s 即失败）。现改为：过滤掉
+          # 未完成（conclusion=null）的 run，取最新一条「已完成」的结论——
+          # 进行中的 run 不影响判定；已完成且非 success 仍阻断（CI 红仍拒绝）。
+          if ! CONCLUSION=$(gh run list --workflow=ci.yml --commit "$SHA" --limit 50 \
+            --json conclusion --jq '[.[] | select(.conclusion != null)] | .[0].conclusion // empty'); then
             echo "::error::无法查询同 SHA 的 CI run（$SHA），拒绝发布"
             exit 1
           fi
           if [ -z "$CONCLUSION" ] || [ "$CONCLUSION" = "null" ]; then
             if [ "$FORCE_CI_GATE" = "true" ]; then
-              echo "::warning::未找到 SHA $SHA 的 CI run，按 force_ci_gate=true 放行"
+              echo "::warning::未找到 SHA $SHA 的已完成 CI run，按 force_ci_gate=true 放行"
               exit 0
             fi
-            echo "::error::未找到同 SHA 的 CI run（$SHA），拒绝发布"
+            echo "::error::未找到同 SHA 的已完成 CI run（$SHA），拒绝发布"
             exit 1
           fi
           echo "CI conclusion for $SHA = $CONCLUSION"

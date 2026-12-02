@@ -88,17 +88,21 @@ jobs:
         run: |
           set -euo pipefail
           SHA=$(git rev-parse HEAD)
-          if ! CONCLUSION=$(gh run list --workflow=ci.yml --commit "$SHA" \
-            --json conclusion --jq '.[0].conclusion'); then
+          # v6.7.7 修复：与 release.yml 同源的门禁缺陷——tag 推送自身会在同 SHA
+          # 上触发一条新的「进行中」CI run，旧写法 .[0] 取其 null 结论即误拒
+          # （远程 Publish to PyPI run #96 实测 12s 失败）。改为取最新一条
+          # 「已完成」的 CI 结论；进行中不影响判定，已完成且非 success 仍阻断。
+          if ! CONCLUSION=$(gh run list --workflow=ci.yml --commit "$SHA" --limit 50 \
+            --json conclusion --jq '[.[] | select(.conclusion != null)] | .[0].conclusion // empty'); then
             echo "::error::无法查询同 SHA 的 CI run（$SHA），拒绝上传 PyPI"
             exit 1
           fi
           if [ -z "$CONCLUSION" ] || [ "$CONCLUSION" = "null" ]; then
             if [ "$FORCE_CI_GATE" = "true" ]; then
-              echo "::warning::未找到 SHA $SHA 的 CI run，按 force_ci_gate=true 放行"
+              echo "::warning::未找到 SHA $SHA 的已完成 CI run，按 force_ci_gate=true 放行"
               exit 0
             fi
-            echo "::error::未找到同 SHA 的 CI run（$SHA），拒绝上传 PyPI"
+            echo "::error::未找到同 SHA 的已完成 CI run（$SHA），拒绝上传 PyPI"
             exit 1
           fi
           echo "CI conclusion for $SHA = $CONCLUSION"

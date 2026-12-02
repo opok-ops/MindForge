@@ -3,6 +3,39 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.7.8] - 2026-12-02
+
+「被看见」版本：功能代码零变更，把工程价值翻译成传播价值。公开 API、异常类型与文案零变更；存量库字节级兼容；测试数维持 1626。
+
+### 钩子与叙事
+
+- **README 双语钩子重写**：开头从技术栈陈述改为结果导向——「你的 AI 关掉再打开，还认得你 / Your AI forgets you every time you close it. MindForge makes it remember.」；身份反差故事（18 岁中专生、八个多月、1626 项测试）前置到第一屏；中文 README「项目简介」上移至评测细节之前；单机边界声明保留在头部。
+
+### 演示与复现
+
+- **真实 CLI 演示 GIF**（`docs/assets/demo.gif`，365KB）：三幕结构「教一次 → 关掉进程 → 新进程依然召回」，全部画面来自真实 subprocess 运行的 CLI stdout（零依赖模式 --json），无手拼数据；生成脚本 `scripts/make_demo_gif.py` 入库可复现（Pillow 仅为生成依赖）。
+- **可复现案例**（`examples/contract_lookup_demo.py`）：300 条带唯一合同编号的客户记录、50 次随机编号查询，固定种子 20261202，零依赖模式实测 **top-1 命中 50/50**、查询 p50 2.52ms / p95 2.76ms、写入 0.52s。
+
+### 渠道与首发
+
+- **LAUNCH.md 首发套件**：一句话钩子（中英）、三十秒 pitch、Show HN / Reddit / Product Hunt / X 英文文案、中文渠道叙事、首发执行清单与跟帖弹药；所有数字可溯源到 README / CHANGELOG / docs/BENCHMARKS.md。
+- **官网 SEO**：新增 1200×630 OG 分享卡片（`website/assets/og-card.png`）与 og:image / twitter:image 元信息；预留 Google 站点验证插槽。
+
+### 效果证明与诚实边界
+
+- **docs/BENCHMARKS.md**：实测数字统一口径页——合同编号案例、LoCoMo 全量演进（24.2% 基线 → 51.5% 双判官 → 58.4% 终局）、与 mem0 官方 92.5 的口径差异说明（题量 / 系统边界 / adversarial 判法三处不同，不硬比），以及短板清单（零依赖三路检索、单机边界、multi-hop 12.1% / open-domain 13.5%、无可公开企业客户）。
+- 同口径对比邀请：`mindforge.bench` 的 `BaseBackend` 协议对任何系统开放，欢迎提交 MindForge 输掉的同口径结果。
+
+### 版本面
+
+- `mindforge/core/version.py`、README（中英）徽章与架构图、官网（JSON-LD / 顶栏 / hero / 安装示例 / 开发者板块 / 更新日志）、RELEASE.md 全量同步到 6.7.8；7 个历史版本钉住测试随动到 6.7.8。
+
+### 测试与验证
+
+- 全量 **1626** 项测试通过情况以 CI run 日志为准（本地 `pytest --collect-only` 实测收集 1626 项）。
+- 本地全量复验：1625 passed / 1 skipped（LoCoMo 数据集条件跳过）；文档一致性守卫 98 项断言全过；ruff F/E9/B 对新增脚本 0 发现；演示 GIF 与合同编号案例均为真实运行产物。
+
+
 ## [6.7.7] - 2026-12-02
 
 异常链清偿与全面体检收口版：对 v6.7.6 做全面体检（CI 六 job 本地全量复现 + compileall + ruff F/E9/B/PLE 高信号规则深扫），确认无功能性 bug；清偿全部 9 处 B904 异常链缺失，4 处非功能死代码已随 62981e6 先行合入。公开 API、异常类型与文案零变更；存量库字节级兼容。

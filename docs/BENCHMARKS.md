@@ -1,0 +1,88 @@
+# Benchmarks & Comparisons — the honest edition
+
+本页只放**可复现的实测数字**，并把每个数字的口径写清楚。不能同口径对比的地方，直说，不硬比。
+
+English summary at the bottom. 所有命令都在仓库内，欢迎复现后公开打脸。
+
+---
+
+## 1. 可复现案例：合同编号精确找回（零依赖模式）
+
+场景：销售/法务 Agent 按唯一合同编号找回客户记录——编号是低频唯一 token，词法检索的主场。
+
+```bash
+python examples/contract_lookup_demo.py --json
+```
+
+实测（2026-12-02，Linux x86_64 云主机，Python 3.12.11，零依赖模式 TF-IDF + FTS5 + Fuzzy，固定种子 20261202）：
+
+| 指标 | 结果 |
+|---|---|
+| 记录数 | 300 条客户记录，每条含唯一合同编号（HT-2026-0001 … HT-2026-0300） |
+| 查询数 | 50 次随机编号查询 |
+| **top-1 命中** | **50/50** |
+| **top-10 命中** | **50/50** |
+| 写入总耗时 | 0.52 s（300 条） |
+| 查询延迟 | p50 2.52 ms / p95 2.76 ms |
+
+换措辞的语义查询（"喜欢什么代码风格"→"prefers concise, type-hinted Python"）不在此案例保证范围内——零依赖模式没有语义路，见第 5 节诚实边界。
+
+## 2. LoCoMo 全量评测（LLM 判官，1986 问 / 10 会话）
+
+口径：LoCoMo 全量 1,986 问；三段式管道 Backend（检索）→ Answerer（生成）→ Judge（1–10 分，**≥9 记正确**）；会话隔离记忆库；生成器接口层不接触金标准答案；adversarial 类金标语义为"正确拒答"（v6.5.2 起，拒绝把陷阱当标准答案的口径）。
+
+| 报告 | 总正确率 | 说明 |
+|---|---|---|
+| 裸上下文基线 | 24.2% | 同口径 context_window backend |
+| 首次全量报告（2026-11-13） | 51.5% | 双判官交叉验证：DeepSeek 51.5% / Kimi K3.1 52.72%（Δ1.2pt） |
+| **v6.5.12 检索修复后复验（终局数字）** | **58.4%（+5.6pt）** | temporal 40.2% · single-hop 66.4% · multi-hop 12.1% · open-domain 13.5% · adversarial 95.3% |
+
+复现（自备 LoCoMo 数据与 LLM API key）：
+
+```bash
+MindForge-bench run --dataset locomo --data locomo10.json \
+    --judge llm --answerer llm --judge-api-key sk-xxx
+# 零成本冒烟（无需 key）：
+MindForge-bench run
+MindForge-bench run --backend context_window
+MindForge-bench report out1.json out2.json --out cmp.md
+```
+
+数据文件不随包分发：`snap-research/locomo`。历史逐轮结果在 `benchmarks/results/`。
+
+## 3. 和 mem0 怎么比：口径不同，不硬比
+
+mem0 官方公布的 LoCoMo 成绩为 **92.5**（2026-04 发布的 token-efficient 算法，平均 6,956 tokens/查询；见其官方评测页与博客）。这个数字**不能**和上表的 58.4% 直接比大小，因为口径至少差在三处：
+
+1. **题量与切分**：mem0 开源评测框架的 LOCOMO 为 10 段对话约 300 问；MindForge 报告是全量 1,986 问。
+2. **系统边界**：mem0 数字来自其完整产品管线（LLM 抽取 + 其生成/回答栈，托管平台含私有优化）；MindForge 的 58.4% 是"检索 backend + 独立 answerer + 独立 judge"的解耦口径，检索层不碰生成。
+3. **adversarial 判法**：MindForge 把 cat5 金标语义改为"正确拒答"；不同框架对陷阱题的判分口径不一。
+
+来源：
+- <https://docs.mem0.ai/core-concepts/memory-evaluation>
+- <https://mem0.ai/blog/state-of-ai-agent-memory-2026>
+- <https://github.com/mem0ai/memory-benchmarks>
+
+**正确的比法**：`mindforge.bench` 的 `BaseBackend` 协议（add/search）对任何系统开放——把 mem0 OSS、LangChain Memory、Zep 或你自己的实现接进来，同一数据、同一 answerer、同一 judge 跑一遍。我们欢迎任何人提交同口径对比结果（含 MindForge 输掉的），PR 直接进 `benchmarks/results/`。在同口径结果出来之前，本页不写"谁更强"。
+
+## 4. 规模与检索质量（实测口径见 README）
+
+- 10 万条（约千万字）：add ~546/s，search p50 稀有词 6.8ms / 真实混合 3.0ms / 病态全库词 0.4ms，库体积 98MB（v6.4.9 干净环境全管线实测）。
+- 固定种子质量基准（2k 条）：needle Recall@1 = 1.0，MRR = 1.0，干扰查询零误召回（`benchmarks/quality_bench.py`）。
+- LongMemEval：接口已备，**未跑**（需外部 LLM API key）。不报没跑过的数字。
+
+## 5. 诚实边界（短板清单）
+
+- **零依赖模式只有三路检索**（TF-IDF + FTS5 + Fuzzy）：换措辞的语义查询可能召回不到。装 `.[embedding]` 才有向量路，六路融合才完整。README 的"六路混合检索"不是零依赖模式的默认能力。
+- **单机定位**：无横向扩展路径；>10^5 条 / TF-IDF 降级模式 ~700MB 进程内存需另行评估。
+- **LoCoMo 弱项如实挂着**：multi-hop 12.1%、open-domain 13.5%——组装层聚合与查询拆解是已命名的改进目标，不是已解决项。
+- **加密边界**：正文静态加密，派生索引默认不加密（可选开关见 `docs/ADR-001-derived-data-encryption.md`）。
+- **没有可公开讲的企业客户**：商业模式尚未成形，不做客户案例包装。
+- 融合权重为小样本调参（非标准 RRF），校准 tracked as M3；`search --explain` 可查每条结果的逐路得分。
+
+## English summary
+
+- **Reproducible case**: 300 client records with unique contract IDs, 50 random ID queries, zero-dependency mode — **50/50 top-1 hits**, p50 2.52 ms (`python examples/contract_lookup_demo.py --json`, fixed seed).
+- **LoCoMo full suite** (1,986 questions, LLM judge ≥9/10): 24.2% bare-context baseline → 51.5% first report (dual-judge) → **58.4%** after v6.5.12 retrieval fixes.
+- **vs mem0**: mem0's published 92.5 uses a different protocol (~300-question subset, full product pipeline, hosted optimizations). We do not claim a like-for-like win or loss. `mindforge.bench` accepts any `BaseBackend` implementation — run everything under one protocol and publish the result, including ours losing.
+- **Known weaknesses stay listed**: 3-path retrieval in zero-dependency mode, single-machine bounds, multi-hop 12.1% / open-domain 13.5% on LoCoMo, no public enterprise customers yet.

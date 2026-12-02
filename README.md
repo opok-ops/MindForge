@@ -1,18 +1,20 @@
 # MindForge
 
-**A local-first, production-ready single-machine tool for AI agents (no horizontal scaling path; >10^5 entries require separate evaluation).**
+### Your AI forgets you every time you close it. MindForge makes it remember.
 
-> **Maintainer** — **Gu Fengyu (顾冯雨)**, born 2008-01-10 · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · Feedback: [2638895480@qq.com](mailto:2638895480@qq.com)
+**Lifelong memory for AI agents, in one local file.** Close your agent tonight — tomorrow it still knows your name, your preferences, your project. Encrypted at rest, millisecond recall, no cloud account.
 
-MindForge gives AI agents a persistent, structured long-term memory: a four-tier lifecycle model, knowledge graphs, hybrid retrieval, at-rest encryption of memory content (derived indexes excluded), and MCP / CLI / REST interfaces. All data stays on your machine.
-
-> **The story** — one developer, eight months, from v1.0 (March 2026) to v6.7.7: no team, no funding, 1,626 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — built solo by an 18-year-old vocational-school student over eight months, from v1.0 (March 2026) to v6.7.8: no team, no funding, 1,626 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 
+> **Maintainer** — **Gu Fengyu (顾冯雨)**, born 2008-01-10 · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · Feedback: [2638895480@qq.com](mailto:2638895480@qq.com)
+
+*Single-machine by design: no horizontal scaling path; >10^5 entries require separate evaluation. See [measured bounds](#scale--quality-benchmarks-v649-measured).*
+
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.7.7-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.7.8-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -22,9 +24,13 @@ MindForge gives AI agents a persistent, structured long-term memory: a four-tier
 
 [English](README.md) · [中文文档](README.zh-CN.md) · [Live Demo](https://opok-ops.github.io/MindForge/) · [Documentation](docs/) · [Discussions](https://github.com/opok-ops/MindForge/discussions)
 
+![MindForge CLI demo — add a memory, close, reopen, still recalled](docs/assets/demo.gif)
+
 ---
 
 ## Overview
+
+In plain words: **your agent's memory survives restarts, stays on your disk, and answers in milliseconds.** Under the hood that's a four-tier lifecycle model, knowledge graphs, hybrid retrieval, at-rest encryption of memory content (derived indexes excluded), and MCP / CLI / REST interfaces — but you don't need any of those words to use it.
 
 Agent memory solutions that rely on cloud backends introduce latency, cost, and privacy trade-offs. MindForge takes the opposite approach: memory is computed and stored locally, encrypted at rest, and exposed through standard interfaces your existing agents already speak.
 
@@ -38,7 +44,14 @@ Key design decisions:
 
 ## Quick Start
 
-Install from source, then start writing and reading memories in minutes:
+Install from PyPI (or from source), then start writing and reading memories in minutes:
+
+```bash
+pip install mindforge-memory               # zero ML deps: 3-path retrieval (TF-IDF + FTS5 + fuzzy)
+pip install "mindforge-memory[embedding]"  # + vector path → full 6-way hybrid retrieval
+```
+
+Or from source:
 
 ```bash
 git clone https://github.com/opok-ops/MindForge.git
@@ -102,6 +115,8 @@ MindForge-bench run --dataset locomo --data locomo10.json \
 - TF-IDF degraded mode process memory at 100k: ~700 MB. Index LRU cap: 100,000 docs (`MINDFORGE_INDEX_MAX_DOCS`). These are local single-machine bounds: no horizontal scaling path exists, and >100k entries / >700 MB must be evaluated separately.
 
 ## What's New
+
+- **v6.7.8 — the "get seen" release** (2026-12-02). Zero functional code changes: hook-first bilingual README, a real-CLI demo GIF (`docs/assets/demo.gif`, regenerable via `scripts/make_demo_gif.py`), a reproducible contract-ID lookup case (**50/50 top-1 hits, p50 2.52 ms**, `examples/contract_lookup_demo.py`), an English launch kit ([LAUNCH.md](LAUNCH.md)), and a single-protocol benchmarks page with an honest limits list ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,400+ tests**.
 
@@ -184,7 +199,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│           MindForge v6.7.7            │
+│           MindForge v6.7.8            │
 │  Cognitive Layer  Personality · KnowledgeGraph       │
 │                   MemoryEvolution · FederatedMemory  │
 ├──────────────────────────────────────────────────────┤
@@ -291,6 +306,8 @@ See [SECURITY.md](SECURITY.md) for the full security policy.
 ## Documentation
 
 - [Full documentation](docs/)
+- [Benchmarks & comparisons — honest edition](docs/BENCHMARKS.md)
+- [Launch kit (EN-first copy & checklist)](LAUNCH.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing guide](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)

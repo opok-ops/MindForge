@@ -1,16 +1,18 @@
 # MindForge
 
-**生产可用的单机 AI Agent 终身记忆工具，本地优先；无横向扩展路径，10^5 条以上需另行评估。**
+### 你的 AI 关掉再打开，还认得你。
+
+**AI Agent 的终身记忆库，就在本地一个文件里。** 今晚关掉你的 Agent，明天它还记得你的名字、你的偏好、你的项目。正文静态加密、毫秒级召回、不需要任何云账号。
+
+> **开发历程** — 一个 18 岁的中专生，一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.7.8：没有团队，没有融资，1626 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨**，2008 年 1 月 10 日出生 · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
-MindForge 为 AI Agent 提供持久、结构化的长期记忆：四层记忆生命周期、知识图谱、混合检索、正文静态加密（派生索引除外），以及 MCP / CLI / REST 统一接口。所有数据运行并存储在本机。
-
-> **开发历程** — 一个人，八个多月，从 v1.0（2026 年 3 月）到 v6.7.7：没有团队，没有融资，1626 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+*单机定位：无横向扩展路径，10^5 条以上需另行评估，实测边界见[规模与质量实测](#规模与质量实测v649)。*
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.7.7-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.7.8-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -20,8 +22,23 @@ MindForge 为 AI Agent 提供持久、结构化的长期记忆：四层记忆生
 
 [English](README.md) · [中文文档](README.zh-CN.md) · [在线体验](https://opok-ops.github.io/MindForge/) · [完整文档](docs/) · [讨论区](https://github.com/opok-ops/MindForge/discussions)
 
+![MindForge CLI 演示——写入记忆，关掉重开，依然召回](docs/assets/demo.gif)
+
 ---
 
+## 项目简介
+
+说人话：**你的 Agent 的记忆不怕重启、只存在你的磁盘上、毫秒级就能想起来。** 底层是四层记忆生命周期、知识图谱、混合检索、正文静态加密（派生索引除外）与 MCP / CLI / REST 统一接口——但用起来不需要懂这些词。
+
+依赖云端的 Agent 记忆方案会引入延迟、成本与隐私权衡。MindForge 采取相反的设计：记忆在本机计算与存储、落盘加密，并通过现有 Agent 已熟悉的统一接口对外提供。
+
+核心设计原则：
+
+- **本地优先。** 零云端依赖。存储基于 SQLite + FTS5（WAL 模式），单文件携带，可随环境迁移。
+- **结构化记忆。** 四层模型（感官 / 短期 / 长期 / 永久），依据艾宾浩斯遗忘曲线自动晋升与衰减。
+- **检索质量。** 六条互补检索通路融合为一份排序结果，而非单一向量索引。
+- **默认加密。** 落盘 AES-256-GCM，新密钥默认 scrypt 派生（PBKDF2 仅历史兼容）；支持导出受信任的加密备份。
+- **开放接口。** MCP Server（90 个工具）、Python SDK、带 Shell 补全的 CLI，以及面向非 Python 应用的 REST API。
 
 ## 标准化评测工具集（v6.7.0，`mindforge.bench`）
 
@@ -56,21 +73,16 @@ MindForge-bench run --dataset locomo --data locomo10.json \
 - 完整 LLM 判官基准（LoCoMo/LongMemEval）接口已备未跑（需外部 LLM API key）。
 - TF-IDF 降级模式 100k 进程内存 ~700MB；索引 LRU 上限 100,000 文档（`MINDFORGE_INDEX_MAX_DOCS`）。这是本地单机边界：无横向扩展路径，超过 10 万条 / 700MB 需另行评估。
 
-## 项目简介
-
-依赖云端的 Agent 记忆方案会引入延迟、成本与隐私权衡。MindForge 采取相反的设计：记忆在本机计算与存储、落盘加密，并通过现有 Agent 已熟悉的统一接口对外提供。
-
-核心设计原则：
-
-- **本地优先。** 零云端依赖。存储基于 SQLite + FTS5（WAL 模式），单文件携带，可随环境迁移。
-- **结构化记忆。** 四层模型（感官 / 短期 / 长期 / 永久），依据艾宾浩斯遗忘曲线自动晋升与衰减。
-- **检索质量。** 六条互补检索通路融合为一份排序结果，而非单一向量索引。
-- **默认加密。** 落盘 AES-256-GCM，新密钥默认 scrypt 派生（PBKDF2 仅历史兼容）；支持导出受信任的加密备份。
-- **开放接口。** MCP Server（90 个工具）、Python SDK、带 Shell 补全的 CLI，以及面向非 Python 应用的 REST API。
-
 ## 快速开始
 
-源码安装后，几分钟内即可写入与检索记忆：
+PyPI 直装或源码安装，几分钟内即可写入与检索记忆：
+
+```bash
+pip install mindforge-memory               # 零 ML 依赖：三路检索（TF-IDF + FTS5 + 模糊）
+pip install "mindforge-memory[embedding]"  # + 向量通路 → 完整六路混合检索
+```
+
+或源码安装：
 
 ```bash
 git clone https://github.com/opok-ops/MindForge.git
@@ -99,6 +111,8 @@ MindForge stats
 ```
 
 ## 最新动态
+
+- **v6.7.8 — 「被看见」版本**（2026-12-02）。功能代码零变更：双语 README 钩子重写、真实 CLI 演示 GIF（`docs/assets/demo.gif`，`scripts/make_demo_gif.py` 可再生成）、可复现合同编号查询案例（**top-1 命中 50/50，p50 2.52ms**，`examples/contract_lookup_demo.py`）、英文首发套件（[LAUNCH.md](LAUNCH.md)）、统一口径评测页与诚实短板清单（[docs/BENCHMARKS.md](docs/BENCHMARKS.md)）。
 
 v6.1.3 – v6.4.9 连发（2026-11-01 → 11-11，两日内四发），由 **1258 项测试**（1257 通过 + 1 环境性跳过）护航。
 
@@ -270,6 +284,8 @@ memory:
 ## 文档
 
 - [完整文档](docs/)
+- [评测与对标——诚实版](docs/BENCHMARKS.md)
+- [首发套件（英文首发文案与清单）](LAUNCH.md)
 - [更新日志](CHANGELOG.md)
 - [贡献指南](CONTRIBUTING.md)
 - [安全策略](SECURITY.md)

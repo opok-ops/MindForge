@@ -6354,7 +6354,7 @@ class StorageEngine:
         positive_words = {
             "好", "棒", "优秀", "成功", "完成", "解决", "开心", "满意", "喜欢",
             "good", "great", "excellent", "success", "happy", "love", "perfect",
-            "完成", "突破", "提升", "优化", "改进", "有效", "正确", "赞同",
+            "突破", "提升", "优化", "改进", "有效", "正确", "赞同",
         }
         negative_words = {
             "坏", "差", "失败", "错误", "问题", "bug", "崩溃", "讨厌", "不满",
@@ -7820,7 +7820,7 @@ class StorageEngine:
                           # v5.7.6 新增：bi-temporal 取代 + GDPR 被遗忘权
                           "supersede", "gdpr_erase",
                           # v5.7.7 新增：Agent 治理 + 冲突调和 + 连接器
-                          "agent_pin", "agent_forget", "agent_decay_boost",
+                          "agent_pin", "agent_decay_boost",
                           "conflict_expire", "conflict_reconcile",
                           "connector_ingest",
                           # v5.7.9 新增：知识图谱抽取
@@ -10146,8 +10146,6 @@ class StorageEngine:
             # 丢账。search 审计为非合规数据（v6.2.0 定级），去抖语义不变。
             self._add_audit("search", q, "", "", "INTERNAL",
                             {"query": q}, commit=True)
-        except Exception as _err:
-            logger.warning("record_search 审计写入失败: %s", _err)
         except Exception as _err:
             logger.warning("record_search 审计写入失败: %s", _err)
 

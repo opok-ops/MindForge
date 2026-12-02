@@ -93,7 +93,7 @@ jobs:
           # 未完成（conclusion=null）的 run，取最新一条「已完成」的结论——
           # 进行中的 run 不影响判定；已完成且非 success 仍阻断（CI 红仍拒绝）。
           if ! CONCLUSION=$(gh run list --workflow=ci.yml --commit "$SHA" --limit 50 \
-            --json conclusion --jq '[.[] | select(.conclusion != null)] | .[0].conclusion // empty'); then
+            --json conclusion --jq '[.[] | select(.conclusion != null and .conclusion != "")] | .[0].conclusion // empty'); then
             echo "::error::无法查询同 SHA 的 CI run（$SHA），拒绝发布"
             exit 1
           fi

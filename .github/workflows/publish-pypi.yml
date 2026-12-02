@@ -93,7 +93,7 @@ jobs:
           # （远程 Publish to PyPI run #96 实测 12s 失败）。改为取最新一条
           # 「已完成」的 CI 结论；进行中不影响判定，已完成且非 success 仍阻断。
           if ! CONCLUSION=$(gh run list --workflow=ci.yml --commit "$SHA" --limit 50 \
-            --json conclusion --jq '[.[] | select(.conclusion != null)] | .[0].conclusion // empty'); then
+            --json conclusion --jq '[.[] | select(.conclusion != null and .conclusion != "")] | .[0].conclusion // empty'); then
             echo "::error::无法查询同 SHA 的 CI run（$SHA），拒绝上传 PyPI"
             exit 1
           fi

@@ -4,7 +4,9 @@
 
 **AI Agent 的终身记忆库，就在本地一个文件里。** 今晚关掉你的 Agent，明天它还记得你的名字、你的偏好、你的项目。正文静态加密、毫秒级召回、不需要任何云账号。
 
-> **开发历程** — 一个 18 岁的中专生，一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.7.9：没有团队，没有融资，1633 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+**硬实力数字，不是下载量：** 1637 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+
+> **开发历程** — 一个 18 岁的中专生，一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.7.10：没有团队，没有融资，1637 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨**，2008 年 1 月 10 日出生 · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -12,7 +14,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.7.9-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.7.10-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -23,6 +25,24 @@
 [English](README.md) · [中文文档](README.zh-CN.md) · [在线体验](https://opok-ops.github.io/MindForge/) · [完整文档](docs/) · [讨论区](https://github.com/opok-ops/MindForge/discussions)
 
 ![MindForge CLI 演示——写入记忆，关掉重开，依然召回](docs/assets/demo.gif)
+
+### 60 秒验证——一条命令，不用读文档
+
+装完跑一条命令。它在一个进程里教一句话、退出，再在**全新进程**里对着临时库召回（不碰你的真实库）。零依赖模式就够：
+
+```bash
+pip install mindforge-memory && MindForge demo
+```
+
+```text
+Day 1 · teach your agent something
+  ✅ saved. process exits.
+Day 2 · brand-new process — does it still remember?
+  ✅ recalled: "User's name is Alex. Prefers concise, type-hinted Python."
+Still remembered. One local file · no cloud · two separate processes.
+```
+
+看到这行就说明跨会话记忆在你机器上成立。约 2 秒，不需要 API key、不需要云账号。
 
 ---
 
@@ -111,6 +131,8 @@ MindForge stats
 ```
 
 ## 最新动态
+
+- **v6.7.10 — 「60 秒正反馈」版本**（2026-12-02）。新增 `MindForge demo`：一条命令在临时库跑两个独立进程，教一句话→退出→新进程召回（约 2 秒、零依赖模式、不碰真实库）。README 中英第一屏改为 `pip install mindforge-memory && MindForge demo` + 硬实力数字条（1637 项测试 · 10 万条 p50 3.0ms · 单文件 98MB），不以下载量为卖点。4 项新契约，全量 1637 项。
 
 - **v6.7.9 — 主张人话化 + 主张审计抓出真 bug**（2026-12-02）。价值主张压成一句可复述的人话：「你的 Agent 会记得你上个月说过什么，也不会拿三个月前就作废的事糊弄你。」对着这句主张审计代码，抓到真 bug：被 supersede / 冲突 reconcile 关窗的已作废事实仍被 search 当现状召回。修复：`_fact_current` 在结果构建点与补盲点统一过滤；as-of 历史（`valid_at`）、版本与审计不受影响。7 项新契约，全量 1633 项；ruff F/E9/B/PLE 深扫归零（8 处 zip strict 加固、2 处常量 getattr、13 处未用循环变量清偿）。
 

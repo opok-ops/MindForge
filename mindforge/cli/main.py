@@ -8,6 +8,7 @@ Usage:
 
 Commands:
     init                初始化 MindForge（生成加密密钥）
+    demo                60 秒跨会话记忆验证（v6.7.10，临时库两独立进程）
     add <content>       添加记忆
     search <query>      搜索记忆
     list                列出所有记忆
@@ -501,6 +502,59 @@ def _get_memory(args) -> MindForge:
             sys.exit(1)
 
     return mf
+
+
+def cmd_demo(args):
+    """60 秒跨会话记忆验证（v6.7.10）。
+
+    在临时目录里跑两个**独立进程**：进程 A 教一句话 → 退出 → 进程 B 召回。
+    不触碰用户真实库；零依赖模式即可运行。成功返回 0，召回失败返回 1。
+    """
+    import subprocess
+    import tempfile
+
+    taught = "User's name is Alex. Prefers concise, type-hinted Python."
+    query = "what code style does the user like?"
+
+    def run(extra):
+        return subprocess.run(
+            [sys.executable, "-m", "mindforge.cli.main", "--db-path", db, *extra],
+            cwd=tmp, capture_output=True, text=True, timeout=120,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="mf_demo_") as tmp:
+        db = os.path.join(tmp, "memory.db")
+        print(c("Day 1 · teach your agent something", "yellow"))
+        print(f'  $ MindForge add "{taught}"')
+        a = run(["add", taught, "--category", "preferences",
+                 "--importance", "HIGH", "--json"])
+        if a.returncode != 0:
+            print(c("  add failed:\n" + a.stderr, "red"))
+            return 1
+        print(c("  ✅ saved. process exits.", "green"))
+        print(c("\nClose the process. Come back the next day.", "yellow"))
+        print(c("\nDay 2 · brand-new process — does it still remember?", "yellow"))
+        print(f'  $ MindForge search "{query}"')
+        b = run(["search", query, "--json"])
+        if b.returncode != 0:
+            print(c("  search failed:\n" + b.stderr, "red"))
+            return 1
+        recalled = taught in b.stdout
+        try:
+            payload = json.loads(b.stdout)
+            hits = payload.get("chunks") or []
+            if hits and not recalled:
+                recalled = any(taught in (h.get("content") or "") for h in hits)
+        except (ValueError, AttributeError):
+            pass
+        if recalled:
+            print(c(f'  ✅ recalled: "{taught}"', "green"))
+            size_kb = os.path.getsize(db) / 1024
+            print(c(f"\nStill remembered. One local file ({size_kb:.0f} KB) · "
+                    f"no cloud · two separate processes.", "green"))
+            return 0
+        print(c("  ❌ not recalled in the new process.", "red"))
+        return 1
 
 
 def cmd_add(args):
@@ -3692,6 +3746,11 @@ def main(argv=None):
     )
     p_init.add_argument(
         "--password", default=None, help="直接指定密码（非交互式，CI/脚本场景）"
+    )
+
+    sub.add_parser(
+        "demo",
+        help="60 秒跨会话记忆验证：临时库两个独立进程，教一次→关掉→新进程召回",
     )
 
     p_add = sub.add_parser("add", help="添加记忆", parents=[json_parser])
@@ -7318,6 +7377,7 @@ def _main_dispatch(args, parser=None):
     """
     commands = {
         "init": cmd_init,
+        "demo": cmd_demo,
         "add": cmd_add,
         "search": cmd_search,
         "list": cmd_list,

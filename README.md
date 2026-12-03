@@ -6,11 +6,11 @@
 
 **Hard numbers, not download counts:** 1,642 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-> **The story** — built solo by an 18-year-old vocational-school student over eight months, from v1.0 (March 2026) to v6.7.11: no team, no funding, 1,642 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.7.11: no team, no funding, 1,642 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 
-> **Maintainer** — **Gu Fengyu (顾冯雨)**, born 2008-01-10 · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · Feedback: [2638895480@qq.com](mailto:2638895480@qq.com)
+> **Maintainer** — **Gu Fengyu (顾冯雨)** · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · Feedback: [2638895480@qq.com](mailto:2638895480@qq.com)
 
 *Single-machine by design: no horizontal scaling path; >10^5 entries require separate evaluation. See [measured bounds](#scale--quality-benchmarks-v649-measured).*
 

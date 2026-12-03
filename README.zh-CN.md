@@ -6,9 +6,9 @@
 
 **硬实力数字，不是下载量：** 1642 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
-> **开发历程** — 一个 18 岁的中专生，一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.7.11：没有团队，没有融资，1642 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.7.11：没有团队，没有融资，1642 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
-> **维护者** — **顾冯雨**，2008 年 1 月 10 日出生 · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
+> **维护者** — **顾冯雨** · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
 *单机定位：无横向扩展路径，10^5 条以上需另行评估，实测边界见[规模与质量实测](#规模与质量实测v649)。*
 

@@ -191,7 +191,8 @@ class TestFederatedSharedMemoryLockRace(unittest.TestCase):
                 # 混合读、写、撤销与“全量过期清理”，最大化并发迭代概率
                 record(self.fed.get_shared_memories)
                 record(lambda: self.fed.get_shared_memories("p"))
-                record(lambda: self.fed.share_memory(mid, ["p"], expires_hours=1))
+                record(lambda mid=mid: self.fed.share_memory(
+                    mid, ["p"], expires_hours=1))
                 if next(ticks) % 3 == 0:
                     record(lambda: self.fed.purge_expired_shared_memories(
                         now=time.time() + 10 ** 9))  # 强制清空所有共享

@@ -17,7 +17,6 @@ import io
 import json
 import os
 import shutil
-import sqlite3
 import sys
 import tempfile
 import threading
@@ -31,7 +30,6 @@ sys.path.insert(0, _REPO)
 
 from mindforge.core.mindforge import MindForge  # noqa: E402
 from mindforge.core.types import MemoryConfig, PrivacyLevel  # noqa: E402
-from mindforge.modules.knowledge_graph import KnowledgeGraph  # noqa: E402
 
 
 def _make_mf(encrypted=False, **cfg_extra):
@@ -160,7 +158,7 @@ class TestExplicitExtract(unittest.TestCase):
         try:
             mf.add("python 使用 mysql")
             mf.add("docker 使用 kubernetes")
-            st = mf.extract_graph()
+            mf.extract_graph()
             # v6.5.7：add 已自动建图，bulk 增量抽取防抖跳过全部
             # （memory_processed=0 是防抖语义正确的表现）
             self.assertGreater(mf.graph_stats()["total_entities"], 0)

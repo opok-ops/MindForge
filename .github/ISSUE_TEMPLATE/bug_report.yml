@@ -1,0 +1,77 @@
+name: 🐛 Bug 报告 / Bug report
+description: 报告一个可复现的问题 / Report a reproducible problem
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢报告问题。请先搜索既有 issue，并优先运行 `MindForge doctor` 自检——
+        它能直接定位存储/索引/加密层的大部分问题。
+  - type: input
+    id: version
+    attributes:
+      label: MindForge 版本 / Version
+      description: `MindForge --version` 或 `python -c "import mindforge; print(mindforge.__version__)"`
+      placeholder: e.g. 6.8.0
+    validations:
+      required: true
+  - type: dropdown
+    id: interface
+    attributes:
+      label: 使用接口 / Interface
+      options:
+        - CLI
+        - Python SDK
+        - MCP server (Claude Code / Cursor / …)
+        - REST API
+        - dashboard / serve
+        - bench
+        - 其他 / other
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 是否加密库 / Encrypted store?
+      options:
+        - 否 / No（encrypted=False）
+        - 是 / Yes（有 .key 文件）
+        - 不确定 / Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤 / Reproduction steps
+      description: 最小复现脚本最佳；命令行请附完整命令与输出
+      placeholder: |
+        1. MindForge add "..."
+        2. MindForge search "..."
+        3. 实际得到 / 实际期望
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为 / Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为 / Actual behavior
+      description: 含完整报错栈（traceback）
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 环境 / Environment
+      placeholder: "Python 3.12 · Ubuntu 24.04 / Windows 11 · sentence-transformers 已装/未装"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: doctor 输出 / doctor output（可选）
+      description: `MindForge doctor --json`（自动脱敏路径中的敏感信息可自行编辑）

@@ -105,8 +105,8 @@ class TestFakeBackend(unittest.TestCase):
         a = b.encode("memory decay and forgetting curve")
         c = b.encode("memory decay rate accelerates")
         d = b.encode("quantum entanglement teleportation")
-        cos_ac = sum(x * y for x, y in zip(a, c))
-        cos_ad = sum(x * y for x, y in zip(a, d))
+        cos_ac = sum(x * y for x, y in zip(a, c, strict=True))
+        cos_ad = sum(x * y for x, y in zip(a, d, strict=True))
         self.assertGreater(cos_ac, cos_ad)  # 共享词面 → 更高相似度
 
     def test_encode_empty_returns_none(self):
@@ -163,7 +163,7 @@ class TestVectorRoute(unittest.TestCase):
         self._env_fake()
         mf, tmp = _make_mf()
         try:
-            e = mf.add("python 连接 mysql 数据库执行查询")
+            mf.add("python 连接 mysql 数据库执行查询")
             r = mf.search("python 连接 mysql", max_results=5)
             self.assertGreaterEqual(r.total_found, 1)
             self.assertIn("vector", r.strategy_used)
@@ -242,7 +242,7 @@ class TestCLI(unittest.TestCase):
     def test_cli_embedding_status(self):
         _reset_engine()
         os.environ["MINDFORGE_EMBEDDING_BACKEND"] = "fake"
-        from mindforge.cli.main import cmd_embedding_status, _get_memory
+        from mindforge.cli.main import cmd_embedding_status
         mf, tmp = _make_mf()
         try:
             mf.add("CLI 嵌入状态内容")

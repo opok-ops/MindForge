@@ -14,7 +14,6 @@ P2-02（/api/health 最小化）与 P2-09（MCP fail-closed 开关）依赖进�
 由既有的 REST API 冒烟与手动核验覆盖，这里不重复起服务以免引入不稳定。
 """
 
-import logging
 import os
 import re
 import shutil
@@ -42,7 +41,7 @@ class TestVersionFallbackSync(unittest.TestCase):
         return matches
 
     def test_cli_and_mcp_fallback_match_truth(self):
-        truth = core_version.__version__
+        self.assertRegex(core_version.__version__, r"^\d+\.\d+\.\d+$")
         for rel in ("mindforge/cli/main.py", "mindforge/mcp/server.py"):
             literals = self._fallback_literal(rel)
             self.assertFalse(literals, f"{rel} 不应再含兜底 __version__ 字面量（v5.8.13 起统一从真值导入）：{literals}")

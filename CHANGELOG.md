@@ -3,6 +3,27 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.8.0] - 2026-12-04
+
+「看见记忆」版：路线图 Web UI 落地——本地只读控制台一条命令进浏览器；集成片段生成器把接入摩擦压到一次复制粘贴；全面体检揪出 6 处导出明文落盘权限漏洞并清零。公开 API 不变；存量库字节级兼容。
+
+### 新增
+
+- **`MindForge dashboard`（本地 Web 控制台，v6.8.0 头号特性）**：`MindForge dashboard` 一条命令起服务，浏览器打开 `/dashboard` 即可查看记忆库——统计卡（总数/分类/标签/星标/置顶/库大小）、层级/隐私/分类分布条形图、Top 标签、最近记忆、关键词检索。只读、零依赖：自包含单页 HTML+CSS+JS（无 CDN/外链资源），复用 REST API 既有认证与隐私模型。安全设计三层：壳数据分离（`/dashboard` 壳不含任何记忆数据，数据全部位于 `_check_auth` 之后的 `/api/dashboard` 与 `/api/search`）；XSS 双保险（页面 JS 一律 `textContent` 渲染 + 严格 CSP `default-src 'none'` 下发）；隐私过滤（`/api/dashboard` 按 actor 走 `_filter_by_privacy`，与 list/search 同口径；加密条目预览经 `_plaintext_for_index` 在内存解密，不写回磁盘/FTS5，沿用 v6.7.9 安全边界）。非 localhost 绑定必须设 `MINDFORGE_API_KEY`（fail-closed）；`MINDFORGE_READONLY=1` 时页面显示只读徽标。13 项新契约（`tests/test_v680_dashboard.py`）。
+- **`MindForge integrate`（集成片段生成器）**：`MindForge integrate --target mcp|langchain|crewai|langgraph|python|rest|cli` 一条命令输出可复制集成代码——MCP 注册 JSON（入口名与 pyproject 真值一致）、LangGraph/CrewAI 适配器（类名与真实模块对齐，防文档漂移）、Python SDK、REST curl、CLI。路径参数经 JSON 转义，任意 db 路径不破坏片段结构。9 项新契约（`tests/test_v680_integrate.py`）。
+- **facade `dashboard_summary()`**：控制台聚合数据方法（actor 隐私过滤、recent 上限 50、preview 截断 1–1000 钳制），REST `/api/dashboard`（第 66 个分发点）与未来 MCP 工具共用。
+
+### 修复 / 安全
+
+- **导出文件权限收紧（0644 → 0600，P1）**：全面排查导出明文落盘路径，修复 6 处同机其他用户可读——Agent 导出（含审计日志）与 Excel/CSV 双分支（core/storage.py）、Facade CSV 与 Markdown（core/mindforge.py）、Obsidian vault 逐文件（core/mindforge.py）、CLI export JSON（含全部明文，独立于 facade 的写出路径）、CLI export HTML/XML（write_text 直写）、CLI 加密导出（盐值+密文头）。与 JSON 导出、密钥文件、备份恢复的 0600 惯例对齐。8 项新契约（`tests/test_v680_security_fixes.py`）。
+- **测试静态检查归零复验**：ruff F/E9/B/PLE 深扫 90 → 0（49 处未用 import、30 处未用变量赋值——一律保留调用副作用、5 处 `zip()` 补 `strict=True`、1 处循环变量闭包显式绑定、1 处 `assertRaises(Exception)` 盲断收紧为 rekey 实际抛出的 `SecurityError`、可用性探测改 `find_spec`）；修复 1 处测试自身 NameError 隐患（v657 图测试 `stats` 引用）。
+
+### 测试与版本面
+
+- 测试数 1642 → **1672**（+30：dashboard 13 / integrate 9 / 安全修复 8）。全量 **1672** 项测试通过情况以 CI run 日志为准（本地实测 1670 passed / 2 skipped，均为环境条件跳过：LoCoMo 数据集不在本地、openpyxl 已装时走 xlsx 路径的互补用例）。
+- `mindforge/core/version.py`、README（中英）徽章/故事行/硬数字条、官网（JSON-LD / 顶栏 / hero / 安装示例 / 开发者板块 / 五处测试数 / 更新日志）、RELEASE.md、LAUNCH.md、版本钉住测试全量同步到 6.8.0。
+
+
 ## [6.7.11] - 2026-12-02
 
 外部安全审计复核收口版：对照当前源码逐条核验审计点名（高危 SSRF 项确为误报、硬编码密钥均为测试假口令、base64/Δimp 非混淆），并清偿剩余两项低级别建议。公开 API 不变；存量库字节级兼容；默认行为不变。

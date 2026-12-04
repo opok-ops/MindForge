@@ -1,0 +1,30 @@
+cff-version: 1.2.0
+title: MindForge — Lifelong memory for AI agents in one local file
+message: >-
+  If you use MindForge in research or production, please cite it.
+authors:
+  - given-names: Fengyu
+    name-particles: Gu
+    family-names: Gu
+    orcid: ""
+    website: https://github.com/opok-ops
+    affiliation: MindForge Project
+version: 6.8.0
+date-released: "2026-12-04"
+license: MIT
+repository-code: "https://github.com/opok-ops/MindForge"
+url: "https://opok-ops.github.io/MindForge/"
+abstract: >-
+  MindForge is a local-first lifelong memory layer for AI agents.
+  Four-tier lifecycle (sensory / short-term / long-term / permanent) with
+  Ebbinghaus-curve decay, bi-temporal fact windows, six-way hybrid
+  retrieval (TF-IDF + FTS5 + fuzzy + graph + vector + temporal), AES-256-GCM
+  at-rest encryption, and MCP / CLI / REST interfaces — all in one
+  portable SQLite file with no cloud dependency.
+keywords:
+  - agent-memory
+  - lifelong-learning
+  - knowledge-graph
+  - hybrid-retrieval
+  - local-first
+  - mcp

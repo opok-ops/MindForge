@@ -13,7 +13,6 @@
 import os
 import sys
 import time
-import json
 import shutil
 import struct
 import tempfile
@@ -462,7 +461,6 @@ class TestDefaultDbPath(unittest.TestCase):
             self.assertTrue(norm.endswith(".MindForge/data/store/memory.db"))
 
     def test_mcp_uses_shared_resolver(self):
-        import inspect
         import mindforge.mcp.server as mcp
 
         self.assertIn("get_default_db_path", inspect.getsource(mcp.serve_forever))
@@ -471,7 +469,6 @@ class TestDefaultDbPath(unittest.TestCase):
 # ---------------- P3 #19 / #20 / #24：核验型回归 ----------------
 class TestCodebaseConsistency(unittest.TestCase):
     def test_safe_path_single_delegating_impl(self):
-        import inspect
         import mindforge.core.mindforge as mf
         import mindforge.core.storage as storage
 
@@ -487,7 +484,6 @@ class TestCodebaseConsistency(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
     def test_disk_probe_is_1mb_and_cached(self):
-        import inspect
         import mindforge.core.storage as storage
 
         src = inspect.getsource(storage.HardwareProfiler)

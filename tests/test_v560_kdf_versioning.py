@@ -28,11 +28,10 @@ if _PROJECT_ROOT not in sys.path:
 
 
 # 仅在 cryptography 可用时运行加密相关测试
-try:
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    _HAS_CRYPTO = True
-except ImportError:
-    _HAS_CRYPTO = False
+import importlib.util as _ilu
+
+_HAS_CRYPTO = _ilu.find_spec(
+    "cryptography.hazmat.primitives.ciphers.aead") is not None
 
 
 @unittest.skipUnless(_HAS_CRYPTO, "cryptography 未安装，跳过加密测试")
@@ -69,7 +68,7 @@ class TestKDFParams(unittest.TestCase):
 
     def test_from_dict_legacy_format(self):
         """向后兼容：只有 iterations 字段的旧格式"""
-        from mindforge.core.encryption import KDFParams, PBKDF2_ITERATIONS_LEGACY, KDF_ALGORITHM
+        from mindforge.core.encryption import KDFParams, KDF_ALGORITHM
         # v5.5.x 及之前的密钥文件只有 iterations
         legacy_data = {"iterations": 60000}
         params = KDFParams.from_dict(legacy_data)
@@ -242,7 +241,7 @@ class TestKeyFileOperations(unittest.TestCase):
     def test_rekey_engine_upgrades_iterations(self):
         """rekey_engine 可将 legacy 迭代次数升级到当前推荐值"""
         from mindforge.core.encryption import (
-            init_engine, rekey_engine, get_key_params,
+            rekey_engine, get_key_params,
             PBKDF2_ITERATIONS_LEGACY,
             EncryptionEngine, KDF_ALGORITHM, KDF_ALGORITHM_LEGACY,
             KDF_ALGORITHM_CURRENT, SCRYPT_N_CURRENT,

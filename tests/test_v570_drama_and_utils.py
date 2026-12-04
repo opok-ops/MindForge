@@ -11,13 +11,12 @@ import io
 import json
 import os
 import shutil
-import sqlite3
 import tempfile
 import time
 import unittest
 
 from mindforge.core.storage import StorageEngine
-from mindforge.core.types import MemoryLayer, Importance, DramaGenre, DramaStatus
+from mindforge.core.types import MemoryLayer, DramaGenre, DramaStatus
 
 import sys
 from pathlib import Path

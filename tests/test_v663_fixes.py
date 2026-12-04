@@ -23,14 +23,12 @@ Bug 修复（外审狩猎报告 M1-M3 + 次要 2 项 + temporal 解析 T1-T6）�
 import json
 import os
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
-import urllib.request
 
 from mindforge.core.mindforge import MindForge
 from mindforge.core.query import (

@@ -23,7 +23,6 @@ import sys
 import tempfile
 import argparse
 import unittest
-from pathlib import Path
 from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -143,7 +142,6 @@ class TestBugDKeyFileBoundary(unittest.TestCase):
             db = os.path.join(td, "plain.db")
             # 建一个空明文库目录环境
             os.makedirs(os.path.join(td, "data"), exist_ok=True)
-            from mindforge.core.mindforge import MindForge
 
             # 不真正初始化引擎，只验证 _get_memory 的加密判定
             from mindforge.cli import main as cli_main

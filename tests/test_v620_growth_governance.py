@@ -155,7 +155,7 @@ class TestDoctorAuditCheck(unittest.TestCase):
             fix=False, json=False)
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc = cli_main.cmd_doctor(args)
+            cli_main.cmd_doctor(args)
         out = buf.getvalue()
         self.assertIn("[7/7] 审计日志增长", out)
         self.assertIn("审计日志规模健康", out)

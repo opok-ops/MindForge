@@ -306,7 +306,7 @@ class TestGetLoginFallback(unittest.TestCase):
 
     def test_init_engine_handles_getlogin_failure(self):
         """getlogin() 抛 OSError 时 init_engine 仍能正常创建密钥"""
-        from mindforge.core.encryption import init_engine, get_engine
+        from mindforge.core.encryption import init_engine
 
         key_path = os.path.join(self.tmp_dir, ".key")
 

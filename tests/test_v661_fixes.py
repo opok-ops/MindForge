@@ -194,13 +194,12 @@ class TestRekeyAtomicity(unittest.TestCase):
 
     def test_replace_failure_rolls_db_back(self):
         """原子替换失败：库重加密回旧密钥，旧密码照常解开"""
-        real_replace = os.replace
-
         def _fail_replace(a, b, **kw):
             raise OSError("replace failed")
 
         with mock.patch("os.replace", side_effect=_fail_replace):
-            with self.assertRaises(Exception):
+            # v6.8.0：断言收紧为 rekey 实际抛出的 SecurityError（B017）
+            with self.assertRaises(enc_mod.SecurityError):
                 self.mf.rekey("oldpass", "newpass")
         self.assertEqual(self._restart_read("oldpass"), "secret content one")
 

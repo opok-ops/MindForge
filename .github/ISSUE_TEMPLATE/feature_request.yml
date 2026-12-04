@@ -1,0 +1,29 @@
+name: ✨ 功能建议 / Feature request
+description: 提议一个新能力或改进 / Propose a capability or improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题 / Problem
+      description: 描述你的场景与当前方案的痛点，而不是直接给实现方案
+      placeholder: "我的 Agent 每次会话开始都要重复教一遍项目背景…"
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的方案 / Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案 / Alternatives considered
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: 范围确认 / Scope check
+      options:
+        - label: 我已读 README 的「Single-machine by design」边界（无横向扩展路径）
+        - label: 我确认这不是安全问题（安全问题请走 SECURITY.md 私密渠道）

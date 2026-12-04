@@ -18,8 +18,7 @@ import unittest
 
 from mindforge.core.mindforge import MindForge
 from mindforge.core.storage import StorageEngine
-from mindforge.core.encryption import EncryptionEngine, SecurityError
-from mindforge.core.types import MemoryConfig
+from mindforge.core.encryption import SecurityError
 
 PASSWORD = "v660-contract-password-456"
 

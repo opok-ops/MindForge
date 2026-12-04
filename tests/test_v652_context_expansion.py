@@ -6,7 +6,6 @@ search(expand_context=N>0) 时按组拉邻居填充 context_expansion。
 默认 expand_context=0 行为与 v6.5.1 完全一致（兼容性契约）。
 背景：LoCoMo conv-26 实验窗口扩展使 multi-hop 正确率 +27pt。
 """
-import os
 import tempfile
 
 import pytest

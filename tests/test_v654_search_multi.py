@@ -93,7 +93,7 @@ class TestSearchMulti:
         for i in range(6):
             mf.add(f"unique-seq-{i} anchor-text",
                    category="session",
-                   tags=[f"ctxgrp:sm", f"ctxseq:{i}"])
+                   tags=["ctxgrp:sm", f"ctxseq:{i}"])
         res = mf.search_multi(["unique-seq-2", "unique-seq-4"],
                               per_query=1, expand_context=2)
         any_exp = any(c.context_expansion for c in res.chunks)

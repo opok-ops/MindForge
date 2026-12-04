@@ -3758,6 +3758,15 @@ class StorageEngine:
                 lines.append("")
 
         out.write_text("\n".join(lines), encoding="utf-8")
+
+        # v6.8.0 安全修复：Markdown 导出含记忆明文，落盘收紧为 0600
+        # （与 JSON/Excel 导出 0600 惯例对齐，杜绝同机其他用户可读）。
+        try:
+            import stat
+            import os
+            os.chmod(str(out), stat.S_IRUSR | stat.S_IWUSR)
+        except (OSError, ImportError):
+            pass
         return out
 
     def rekey_memories(self, old_engine: "EncryptionEngine", new_engine: "EncryptionEngine") -> int:
@@ -5074,11 +5083,12 @@ class StorageEngine:
         with open(str(path), "w", encoding="utf-8") as f:
             json.dump(export_data, f, ensure_ascii=False, indent=2, default=str)
 
-        # v5.3.0 安全加固：权限收紧
+        # v6.8.0 安全修复：0644 → 0600。导出文件含记忆明文（可选含审计日志），
+        # 与全库导出/密钥文件（mindforge.py 0600 惯例）对齐，杜绝同机其他用户可读。
         try:
             import stat
             import os
-            os.chmod(str(path), stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+            os.chmod(str(path), stat.S_IRUSR | stat.S_IWUSR)
         except (OSError, ImportError):
             pass
 
@@ -8783,11 +8793,12 @@ class StorageEngine:
                     ])
             out = out_csv
 
-        # v5.2.9 安全加固：权限收紧
+        # v6.8.0 安全修复：0644 → 0600。Excel/CSV 导出含记忆明文（500 字符/
+        # 条），与 JSON 导出及密钥文件（0600 惯例）对齐，杜绝同机其他用户可读。
         try:
             import stat
             import os
-            os.chmod(out, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+            os.chmod(out, stat.S_IRUSR | stat.S_IWUSR)
         except (OSError, ImportError):
             pass
 

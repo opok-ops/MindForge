@@ -2257,6 +2257,15 @@ def cmd_export_html(args):
         return 1
     output_path.write_text(html_content, encoding="utf-8")
 
+    # v6.8.0 安全修复：HTML 导出含记忆明文，落盘收紧为 0600（与其他
+    # 导出路径的 0600 惯例对齐，杜绝同机其他用户可读）。
+    try:
+        import stat
+        import os
+        os.chmod(str(output_path), stat.S_IRUSR | stat.S_IWUSR)
+    except (OSError, ImportError):
+        pass
+
     print(c("✅ HTML 导出完成！", "green"))
     print(f"   文件：{output_path}")
     print(f"   记忆数：{len(entries)}")
@@ -2606,6 +2615,153 @@ def cmd_compliance(args):
 
     cm.close()
     return 0
+
+
+def cmd_dashboard(args):
+    """启动本地 Web 控制台（v6.8.0 新增）
+
+    REST API + /dashboard 只读页面。数据端点（/api/dashboard、
+    /api/search 等）一律复用 REST 既有认证模型：配置 MINDFORGE_API_KEY
+    时页面会提示输入密钥（存 sessionStorage，关标签页即失效）；
+    本地单用户可设 MINDFORGE_ALLOW_NOAUTH=1 免输入。
+    """
+    import os as _os
+
+    api_key = _os.environ.get("MINDFORGE_API_KEY", "")
+    is_localhost = args.host in ("127.0.0.1", "localhost", "::1")
+    # fail-closed：与 Web UI / REST API 同款检查——非本地绑定必须设 Key
+    if not is_localhost and not api_key:
+        print(c("错误：非本地绑定（host=%s）必须设置 MINDFORGE_API_KEY" % args.host, "red"))
+        print(c("  控制台数据端点含记忆内容，不可无认证暴露到网络", "yellow"))
+        return 1
+    if not api_key and _os.environ.get("MINDFORGE_ALLOW_NOAUTH", "0").strip().lower() not in ("1", "true", "yes", "on"):
+        print(c("提示：未设置 MINDFORGE_API_KEY，页面将无法加载数据。", "yellow"))
+        print(c("  本地单用户可设 MINDFORGE_ALLOW_NOAUTH=1；或设 MINDFORGE_API_KEY 后在页面输入。", "yellow"))
+
+    scheme = "https" if args.ssl_cert else "http"
+    print(c("启动 MindForge 本地控制台...", "cyan"))
+    print(f"  地址: {scheme}://{args.host}:{args.port}/dashboard")
+    print(f"  数据库: {getattr(args, 'db_path', None) or '(默认路径)'}")
+    if _os.environ.get("MINDFORGE_READONLY", "").strip().lower() in ("1", "true", "yes", "on"):
+        print(c("  模式: 只读（MINDFORGE_READONLY=1）", "yellow"))
+
+    cm = _get_memory(args)
+    try:
+        from mindforge.api.server import start_api_server
+
+        start_api_server(
+            cm,
+            host=args.host,
+            port=args.port,
+            ssl_certfile=args.ssl_cert,
+            ssl_keyfile=args.ssl_key,
+        )
+    except KeyboardInterrupt:
+        print("\n控制台已停止")
+    except (OSError, ValueError) as e:
+        print(c(f"启动失败：{e}", "red"))
+        return 1
+    finally:
+        cm.close()
+    return 0
+
+
+def cmd_integrate(args):
+    """生成 Agent 集成片段（v6.8.0 新增）
+
+    一条命令产出可复制的集成代码：MCP 配置 / LangChain / Python SDK /
+    REST / CLI / CrewAI / LangGraph。片段引用真实模块名与参数签名，
+    仅文档性质输出，不修改任何状态。
+    """
+    db_path = (getattr(args, "db_path", "") or "").strip() or "./data/memory.db"
+    target = args.target
+
+    # JSON 片段中的路径做一次 JSON 转义，防路径中的引号/反斜杠破坏片段
+    import json as _json
+
+    db_json = _json.dumps(db_path)
+
+    snippets = {
+        "python": f'''# pip install mindforge-memory
+from mindforge import MindForge
+
+m = MindForge(db_path={db_json}, encrypted=False)
+m.add("User prefers type-hinted Python code", category="preferences", importance="HIGH")
+result = m.search("coding preferences")
+print(result.chunks[0].content)''',
+        "mcp": f'''# Claude Code / 任意 MCP client —— 一条命令注册 MindForge MCP server（90 工具）
+# claude mcp add mindforge -- MindForge-mcp --db-path {db_path}
+# 或手动编辑配置：
+{{
+  "mcpServers": {{
+    "mindforge": {{
+      "command": "MindForge-mcp",
+      "args": ["--db-path", {db_json}]
+    }}
+  }}
+}}''',
+        "langchain": f'''# pip install mindforge-memory langchain-core
+from mindforge import MindForge
+from mindforge.adapters.langgraph_store import MindForgeStore
+
+# LangGraph Store 协议适配（put / search 同语义），可注入任意图
+store = MindForgeStore(MindForge(db_path={db_json}, encrypted=False))
+store.put(("users", "alice"), key="pref", value={{"text": "prefers concise answers"}})
+hits = store.search(("users", "alice"), query="answer style")
+print(hits[0].value)''',
+        "crewai": f'''# pip install mindforge-memory crewai
+from mindforge import MindForge
+from mindforge.adapters.crewai_memory import CrewAIMemory
+
+memory = CrewAIMemory(MindForge(db_path={db_json}, encrypted=False))
+# 在 Crew / Agent 构造时接入：memory=memory
+crew = Crew(agents=[...], tasks=[...], memory=memory)''',
+        "rest": '''# MindForge serve --api --port 8080
+curl -s http://127.0.0.1:8080/api/health
+curl -s -X POST http://127.0.0.1:8080/api/memories \\
+  -H "Content-Type: application/json" \\
+  -d '{{"content": "User likes cats", "category": "preferences"}}'
+curl -s "http://127.0.0.1:8080/api/search?q=preferences&limit=5"
+# 浏览器控制台：http://127.0.0.1:8080/dashboard''',
+        "cli": '''# 零代码接入：CLI + cron/守护脚本即可
+MindForge add "User likes cats" --category preferences --importance HIGH
+MindForge search "what does user like"
+MindForge stats
+MindForge dashboard   # 浏览器查看/检索（v6.8.0）''',
+        "langgraph": f'''# pip install mindforge-memory langgraph
+from mindforge.adapters.langgraph_store import MindForgeStore
+from mindforge import MindForge
+
+# 作为 LangGraph 的长期记忆 Store 注入图编译参数
+store = MindForgeStore(MindForge(db_path={db_json}, encrypted=False))
+graph = builder.compile(checkpointer=checkpointer, store=store)''',
+    }
+
+    intro = {
+        "python": "Python SDK（最小示例）",
+        "mcp": "MCP Server（Claude Code / Cursor / 任意 MCP client）",
+        "langchain": "LangChain / LangGraph Store 协议",
+        "crewai": "CrewAI Memory 适配",
+        "rest": "REST API（curl）",
+        "cli": "CLI（零代码）",
+        "langgraph": "LangGraph Store（长期记忆）",
+    }
+
+    print(c(f"MindForge 集成片段 — {intro.get(target, target)}", "cyan"))
+    print(c("以下内容可直接复制使用：", "dim") if _supports_color() else "")
+    print()
+    print(snippets[target])
+    print()
+    print(c("更多接入方式见 README「Quick Start」与 docs/ 目录。", "dim") if _supports_color() else "")
+    return 0
+
+
+def _supports_color() -> bool:
+    """终端是否支持 ANSI 颜色（integrate 输出装饰用，非功能路径）。"""
+    import os as _os
+    import sys as _sys
+
+    return _sys.stdout.isatty() and _os.environ.get("NO_COLOR", "") == ""
 
 
 def cmd_serve(args):
@@ -3563,6 +3719,8 @@ def _install_shell_completion(shell: str):
         "import",
         "compliance",
         "serve",
+        "dashboard",
+        "integrate",
         "cleanup",
         "archive",
         "archived-list",
@@ -5490,6 +5648,38 @@ def main(argv=None):
     )
     p_serve.add_argument(
         "--ssl-key", default="", help="TLS 私钥文件路径（默认与证书同文件）"
+    )
+
+    # v6.8.0 新增：dashboard 本地控制台
+    p_dash = sub.add_parser(
+        "dashboard",
+        help="启动本地 Web 控制台（只读，浏览器查看/检索记忆，v6.8.0 新增）",
+    )
+    p_dash.add_argument("--port", type=int, default=8080, help="端口")
+    p_dash.add_argument(
+        "--host", default="127.0.0.1",
+        help="绑定地址（默认 127.0.0.1；非 localhost 绑定必须设 MINDFORGE_API_KEY）",
+    )
+    p_dash.add_argument(
+        "--ssl-cert", default="", help="TLS 证书文件路径（启用 HTTPS）"
+    )
+    p_dash.add_argument(
+        "--ssl-key", default="", help="TLS 私钥文件路径（默认与证书同文件）"
+    )
+
+    # v6.8.0 新增：integrate 集成片段生成器
+    p_integ = sub.add_parser(
+        "integrate",
+        help="生成 Agent 集成片段（MCP/LangChain/Python/REST/CLI，复制即用，v6.8.0 新增）",
+    )
+    p_integ.add_argument(
+        "--target",
+        choices=["mcp", "langchain", "python", "rest", "cli", "crewai", "langgraph"],
+        default="python",
+        help="目标集成方式，默认 python",
+    )
+    p_integ.add_argument(
+        "--db-path", default="", help="片段中引用的库路径（默认展示占位路径）"
     )
 
     p_cleanup = sub.add_parser("cleanup", help="清理过期记忆（v5.1.3 新增）")
@@ -7477,6 +7667,8 @@ def _main_dispatch(args, parser=None):
         "import": cmd_import,
         "compliance": cmd_compliance,
         "serve": cmd_serve,
+        "dashboard": cmd_dashboard,
+        "integrate": cmd_integrate,
         "cleanup": cmd_cleanup,
         "archive": cmd_archive,
         "archived-list": cmd_archived_list,
@@ -8352,6 +8544,15 @@ def cmd_export_xml(args):
 
     output_path.write_text(final_xml, encoding="utf-8")
 
+    # v6.8.0 安全修复：XML 导出含记忆明文，落盘收紧为 0600（与其他
+    # 导出路径的 0600 惯例对齐，杜绝同机其他用户可读）。
+    try:
+        import stat
+        import os
+        os.chmod(str(output_path), stat.S_IRUSR | stat.S_IWUSR)
+    except (OSError, ImportError):
+        pass
+
     print(c("\n✅ XML 导出完成！", "green"))
     print(f"   文件：{output_path}")
     print(f"   记忆数：{len(entries)}")
@@ -8550,6 +8751,13 @@ def cmd_export_json(args):
         output_path.write_text(
             json.dumps(payload, ensure_ascii=False), encoding="utf-8"
         )
+        # v6.8.0 安全修复：加密导出含盐值与密文头，同样收紧为 0600。
+        try:
+            import stat
+            import os
+            os.chmod(str(output_path), stat.S_IRUSR | stat.S_IWUSR)
+        except (OSError, ImportError):
+            pass
         print(c("\n🔐 JSON 加密导出完成！", "green"))
         print(f"   文件：{output_path}")
         print(f"   记忆数：{len(entries)}")
@@ -8563,6 +8771,15 @@ def cmd_export_json(args):
     output_path.write_text(
         json.dumps(export_data, ensure_ascii=False, indent=indent), encoding="utf-8"
     )
+
+    # v6.8.0 安全修复：JSON 导出含全部记忆明文，落盘收紧为 0600（与其他
+    # 导出路径的 0600 惯例对齐，杜绝同机其他用户可读）。
+    try:
+        import stat
+        import os
+        os.chmod(str(output_path), stat.S_IRUSR | stat.S_IWUSR)
+    except (OSError, ImportError):
+        pass
 
     print(c("\n✅ JSON 导出完成！", "green"))
     print(f"   文件：{output_path}")

@@ -59,7 +59,7 @@ class TestCompressIntegration(unittest.TestCase):
         self.assertEqual(self._ids_of(before) & self._ids_of(after), set())
         # 摘要入场（content 含"摘要"或合并标记）
         self.assertGreaterEqual(len(after.chunks), 1)
-        summary_hits = [c for c in after.chunks
+        [c for c in after.chunks
                         if "摘要" in c.content or len(c.content) > 0]
         self.assertTrue(any("合并" in c.content for c in after.chunks))
 

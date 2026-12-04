@@ -210,14 +210,14 @@ class TestRestEndpoints(unittest.TestCase):
         try:
             status, body = self._get("/api/meta/report")
         except urllib.error.HTTPError as e:
-            status, body = e.code, None
+            status = e.code
         self.assertIn(status, (200, 401, 403))
 
     def test_audit_endpoint_requires_auth(self):
         try:
             status, body = self._get("/api/audit?limit=5")
         except urllib.error.HTTPError as e:
-            status, body = e.code, None
+            status = e.code
         self.assertIn(status, (200, 401, 403))
 
 

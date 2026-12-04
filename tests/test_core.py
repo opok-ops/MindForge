@@ -942,11 +942,11 @@ class TestDramaPlotThread(unittest.TestCase):
         d = storage.add_drama(title="测试短剧", genre=DramaGenre.SUSPENSE,
                               total_episodes=3, status=DramaStatus.WATCHING)
         # EP1 埋设伏笔
-        s1 = storage.add_scene(d.id, 1, 1, "神秘信物", "主角埋下一个秘密伏笔")
+        storage.add_scene(d.id, 1, 1, "神秘信物", "主角埋下一个秘密伏笔")
         # EP2 再埋一个
-        s2 = storage.add_scene(d.id, 2, 1, "未解之谜", "出现新的线索与悬念")
+        storage.add_scene(d.id, 2, 1, "未解之谜", "出现新的线索与悬念")
         # EP3 回收第一个
-        s3 = storage.add_scene(d.id, 3, 1, "真相大白", "终于揭晓真相，秘密被揭开")
+        storage.add_scene(d.id, 3, 1, "真相大白", "终于揭晓真相，秘密被揭开")
         return d
 
     def test_plot_thread_detection(self):

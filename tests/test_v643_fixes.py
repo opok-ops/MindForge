@@ -19,7 +19,6 @@ import sys
 import tempfile
 import threading
 import unittest
-from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -109,7 +108,7 @@ class TestVersionBump(unittest.TestCase):
     钉点集合随版本数递增，发版链清单必须扫全部 test_v*fixes.py。"""
 
     def test_version_is_current(self):
-        self.assertEqual(__version__, "6.7.11")
+        self.assertEqual(__version__, "6.8.0")
 
 
 if __name__ == "__main__":

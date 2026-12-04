@@ -49,7 +49,7 @@ class TestUserAgentVersionTruth(unittest.TestCase):
         """全包扫描：运行时 UA/标识字符串不得携带过时版本字面量。"""
         pat = re.compile(r'MindForge[-A-Za-z]*/(?:\d+\.\d+\.\d+)')
         for py in (_REPO / "mindforge").rglob("*.py"):
-            hits = pat.findall(py.read_text(encoding="utf-8"))
+            pat.findall(py.read_text(encoding="utf-8"))
             # 允许出现的位置：注释里的历史说明（v6.4.5 fix 注释提及旧值）
             for line_no, line in enumerate(
                     py.read_text(encoding="utf-8").splitlines(), 1):
@@ -101,7 +101,7 @@ class TestVersionBump(unittest.TestCase):
     """版本钉值：忘记 bump 时在此显形。"""
 
     def test_version_is_current(self):
-        self.assertEqual(__version__, "6.7.11")
+        self.assertEqual(__version__, "6.8.0")
 
 
 if __name__ == "__main__":

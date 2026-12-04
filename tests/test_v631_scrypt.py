@@ -30,7 +30,6 @@ from mindforge.core.encryption import (
     KDF_ALGORITHM_CURRENT,
     KDF_ALGORITHM_LEGACY,
     PBKDF2_ITERATIONS_CURRENT,
-    PBKDF2_ITERATIONS_LEGACY,
     KEY_FILE_VERSION,
 )
 

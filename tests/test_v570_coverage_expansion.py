@@ -16,16 +16,14 @@
 """
 
 import io
-import json
 import os
 import shutil
-import sqlite3
 import tempfile
 import time
 import unittest
 
-from mindforge.core.storage import StorageEngine, MemoryEntry
-from mindforge.core.types import MemoryLayer, Importance
+from mindforge.core.storage import StorageEngine
+from mindforge.core.types import Importance
 
 # 确保项目根目录可导入（pytest 从仓库根运行时无需）
 import sys
@@ -384,7 +382,7 @@ class TestMultiAgentMethods(_StoreCase):
         self.assertEqual(self.storage.agent_stats("carol")["total_memories"], 0)
 
     def test_transfer_agent_memories(self):
-        m1 = self._add("要迁移的记忆 A", source_agent="alice")
+        self._add("要迁移的记忆 A", source_agent="alice")
         self._add("要迁移的记忆 B", source_agent="alice", category="work")
         r = self.storage.transfer_agent_memories("alice", "bob")
         self.assertEqual(r["transferred"], 2)

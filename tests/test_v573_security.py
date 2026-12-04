@@ -13,14 +13,10 @@
 """
 
 import os
-import re
 import sys
-import time
 import json
 import shutil
 import tempfile
-import hashlib
-import hmac
 import unittest
 import types
 from unittest import mock
@@ -281,7 +277,6 @@ class TestApiWritePathIdentity(unittest.TestCase):
     def setUp(self):
         from mindforge.api.server import MindForgeAPIHandler
         from mindforge.core.mindforge import MindForge
-        from mindforge.core.types import PrivacyLevel
 
         self.tmp = tempfile.mkdtemp(prefix="mf_v573_api_")
         self.mf = MindForge(db_path=os.path.join(self.tmp, "t.db"), encrypted=False)

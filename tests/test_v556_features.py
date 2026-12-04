@@ -123,7 +123,7 @@ class TestPinning:
 
     def test_pinned_priority_in_list(self, mf):
         """置顶记忆在 list() 中优先展示"""
-        e1 = mf.add("普通记忆")
+        mf.add("普通记忆")
         time.sleep(0.01)
         e2 = mf.add("置顶记忆", pinned=True)
         # 默认按 created_at desc，置顶应排第一

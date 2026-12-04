@@ -22,7 +22,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from mindforge.core.version import __version__, VERSION_INFO
+from mindforge.core.version import VERSION_INFO
 from mindforge.core.indexer import VectorIndex
 
 

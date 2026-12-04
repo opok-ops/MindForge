@@ -11,7 +11,6 @@ import os
 import tempfile
 import unittest
 
-import mindforge
 from mindforge.core.mindforge import MindForge
 
 

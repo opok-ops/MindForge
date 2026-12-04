@@ -207,7 +207,6 @@ class TestReadCacheAndAccessThrottle(unittest.TestCase):
         self.assertIsNone(self.se.get_memory(e.id))
 
     def test_access_count_throttle_and_close_flush(self):
-        from mindforge.core import storage as storage_mod
         e = self.se.add_memory(content="访问计数节流测试", category="t")
 
         # 首次读取立即落库

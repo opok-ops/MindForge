@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用问题 / Usage questions
+    url: https://github.com/opok-ops/MindForge/discussions
+    about: 先查 Discussions 与 README Quick Start；不确认是否为 bug 的行为问题请发 Discussions
+  - name: 安全漏洞 / Security vulnerabilities
+    url: https://github.com/opok-ops/MindForge/blob/master/SECURITY.md
+    about: 请勿公开提交安全漏洞——按 SECURITY.md 中的私密渠道报告
+  - name: 文档 / Documentation
+    url: https://opok-ops.github.io/MindForge/
+    about: 完整文档与基准口径（docs/BENCHMARKS.md）

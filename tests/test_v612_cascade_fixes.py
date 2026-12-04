@@ -21,7 +21,7 @@ import tempfile
 import unittest
 
 from mindforge.core.mindforge import MindForge
-from mindforge.core.types import MemoryConfig, MemoryLayer
+from mindforge.core.types import MemoryConfig
 
 
 def _make_mf(tmp_name):

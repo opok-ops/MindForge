@@ -7,7 +7,6 @@ v5.7.0 引入的加密兜底在主路径 fuzzy 已跑过时二次全表扫描；
 
 import os
 import shutil
-import sqlite3
 import tempfile
 import time
 import unittest
@@ -71,7 +70,7 @@ class TestQueryFuzzyDedup(_EncryptedCase):
         # 确保它不被二次调用（fuzzy 已解密过）
         with mock.patch.object(
             self.storage, "decrypt_content", wraps=self.storage.decrypt_content
-        ) as m_dec:
+        ):
             results = qe.search("多模态", max_results=10)
         self.assertTrue(results.chunks)
         # 命中的加密条目 content 应为明文（非空）

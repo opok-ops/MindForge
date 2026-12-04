@@ -284,7 +284,7 @@ class TestRestAPIEntry(unittest.TestCase):
 
     def test_auth_fail_closed_without_key(self):
         """默认（无 API Key、未显式 ALLOW_NOAUTH）→ 401（P1 #12）"""
-        t = self._boot()
+        self._boot()
         try:
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(
@@ -295,7 +295,7 @@ class TestRestAPIEntry(unittest.TestCase):
 
     def test_auth_with_bearer_token(self):
         """Bearer 可通过鉴权，但普通密钥不授予全局管理权限。"""
-        t = self._boot(MINDFORGE_API_KEY="sekret")
+        self._boot(MINDFORGE_API_KEY="sekret")
         try:
             req = urllib.request.Request(
                 f"http://127.0.0.1:{self.port}/api/stats",
@@ -314,7 +314,7 @@ class TestRestAPIEntry(unittest.TestCase):
 
     def test_noauth_mode_and_actor_filter(self):
         """显式 ALLOW_NOAUTH=1 → 200；list 带 agent 参数（F1 透传）"""
-        t = self._boot(MINDFORGE_ALLOW_NOAUTH="1")
+        self._boot(MINDFORGE_ALLOW_NOAUTH="1")
         try:
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{self.port}/api/memories?agent=bob",
@@ -326,7 +326,7 @@ class TestRestAPIEntry(unittest.TestCase):
 
     def test_404_generic_no_path_leak(self):
         """404 不泄露请求路径（P2 #14）"""
-        t = self._boot(MINDFORGE_ALLOW_NOAUTH="1")
+        self._boot(MINDFORGE_ALLOW_NOAUTH="1")
         try:
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(
@@ -341,7 +341,7 @@ class TestRestAPIEntry(unittest.TestCase):
 
     def test_oversized_body_rejected_413(self):
         """Content-Length 超过 10MB → 413（P2 #23 配套防护）"""
-        t = self._boot(MINDFORGE_ALLOW_NOAUTH="1")
+        self._boot(MINDFORGE_ALLOW_NOAUTH="1")
         try:
             conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
             conn.putrequest("POST", "/api/memories")
@@ -364,7 +364,7 @@ class TestRestAPIEntry(unittest.TestCase):
 
     def test_security_headers_no_store_on_all_responses(self):
         """所有 API 响应带 Cache-Control: no-store + nosniff（敏感记忆禁缓存）"""
-        t = self._boot(MINDFORGE_ALLOW_NOAUTH="1")
+        self._boot(MINDFORGE_ALLOW_NOAUTH="1")
         try:
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{self.port}/api/health", timeout=5) as resp:
@@ -376,7 +376,7 @@ class TestRestAPIEntry(unittest.TestCase):
 
     def test_hsts_not_sent_without_tls_or_trust(self):
         """纯 HTTP 直连（无 TLS、未信任代理）→ 伪造 X-Forwarded-Proto 也不下发 HSTS"""
-        t = self._boot(MINDFORGE_ALLOW_NOAUTH="1")
+        self._boot(MINDFORGE_ALLOW_NOAUTH="1")
         try:
             req = urllib.request.Request(
                 f"http://127.0.0.1:{self.port}/api/health",
@@ -388,7 +388,7 @@ class TestRestAPIEntry(unittest.TestCase):
 
     def test_hsts_sent_when_trusting_https_proxy(self):
         """MINDFORGE_TRUST_PROXY=1 + X-Forwarded-Proto: https → 下发 HSTS"""
-        t = self._boot(MINDFORGE_ALLOW_NOAUTH="1", MINDFORGE_TRUST_PROXY="1")
+        self._boot(MINDFORGE_ALLOW_NOAUTH="1", MINDFORGE_TRUST_PROXY="1")
         try:
             req = urllib.request.Request(
                 f"http://127.0.0.1:{self.port}/api/health",

@@ -11,9 +11,7 @@
 """
 import math
 import random
-import shutil
 import sys
-import tempfile
 import unittest
 
 sys.path.insert(0, "/home/z/my-project/MindForge")
@@ -81,7 +79,7 @@ class TestCosineBatchNumpyParity(unittest.TestCase):
     """
 
     def _py_cos(self, a, b):
-        d = sum(x * y for x, y in zip(a, b))
+        d = sum(x * y for x, y in zip(a, b, strict=True))
         na = math.sqrt(sum(x * x for x in a))
         nb = math.sqrt(sum(y * y for y in b))
         return d / (na * nb) if na and nb else 0.0
@@ -143,7 +141,7 @@ class TestDeserializeFastPath(unittest.TestCase):
             v = [random.uniform(-1, 1) for _ in range(dim)]
             out = EmbeddingEngine.deserialize(EmbeddingEngine.serialize(v))
             self.assertEqual(len(out), dim)
-            for a, b in zip(v, out):
+            for a, b in zip(v, out, strict=True):
                 self.assertAlmostEqual(a, b, places=6)
 
     def test_empty_blob(self):
@@ -160,7 +158,6 @@ class TestVectorChunkBlobPath(unittest.TestCase):
         return eng
 
     def test_blob_and_list_paths_agree(self):
-        import heapq
         random.seed(99)
         dim = 64
         q = [random.random() for _ in range(dim)]
@@ -178,13 +175,12 @@ class TestVectorChunkBlobPath(unittest.TestCase):
         top_blob = sorted(heap_blob, key=lambda x: -x[0])[:5]
         top_list = sorted(heap_list, key=lambda x: -x[0])[:5]
         self.assertEqual([m for _, m in top_blob], [m for _, m in top_list])
-        for (sb, mb), (sl, ml) in zip(top_blob, top_list):
+        for (sb, mb), (sl, ml) in zip(top_blob, top_list, strict=True):
             self.assertEqual(mb, ml)
             self.assertAlmostEqual(sb, sl, places=4)
 
     def test_blob_path_dim_mismatch_falls_back(self):
         """blob 长度与查询维度不匹配时不崩溃（回退路径）。"""
-        import heapq
         random.seed(5)
         q = [0.1] * 16
         # 32 float 的 blob 对 16 维查询：dim*4 不匹配 → 回退 deserialize 路径

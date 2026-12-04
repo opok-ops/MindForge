@@ -11,18 +11,27 @@ MindForge REST API Server
 手动分发：BaseHTTPRequestHandler.do_GET / do_POST / do_PUT / do_DELETE
 中以 if/elif 按 path 匹配（无装饰器路由）。限流（v5.7.0 P2 分级）：
 读 100 req/60s/IP、写 30、批量导入 10（_check_rate_limit(write/heavy)）；
-认证：除 /api/health 与 / 外均需 _check_auth。
+认证：除 /api/health 与 / 外均需 _check_auth。例外：/dashboard 控制
+台**壳**（v6.8.0）未授权可读——壳不含任何记忆数据（等价根路径 / 的
+最小暴露面），数据仍全部位于 _check_auth 之后的 /api/dashboard 与
+/api/search。
 
-**本表是摘选，不是权威清单。** 当前实现的分发点共 **65** 个
-（按方法：GET 39 / POST 24 / PUT 1 / DELETE 1，v6.5.6 起；口径见
+**本表是摘选，不是权威清单。** 当前实现的分发点共 **66** 个
+（按方法：GET 40 / POST 24 / PUT 1 / DELETE 1，v6.8.0 起；口径见
 `scripts/check_docs_consistency.py` 第 [8] 组——它直接解析 `do_*` 方法体，
 数字漂移会被 CI 拦下）。此前这里写着「路由表」却只列了 24 条，
 读代码的人据此估算接口规模，会低估一半以上。v6.5.6 起 65 个
-（GDPR 报告/导出/擦除 + 压缩 2 条）。
+（GDPR 报告/导出/擦除 + 压缩 2 条）；v6.8.0 起 66 个
+（+ /api/dashboard 控制台聚合数据；/dashboard 控制台壳不含 /api/
+前缀，不计入本口径）。
 
   Method  Path                   说明                      分发位置
   ------  ----------------------  ------------------------  --------------
   GET     /                       最小化元信息（未授权可读）  do_GET
+  GET     /dashboard              本地控制台壳（v6.8.0，壳无数据，
+                                  未授权可读；数据端点仍需认证）do_GET
+  GET     /api/dashboard          控制台聚合数据（需认证，
+                                  按 actor 隐私过滤）        do_GET
   GET     /api/health             健康状态（未授权可读）      do_GET
   GET     /api/stats              统计信息（需认证）          do_GET
   GET     /api/tags               标签列表（需认证）          do_GET
@@ -450,6 +459,44 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
     # 个响应错配到下一个请求，静默丢请求。
     _BODY_RESPONSE_SENT = object()
 
+    def _send_html(self, html_body: str, csp: str = "", status: int = 200):
+        """下发 HTML 响应（v6.8.0：本地控制台壳专用）。
+
+        安全响应头与 _send_json 同款（nosniff / DENY / no-referrer /
+        no-store）；csp 非空时追加 Content-Security-Policy。
+        """
+        body = html_body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        if csp:
+            self.send_header("Content-Security-Policy", csp)
+        if getattr(self, "_tls_enabled", False):
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
+        elif (
+            getattr(self, "_trust_proxy", False)
+            and self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        ):
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_dashboard_shell(self):
+        """下发本地控制台壳（v6.8.0）。
+
+        壳 = 静态自包含 HTML + 服务端注入的版本号，不含任何记忆数据；
+        未授权可读性与根路径 / 对齐。数据端点 /api/dashboard 与
+        /api/search 一律位于 _check_auth 之后。
+        """
+        from mindforge.dashboard.page import render_dashboard_page, DASHBOARD_CSP
+        self._send_html(
+            render_dashboard_page(MF_VERSION), csp=DASHBOARD_CSP)
+
+
     def _read_body(self):
         # v5.6.2 安全修复：Content-Length 非数值时返回 None，不抛异常
         try:
@@ -652,10 +699,20 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
         if not self._check_rate_limit():
             return
 
-        if path != "/api/health" and not self._check_auth():
+        # v6.8.0：/dashboard 控制台壳加入免认证白名单——壳仅含静态
+        # HTML/CSS/JS 与版本号，不含记忆数据；数据端点 /api/dashboard
+        # 与 /api/search 仍一律 _check_auth（见各自分支前无需再判）。
+        if path not in ("/api/health", "/", "/dashboard") and not self._check_auth():
             return
 
         try:
+            if path == "/dashboard":
+                # v6.8.0：本地控制台壳。自包含 HTML（无外链资源），
+                # 不含任何记忆数据；数据由页面经 /api/dashboard 与
+                # /api/search（均在 _check_auth 之后）拉取。
+                self._send_dashboard_shell()
+                return
+
             if path == "/api/health":
                 try:
                     result = self.mindforge.health_check()
@@ -671,6 +728,27 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 # total_memories / db_size_bytes / 缺失索引名 / recommendations 等指纹信息。
                 # 需要详细健康诊断请使用已认证的 /api/stats 等端点。
                 self._send_json({"status": result.get("status", "unknown")})
+
+            elif path == "/api/dashboard":
+                # v6.8.0：本地控制台聚合数据（需认证）。
+                # 隐私模型与 /api/stats、/api/memories 完全一致：
+                # actor 经 _extract_actor 提取后交 facade 过滤，
+                # 未授权者只能看到自己可见的记忆切片。
+                actor = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
+                recent_limit = _safe_int(
+                    qs.get("recent_limit", ["10"])[0], default=10,
+                    min_val=1, max_val=50)
+                preview_chars = _safe_int(
+                    qs.get("preview_chars", ["240"])[0], default=240,
+                    min_val=1, max_val=1000)
+                summary = self.mindforge.dashboard_summary(
+                    actor=actor, session_id=session_id,
+                    recent_limit=recent_limit, preview_chars=preview_chars)
+                # 版本与 actor 由服务端补充（页面顶栏徽标 / actor 铭牌）
+                summary["version"] = MF_VERSION
+                summary["actor"] = actor
+                self._send_json(summary)
 
             elif path == "/api/stats":
                 if not self._global_admin_allowed():

@@ -86,8 +86,8 @@ class TestMemoryMerge:
             mf.get(e2.id)
 
         # 重新获取确认访问次数
-        e1_fetched = mf._storage.get_memory(e1.id)
-        e2_fetched = mf._storage.get_memory(e2.id)
+        mf._storage.get_memory(e1.id)
+        mf._storage.get_memory(e2.id)
 
         result = mf.merge_memories(e1.id, e2.id)
         assert result is not None
@@ -383,7 +383,7 @@ class TestStatsFilterFix:
 
     def test_get_stats_starred_excludes_trash(self, mf):
         """starred_count 也排除回收站"""
-        e1 = mf.add("星标1", starred=True)
+        mf.add("星标1", starred=True)
         e2 = mf.add("星标2", starred=True)
         mf.delete(e2.id, hard_delete=False)
 

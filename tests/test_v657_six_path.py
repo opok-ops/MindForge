@@ -150,7 +150,7 @@ class TestGraphPath(unittest.TestCase):
         from mindforge.core.types import PrivacyLevel
         self.mf.add("绝密：Melanie 的银行密码", category="secret",
                     privacy=PrivacyLevel.STRICT)
-        stats = self.mf.graph_stats()
+        self.mf.graph_stats()
         names = [e.get("name", "") for e in
                  self.mf.graph_entities(limit=50)] \
             if hasattr(self.mf, "graph_entities") else []

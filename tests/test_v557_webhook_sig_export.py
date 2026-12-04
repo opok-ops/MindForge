@@ -54,7 +54,7 @@ class TestP1WebhookSignatureConsistency(unittest.TestCase):
 
         bus = EventBus()
         secret = "test_secret"
-        wh = bus.register_webhook("https://example.com/hook", secret=secret)
+        bus.register_webhook("https://example.com/hook", secret=secret)
 
         payload = {"event": "memory_created", "data": {"id": "123", "content": "测试中文"}}
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")

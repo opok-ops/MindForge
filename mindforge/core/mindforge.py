@@ -2328,6 +2328,14 @@ class MindForge:
                 # 写入文件
                 file_path = vault_path / filename
                 file_path.write_text("\n".join(frontmatter_lines + body_lines), encoding="utf-8")
+                # v6.8.0 安全修复：笔记含记忆明文，收紧为 0600（与其他
+                # 导出路径的 0600 惯例对齐，杜绝同机其他用户可读）。
+                try:
+                    import stat
+                    import os
+                    os.chmod(str(file_path), stat.S_IRUSR | stat.S_IWUSR)
+                except (OSError, ImportError):
+                    pass
                 exported += 1
             except Exception:
                 errors += 1
@@ -2529,6 +2537,122 @@ class MindForge:
             "by_privacy": by_privacy, "by_layer": by_layer,
             "by_importance": by_importance, "top_categories": top_categories,
             "starred_count": starred, "pinned_count": pinned, "top_tags": top_tags,
+        }
+
+    def dashboard_summary(self,
+                          actor: str = "",
+                          session_id: str = "",
+                          recent_limit: int = 10,
+                          preview_chars: int = 240) -> Dict[str, Any]:
+        """本地 Web 控制台聚合数据（v6.8.0 新增）。
+
+        供 REST 端点 /api/dashboard 使用：统计卡 + 分布 + 最近记忆预览。
+        隐私模型与 list/search 完全一致——带 actor 时仅统计/展示该
+        actor 经 _filter_by_privacy 过滤后的可见记忆（上限 10000，与
+        stats() 同口径）；不带 actor 时为本地单属主全量视图。
+
+        Args:
+            actor: 调用者身份（空 = 本地单属主全量视图）。
+            session_id: 会话隔离键。
+            recent_limit: 最近记忆条数（1–50）。
+            preview_chars: 单条内容预览截断长度（1–1000）。
+
+        Returns:
+            dict：total / by_layer / by_privacy / by_importance /
+            top_categories / top_tags / starred_count / pinned_count /
+            db_size_bytes / encrypted / readonly / recent[]。
+        """
+        import os as _os
+
+        recent_limit = max(1, min(int(recent_limit), 50))
+        preview_chars = max(1, min(int(preview_chars), 1000))
+
+        if actor:
+            entries = self._authorized_memories(
+                limit=10000, actor=actor, session_id=session_id)
+            by_privacy: Dict[str, int] = {}
+            by_layer: Dict[str, int] = {}
+            by_importance: Dict[str, int] = {}
+            categories: Dict[str, int] = {}
+            tags: Dict[str, int] = {}
+            starred = 0
+            pinned = 0
+            for entry in entries:
+                privacy = getattr(entry.privacy, "value", str(entry.privacy))
+                layer = getattr(entry.layer, "value", str(entry.layer))
+                importance = getattr(entry.importance, "value",
+                                     str(entry.importance))
+                by_privacy[privacy] = by_privacy.get(privacy, 0) + 1
+                by_layer[layer] = by_layer.get(layer, 0) + 1
+                by_importance[importance] = by_importance.get(importance, 0) + 1
+                category = entry.category or "general"
+                categories[category] = categories.get(category, 0) + 1
+                starred += int(bool(entry.starred))
+                pinned += int(bool(entry.pinned))
+                for tag in entry.tags or []:
+                    tags[tag] = tags.get(tag, 0) + 1
+            total = len(entries)
+            top_categories = dict(sorted(
+                categories.items(), key=lambda item: (-item[1], item[0]))[:10])
+            top_tags = dict(sorted(
+                tags.items(), key=lambda item: (-item[1], item[0]))[:10])
+            recent_entries = sorted(
+                entries, key=lambda e: getattr(e, "created_at", 0),
+                reverse=True)[:recent_limit]
+        else:
+            base = self._storage.get_stats()
+            total = base["total"]
+            by_privacy = dict(base.get("by_privacy", {}))
+            by_layer = dict(base.get("by_layer", {}))
+            by_importance = dict(base.get("by_importance", {}))
+            top_categories = dict(base.get("top_categories", {}))
+            top_tags = dict(base.get("top_tags", {}))
+            starred = base.get("starred_count", 0)
+            pinned = base.get("pinned_count", 0)
+            recent_entries = self._storage.list_memories(
+                limit=recent_limit, sort_by="created_at", sort_order="desc")
+
+        def _entry_view(entry) -> Dict[str, Any]:
+            # v6.8.0：加密条目的 list_memories 行内容为空（磁盘静态加密），
+            # 预览经 _plaintext_for_index 在内存解密——与 search/fuzzy 同一
+            # 安全边界（明文仅驻留进程内存，绝不写回磁盘/FTS5）。
+            content = self._storage._plaintext_for_index(entry)
+            if len(content) > preview_chars:
+                content = content[:preview_chars]
+            return {
+                "id": getattr(entry, "id", ""),
+                "content": content,
+                "category": entry.category or "general",
+                "layer": getattr(entry.layer, "value", str(entry.layer)),
+                "importance": getattr(entry.importance, "value",
+                                      str(entry.importance)),
+                "privacy": getattr(entry.privacy, "value",
+                                   str(entry.privacy)),
+                "created_at": getattr(entry, "created_at", 0),
+                "starred": bool(entry.starred),
+                "pinned": bool(entry.pinned),
+                "tags": list(entry.tags or []),
+            }
+
+        try:
+            db_size = Path(str(self.config.db_path)).expanduser().stat().st_size
+        except (OSError, TypeError):
+            db_size = 0
+
+        return {
+            "total": total,
+            "by_layer": by_layer,
+            "by_privacy": by_privacy,
+            "by_importance": by_importance,
+            "top_categories": top_categories,
+            "top_tags": top_tags,
+            "starred_count": starred,
+            "pinned_count": pinned,
+            "db_size_bytes": db_size,
+            "encrypted": bool(getattr(self._storage, "encrypted", False)),
+            "readonly": _os.environ.get("MINDFORGE_READONLY", "").strip().lower()
+            in ("1", "true", "yes", "on"),
+            "recent": [_entry_view(e) for e in recent_entries],
         }
 
     def memory_health_dashboard(self) -> Dict[str, Any]:
@@ -3140,6 +3264,15 @@ class MindForge:
                     _csv_safe(e.created_at),
                     _csv_safe(e.updated_at),
                 ])
+
+        # v6.8.0 安全修复：CSV 导出含记忆明文，落盘收紧为 0600（与 JSON
+        # 导出及密钥文件 0600 惯例对齐，杜绝同机其他用户可读）。
+        try:
+            import stat
+            import os
+            os.chmod(str(path), stat.S_IRUSR | stat.S_IWUSR)
+        except (OSError, ImportError):
+            pass
 
         return len(entries)
 

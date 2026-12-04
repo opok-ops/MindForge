@@ -98,7 +98,7 @@ class TestHealthDashboard:
 class TestAutoArchive:
     def test_archive_and_restore(self, tmp_path):
         mf = MindForge(db_path=str(tmp_path / "mem.db"), encrypted=False)
-        r = mf.add("临时事件：明天交房租", layer=MemoryLayer.SHORT_TERM)
+        mf.add("临时事件：明天交房租", layer=MemoryLayer.SHORT_TERM)
 
         arch = mf.auto_archive(max_age_hours=0, layer="short_term")
         assert isinstance(arch, dict)

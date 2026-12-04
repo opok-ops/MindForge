@@ -25,8 +25,7 @@ import urllib.request
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 from mindforge.core.mindforge import MindForge  # noqa: E402
-from mindforge.core.storage import MemoryEntry  # noqa: E402
-from mindforge.core.types import MemoryConfig, MemoryLayer, MemoryType  # noqa: E402
+from mindforge.core.types import MemoryConfig  # noqa: E402
 
 
 def _make_mf(encrypted=False):
@@ -136,7 +135,7 @@ class TestValidAt(unittest.TestCase):
 
     def test_as_of_inside_window(self):
         res = self.mf.valid_at(timestamp=3000.0)
-        ids = {e.id for e in res}
+        {e.id for e in res}
         # A 在窗口内（1000<=3000<5000）；B 生效（2000<=3000 且无上界）；C 无窗口恒有效
         self.assertEqual(len(res), 3)
 

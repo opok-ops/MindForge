@@ -58,6 +58,8 @@ def cmd_run(argv: List[str]) -> int:
     p.add_argument("--answerer-base-url", default=None)
     p.add_argument("--answerer-model", default=None)
     p.add_argument("--k", type=int, default=5)
+    p.add_argument("--expand-context", type=int, default=0, dest="expand_context",
+                   help="上下文窗口扩展半径（LoCoMo 全量口径用 2）")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--encrypted", action="store_true",
                    help="MindForge 后端启用端侧加密")
@@ -86,9 +88,11 @@ def cmd_run(argv: List[str]) -> int:
             items, backend, answerer, judge,
             k=args.k, seed=args.seed, progress=_print_progress,
             dataset_id=args.dataset,
+            expand_context=args.expand_context,
             args_decl={"backend": args.backend, "answerer": args.answerer,
                        "judge": args.judge, "k": args.k, "seed": args.seed,
-                       "encrypted": args.encrypted})
+                       "encrypted": args.encrypted,
+                       "expand_context": args.expand_context})
     finally:
         backend.close()
         judge.close()

@@ -51,9 +51,10 @@ class TestSmokeDataset(unittest.TestCase):
 class TestLocomoMapper(unittest.TestCase):
 
     def test_category_map_aligns_with_full_report(self):
-        # 与 v6.5.12 全量报告类别分布逐项对齐的映射
+        # v6.8.1 修正 1↔2 写反：category=1 证据 93% 跨 ≥2 session
+        # （多跳），category=2 全为 "When did" 型时间问句
         self.assertEqual(LOCOMO_CATEGORY_MAP,
-                         {1: "temporal", 2: "multihop",
+                         {1: "multihop", 2: "temporal",
                           3: "open_domain", 4: "singlehop",
                           5: "adversarial"})
 

@@ -4,9 +4,9 @@
 
 **AI Agent 的终身记忆库，就在本地一个文件里。** 今晚关掉你的 Agent，明天它还记得你的名字、你的偏好、你的项目。正文静态加密、毫秒级召回、不需要任何云账号。
 
-**硬实力数字，不是下载量：** 1672 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+**硬实力数字，不是下载量：** 1680 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
-> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.8.0：没有团队，没有融资，1672 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.8.1：没有团队，没有融资，1680 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨** · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -14,7 +14,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.8.0-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.8.1-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -132,6 +132,8 @@ MindForge stats
 
 ## 最新动态
 
+- **v6.8.1 — 评测正确性修复：类别映射勘误 + 复现链路对齐**（2026-12-04）。修正 LoCoMo 类别映射 1↔2 写反（1→multihop(282)、2→temporal(321)；双重核对：cat1 的 95% 金标证据跨 ≥2 session、cat2 的 82% 为时间问句——总分不变，类别归位）。打通 `MindForge-bench` 到 58.4% 全量口径的复现链路：LoCoMo 条目透传 `turn_metas`、backends 打坐标 tags、runner 算组级时间锚、CLI 新增 `--expand-context`（旧协议第三方后端 TypeError 自动降级）。新增无 LLM 确定性证据召回 harness：判官分检索硬上限随 k 从 71.9%（k=5）升至 83.6%（k=20）——75% 理论可达，缺口大头在生成侧（327 例假拒答、相对日期换算）；全量评测脚本新增 `--gen-prompt v2`（先通读全部片段/列举强制穷举/时间两步换算），默认 v1 保持 58.4% 口径可复现。8 项新契约，全量 1680 项；默认行为不变。
+
 - **v6.8.0 — 让记忆看得见：本地仪表盘 + 一条命令接入**（2026-12-04）。新增 `MindForge dashboard`：由 REST API 服务的本地只读 Web 控制台——统计卡片、层次/隐私/分类分布、高频标签、最近记忆与搜索，自包含单页零依赖（无 CDN、无构建步骤）。纵深防御：数据/外壳分离（外壳不含任何记忆数据，数据全部经 `_check_auth`）、仅 `textContent` 渲染 + 严格 CSP（`default-src 'none'`）、actor 隐私过滤与 list/search 完全一致、加密库预览仅进程内解密。新增 `MindForge integrate`：打印 MCP / LangGraph / CrewAI / Python / REST / CLI 可复制接入片段，入口名与真实包逐一核对。安全清扫：6 处明文导出路径从全局可读收紧到 0600（agent/Excel/CSV/Markdown/Obsidian/CLI JSON·HTML·XML）。30 项新契约，全量 1672 项；默认行为不变。
 
 - **v6.7.11 — 安全审计复核收口 + 只读最小权限**（2026-12-02）。对照当前源码逐条复核外部审计点名（唯一高危 SSRF 项确为误报：metadata.google.internal 在 webhook 拒绝黑名单；硬编码"密钥"均为测试假口令；base64/Δimp 非混淆）。清偿剩余两项低级别建议：新增 `MINDFORGE_READONLY=1` 只读模式（REST 拒一切写、MCP 只读白名单 fail-closed），便于给不可信 Agent 发最小权限 token；dsh 插件依赖改精确版本并与已入库 lockfile 同步。5 项新契约，全量 1642 项；默认行为不变。
@@ -200,8 +202,8 @@ v6.1.3 – v6.4.9 连发（2026-11-01 → 11-11，两日内四发），由 **125
 
 **集成**
 
-- **本地仪表盘（v6.8.0 新增）** — `MindForge dashboard` 打开只读 Web 控制台：统计卡片、分布图、标签、最近记忆与搜索。自包含单页，零依赖，无构建步骤。
-- **一条命令接入（v6.8.0 新增）** — `MindForge integrate --target mcp` 打印 MCP / LangGraph / CrewAI / Python / REST / CLI 可复制接入片段。
+- **本地仪表盘（v6.8.1 新增）** — `MindForge dashboard` 打开只读 Web 控制台：统计卡片、分布图、标签、最近记忆与搜索。自包含单页，零依赖，无构建步骤。
+- **一条命令接入（v6.8.1 新增）** — `MindForge integrate --target mcp` 打印 MCP / LangGraph / CrewAI / Python / REST / CLI 可复制接入片段。
 - **MCP Server** — 90 个工具，可直接接入 Claude Code、OpenClaw 或任意 MCP 客户端。
 - **联邦记忆** — 联邦协议与本地队列，含信任等级、ACL 与冲突解决；传输由宿主应用提供。
 - **REST API** — 面向非 Python 应用的标准 HTTP 接口。

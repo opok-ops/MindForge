@@ -49,17 +49,26 @@
   - [x] `punkpeye/awesome-mcp-servers`（MCP 列表标杆，🧠 Knowledge & Memory 区，
     单行格式 + 语言/平台 emoji）—— **已提交，EN+zh 双份**：
     [punkpeye/awesome-mcp-servers#21658](https://github.com/punkpeye/awesome-mcp-servers/pull/21658)
+    ⚠️ **待办（glama-check 机器人）**：清单新规要求条目带 Glama 徽章——
+    MindForge 尚未收录 Glama（404）。需人工走 <https://glama.ai/mcp/servers>
+    「Add Server」提交（含 Dockerfile 冒烟检查），收录后用
+    `[![opok-ops/MindForge MCP server](https://glama.ai/mcp/servers/opok-ops/MindForge/badges/score.svg)](https://glama.ai/mcp/servers/opok-ops/MindForge)`
+    更新 PR。
   - [x] `XiaomingX/awesome-ai-memory`（中文记忆项目精选，§2 Agent 与本地记忆工具，
     表格行格式）—— **已提交**：
     [XiaomingX/awesome-ai-memory#36](https://github.com/XiaomingX/awesome-ai-memory/pull/36)
   - [x] `IAAR-Shanghai/Awesome-AI-Memory`（1.2k 星研究向知识库）—— **已提交，
     💻 开源系统表尾**：
     [IAAR-Shanghai/Awesome-AI-Memory#218](https://github.com/IAAR-Shanghai/Awesome-AI-Memory/pull/218)
-  - [ ] `e2b-dev/awesome-ai-agents` 注意：主列表只收 agent 本体（字母序 +
-    `<details>` 结构），MindForge 这类 SDK/工具投其姊妹列表
-    `e2b-dev/awesome-ai-sdks`（原名 awesome-sdks-for-ai-agents，已改名）——
+  - [x] `e2b-dev/awesome-ai-sdks`（原 awesome-sdks-for-ai-agents，已改名）——
     **已提交，LangSmith 与 SID 之间**：
     [e2b-dev/awesome-ai-sdks#466](https://github.com/e2b-dev/awesome-ai-sdks/pull/466)
+    ⚠️ **待办（cla-bot）**：需仓库所有者本人签 CLA：<https://e2b.dev/docs/cla>，
+    签后在 PR 里评论 `@cla-bot check`。
+  - [ ] **官方 MCP Registry**（glama/smithery 等目录的上游，2026 排序建议第一顺位）：
+    <https://registry.modelcontextprotocol.io> —— 仓库加 `server.json`
+    （namespace `io.github.opok-ops`，GitHub 验证）+ `mcp-publisher publish`
+    （需 GitHub OAuth 设备授权，须本人操作）。
   - ~~`Shubhamsaboo/awesome-llm-apps`~~（自包含教程仓库，README 无贡献规则，
     不收外部项目条目——勿投）
   - ~~`mem0ai/awesome-llm-memory`~~、~~`mcp-contributors/awesome-mcp-servers`~~
@@ -70,10 +79,10 @@
 ## 4. 内容复用（一鱼多吃）
 
 - [ ] **Show HN**：LAUNCH.md 第 3 节已备好标题与正文，发帖时间选
-      美东周二–周四上午；发布前把文中数字核对到当版（v6.8.0 起为 1,672）。
+      美东周二–周四上午；发布前把文中数字核对到当版（v6.8.1 起为 1,680）。
 - [ ] **Reddit**：r/LocalLLaMA 与 r/Python 各一帖（LAUNCH.md 第 4 节文案）。
 - [ ] **知乎/掘金**：把 docs/BENCHMARKS.md 改写成《我给 AI Agent 写了个
-      记忆系统：从 0 到 1672 项测试》长文——中文搜索流量主要在知乎。
+      记忆系统：从 0 到 1680 项测试》长文——中文搜索流量主要在知乎。
 - [ ] **抖音/小红书**：60 秒 demo 命令即脚本——录屏演示
       `pip install && MindForge demo`，封面放「你的 AI 会记得你」。
 
@@ -95,8 +104,11 @@
 | 搜索命中 | Insights → Traffic → GitHub search | topics 挂满后观察 2 周 |
 | Community Standards | Insights → Community | 全绿 |
 
-## 7. 当前版本资产（v6.8.0）
+## 7. 当前版本资产（v6.8.1）
 
 - 头号卖点：`MindForge dashboard`（浏览器里看见记忆）+ `MindForge demo`（60 秒正反馈）
-- 硬数字：1,672 tests · 100k 条 p50 3.0 ms · 单文件 98 MB · LoCoMo 58.4%
+- 硬数字：1,680 tests · 100k 条 p50 3.0 ms · 单文件 98 MB · LoCoMo 58.4%
+- v6.8.1 新增传播点：**评测可信度叙事**——「我们抓出并修正了自己基准里的
+  类别映射 bug，还把判官分上限变成无 LLM 可复算的确定性指标（71.9%→83.6%，
+  75% 理论可达）」；诚实修复是社区最吃的叙事，知乎长文可用作主线。
 - 一句话：你的 Agent 会记得你上个月说过什么，也不会拿三个月前就作废的事糊弄你。

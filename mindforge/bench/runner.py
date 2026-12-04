@@ -37,9 +37,16 @@ def run_benchmark(items: List[Dict[str, Any]], backend: Any,
                   answerer: Any, judge: Any, k: int = 5,
                   seed: Optional[int] = None,
                   progress: Optional[Callable[[str], None]] = None,
-                  dataset_id: str = "", args_decl: Optional[Dict[str, Any]] = None
+                  dataset_id: str = "", args_decl: Optional[Dict[str, Any]] = None,
+                  expand_context: int = 0
                   ) -> Dict[str, Any]:
-    """执行评测，返回完整 JSON 报告（含逐问明细 + 聚合 + 环境声明）。"""
+    """执行评测，返回完整 JSON 报告（含逐问明细 + 聚合 + 环境声明）。
+
+    v6.8.1：expand_context>0 时透传 backend.search 的上下文窗口
+    扩展，并按组计算时间锚（组内最晚 session 日期）——与全量管道
+    同口径；两个旗标均为默认关（0），第三方后端在默认值下仍收到
+    旧的两参 search 调用。
+    """
     if seed is not None:
         random.seed(seed)
 
@@ -52,14 +59,28 @@ def run_benchmark(items: List[Dict[str, Any]], backend: Any,
     records: List[Dict[str, Any]] = []
     for gid, gitems in groups.items():
         turns = gitems[0].get("source_turns") or []
+        metas = gitems[0].get("meta", {}).get("turn_metas") or []
         if progress:
             progress(f"[{gid}] 入库 {len(turns)} 轮 / {len(gitems)} 问")
         backend.reset()
-        backend.add(turns, category="bench_session")
+        try:
+            backend.add(turns, category="bench_session",
+                        metas=metas if len(metas) == len(turns) else None)
+        except TypeError:
+            # 远程后端只实现旧协议 add(texts, category) 时降级
+            backend.add(turns, category="bench_session")
+        dates = sorted(m.get("date", "") for m in metas if m.get("date"))
+        anchor = (dates[-1][:10] if dates else None)
 
         for it in gitems:
             t0 = time.perf_counter()
-            chunks = backend.search(it["question"], k)
+            try:
+                chunks = backend.search(it["question"], k,
+                                        expand_context=expand_context,
+                                        time_anchor=anchor)
+            except TypeError:
+                # 远程后端只实现旧协议 search(query, k) 时降级
+                chunks = backend.search(it["question"], k)
             lat_ms = (time.perf_counter() - t0) * 1000
 
             # 检索层指标（must_have 为空的 LoCoMo 类条目记 None）

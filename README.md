@@ -4,9 +4,9 @@
 
 **Lifelong memory for AI agents, in one local file.** Close your agent tonight — tomorrow it still knows your name, your preferences, your project. Encrypted at rest, millisecond recall, no cloud account.
 
-**Hard numbers, not download counts:** 1,672 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+**Hard numbers, not download counts:** 1,680 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.8.0: no team, no funding, 1,672 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.8.1: no team, no funding, 1,680 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 
@@ -16,7 +16,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.8.0-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.8.1-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -136,6 +136,8 @@ MindForge-bench run --dataset locomo --data locomo10.json \
 
 ## What's New
 
+- **v6.8.1 — evaluation correctness: category-map fix + reproducible evidence-recall harness** (2026-12-04). Fixed the LoCoMo category map 1↔2 swap (`1→multihop(282), 2→temporal(321)`, verified two ways: 95% of cat-1 gold evidence spans ≥2 sessions; 82% of cat-2 questions are "When did/How long" — totals unchanged, categories now truthful). Closed the `MindForge-bench` reproducibility gap: the generic harness previously shipped no coordinate tags and no time anchor, so it could not reproduce the 58.4% full-pipeline score — LoCoMo items now carry `turn_metas`, backends write the same `day:/dia:/ctxgrp:/ctxseq:/ctxdate:` tags, and the runner passes `expand_context`/`time_anchor` (new `--expand-context` flag; legacy third-party backends fall back automatically). New zero-LLM deterministic evidence-recall harness (`benchmarks/locomo_evidence_recall.py`): shows the judged-score hard ceiling rises from 71.9% (k=5) to 78.7% (k=10) — 75% is theoretically reachable, with the biggest gaps on the generation side (327 false refusals, relative-date arithmetic). `locomo_ctxwin_eval.py` gains `--gen-prompt v2` (anti-false-refusal + forced enumeration + two-step date math; default v1 keeps the 58.4% protocol reproducible). 8 new contracts; full suite 1,680. Defaults unchanged.
+
 - **v6.8.0 — see your memory: local dashboard + one-command integration** (2026-12-04). New `MindForge dashboard`: a local, read-only web console served by the REST API — stat cards, layer/privacy/category distributions, top tags, recent memories, and search, in a self-contained zero-dependency page (no CDN, no build step). Security in depth: data/shell split (the shell holds no memory data; all data sits behind `_check_auth`), `textContent`-only rendering plus a strict CSP (`default-src 'none'`), actor privacy filtering identical to list/search, encrypted previews decrypted in-process only. New `MindForge integrate` prints copy-paste snippets for MCP / LangGraph / CrewAI / Python / REST / CLI with entry-point names verified against the real package. Security sweep: 6 world-readable plaintext-export paths tightened to 0600 (agent/Excel/CSV/Markdown/Obsidian/CLI JSON·HTML·XML). 30 new contracts; full suite 1,672. Defaults unchanged.
 
 - **v6.7.11 — security-audit close-out + least-privilege read-only mode** (2026-12-02). Re-verified every external-audit finding against current source (the lone "high" SSRF item is a false positive — `metadata.google.internal` sits in the webhook *reject* blacklist; hardcoded "secrets" are test fixtures; base64/Δimp are serialization/CLI symbols, not obfuscation). Closed the two real low-severity leftovers: new `MINDFORGE_READONLY=1` read-only mode (REST rejects all writes; MCP whitelists read-only tools, fail-closed) so untrusted agents can be issued least-privilege tokens, and exact-pinned dsh plugin dependencies synced with the committed lockfile. 5 new contracts; full suite 1,642. Defaults unchanged.
@@ -215,8 +217,8 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 **Integration**
 
-- **Local dashboard (new in v6.8.0)** — `MindForge dashboard` opens a read-only web console: stat cards, distributions, tags, recent memories, search. Self-contained single page, no dependencies, no build step.
-- **One-command integration (new in v6.8.0)** — `MindForge integrate --target mcp` prints copy-paste snippets for MCP / LangGraph / CrewAI / Python / REST / CLI.
+- **Local dashboard (new in v6.8.1)** — `MindForge dashboard` opens a read-only web console: stat cards, distributions, tags, recent memories, search. Self-contained single page, no dependencies, no build step.
+- **One-command integration (new in v6.8.1)** — `MindForge integrate --target mcp` prints copy-paste snippets for MCP / LangGraph / CrewAI / Python / REST / CLI.
 - **MCP server** — 90 tools, drop into Claude Code, OpenClaw, or any MCP client.
 - **Federated memory** — federated protocol and local queue with trust levels, ACLs, and conflict resolution; transport is provided by the host application.
 - **REST API** — standard HTTP endpoints for non-Python applications.
@@ -229,7 +231,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│           MindForge v6.8.0             │
+│           MindForge v6.8.1             │
 │  Cognitive Layer  Personality · KnowledgeGraph       │
 │                   MemoryEvolution · FederatedMemory  │
 ├──────────────────────────────────────────────────────┤

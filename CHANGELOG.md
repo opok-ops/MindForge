@@ -3,6 +3,62 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.8.1] - 2026-12-04
+
+评测正确性修复版：修正 LoCoMo 类别映射 1↔2 写反；打通 MindForge-bench
+到 58.4% 全量口径的复现链路（此前 harness 缺坐标 tags 与时间锚，复现
+必失真）；新增无 LLM 的确定性证据召回 harness，把「判官分 75% 可达性」
+变成可本地度量的问题。公开 API 不变；存量库字节级兼容。
+
+### 修复
+
+- **LoCoMo 类别映射修正（1↔2 写反）**：`mindforge/bench/datasets.py`
+  的 `LOCOMO_CATEGORY_MAP` 此前为 1→temporal / 2→multihop，与真实数据
+  相反。修正为 **1→multihop(282) / 2→temporal(321) / 3→open_domain(96)
+  / 4→singlehop(841) / 5→adversarial(446)**。核对依据（可对 locomo10.json
+  复算）：category=1 的题 95%（269/282）金标证据横跨 ≥2 个 session
+  （多跳特征），category=2 仅 9%；category=2 有 82%（263/321）为
+  "When did/How long" 型时间问句。v6.5.12 全量 58.4% 报告按真实映射
+  解读为：multihop 34/282=12.1%、temporal 129/321=40.2%、singlehop
+  558/841=66.3%、open_domain 13/96=13.5%、adversarial 425/446=95.3%
+  （总分不变，仅类别归位；钉住测试同步更新）。
+- **MindForge-bench 复现口径对齐（此前无法复现 58.4%）**：通用
+  harness 的 `MindForgeBackend.add/search` 此前不带 `day:/dia:/ctxgrp:/
+  ctxseq:/ctxdate:` 坐标 tags、不透传 `expand_context`/`time_anchor`，
+  导致 `MindForge-bench run` 与全量管道复分必失真。v6.8.1：LoCoMo
+  加载器随条目透传 `meta.turn_metas`（dia/session/日期），backends 按
+  全量管道同源方案打 tags，runner 按组计算时间锚（组内最晚 session
+  日期）并透传参数；CLI 新增 `--expand-context N`（全量口径用 2）。
+  只实现旧协议（`add(texts, category)` / `search(query, k)`）的第三方
+  后端在 TypeError 上自动降级，行为兼容。
+
+### 新增
+
+- **确定性证据召回 harness（`benchmarks/locomo_evidence_recall.py`）**：
+  无 LLM、纯确定性——对每问检查金标证据轮原文是否出现在检索组装
+  的上下文里（与 58.4% 管道的入库 tags 与 ctx 组装逐行同源），一次
+  入库测多组 k，输出逐问 NDJSON + 按类别汇总。k=5/8/10/15/20
+  （ctxwin=2，全量 1977 问，结果入库 `benchmarks/results/`）：
+  全证据命中率 multihop 12→40%、temporal 72→86%、open_domain
+  30→48%、singlehop 87→95%、adversarial 90→97%。**判官分检索硬上限
+  随 k 从 71.9% 升至 83.6%（k=20）**——75% 理论可达，k≥10 后召回
+  不再是第一约束，缺口大头在生成侧（singlehop 证据在库但答错 27pt、
+  temporal 相对日期换算 39pt）。
+- **生成侧改进提示词（`--gen-prompt v2`）**：全量评测脚本
+  `locomo_ctxwin_eval.py` 新增 v2 提示词（先通读全部片段再答/列举题
+  强制穷举/时间两步换算给具体差值），默认 v1 保持 58.4% 口径可复现；
+  另增 `--data` 覆盖数据集路径。指向实测错误结构：327 例假拒答
+  （16.5%）+ temporal 日期换算失分 + multihop 列举不全。
+
+### 测试与版本面
+
+- 测试数 1672 → **1680**（+8：映射修正 1 / harness 口径契约 6 /
+  turn_metas 对齐 1）。全量 **1680** 项测试通过情况以 CI run 日志为
+  准（本地实测 1678 passed / 2 skipped，均为 LoCoMo 数据条件跳过）。
+- `mindforge/core/version.py`、RELEASE.md、LAUNCH.md、版本钉住测试
+  同步到 6.8.1。docs 一致性守卫全量 PASS。
+
+
 ## [6.8.0] - 2026-12-04
 
 「看见记忆」版：路线图 Web UI 落地——本地只读控制台一条命令进浏览器；集成片段生成器把接入摩擦压到一次复制粘贴；全面体检揪出 6 处导出明文落盘权限漏洞并清零。公开 API 不变；存量库字节级兼容。

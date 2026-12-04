@@ -22,14 +22,22 @@ class RetrievedChunk(Dict[str, Any]):
 
 
 class BaseBackend(Protocol):
-    """参赛者协议。实现方不继承也可（鸭子类型）。"""
+    """参赛者协议。实现方不继承也可（鸭子类型）。
+
+    v6.8.1 起可选扩展：add() 接受 metas（轮次坐标），search() 接受
+    expand_context / time_anchor（与 MindForge 本体同参）。只实现
+    旧签名（add(texts, category) / search(query, k)）依然合法——
+    runner 对 TypeError 自动降级。
+    """
 
     name: str
 
-    def add(self, texts: List[str], category: str) -> int:
+    def add(self, texts: List[str], category: str,
+            metas: Optional[List[Dict[str, str]]] = None) -> int:
         """批量写入记忆，返回写入条数。"""
 
-    def search(self, query: str, k: int) -> List[RetrievedChunk]:
+    def search(self, query: str, k: int, expand_context: int = 0,
+               time_anchor: Optional[str] = None) -> List[RetrievedChunk]:
         """检索 top-K，返回 [{content, category, score}]。"""
 
     def close(self) -> None:
@@ -57,17 +65,44 @@ class MindForgeBackend:
         if encrypted:
             self._mf.init_with_password(f"bench-pw-{seed}")
 
-    def add(self, texts: List[str], category: str) -> int:
-        for t in texts:
-            self._mf.add(t, category=category, source_agent="bench_pipeline")
+    def add(self, texts: List[str], category: str,
+            metas: Optional[List[Dict[str, str]]] = None) -> int:
+        """批量写入记忆。
+
+        v6.8.1：metas 可选（与 texts 等长的 [{dia, day, date}, ...]，
+        LoCoMo 加载器透传）。给定后按全量管道同源方案打坐标 tags
+        （day:/ti:/dia:/ctxgrp:/ctxseq:/ctxdate:），使 search 的
+        expand_context / time_anchor 生效——否则通用 harness 无法
+        复现 58.4% 口径。
+        """
+        for i, t in enumerate(texts):
+            tags = None
+            if metas and i < len(metas):
+                m = metas[i]
+                d = (m.get("date") or "").strip()
+                tags = [f"day:{m.get('day', '')}", f"ti:{i}",
+                        f"dia:{m.get('dia', '')}", f"ctxgrp:bench-{m.get('day', '')}",
+                        f"ctxseq:{i}"] + ([f"ctxdate:{d}"] if d else [])
+            self._mf.add(t, category=category, source_agent="bench_pipeline",
+                         tags=tags)
         return len(texts)
 
-    def search(self, query: str, k: int) -> List[RetrievedChunk]:
-        hits = self._mf.search(query, max_results=k)
-        return [RetrievedChunk(content=h.content,
-                               category=getattr(h, "category", ""),
-                               score=float(getattr(h, "score", 0.0) or 0.0))
-                for h in hits.chunks[:k]]
+    def search(self, query: str, k: int, expand_context: int = 0,
+               time_anchor: Optional[str] = None) -> List[RetrievedChunk]:
+        hits = self._mf.search(query, max_results=k,
+                               expand_context=expand_context,
+                               time_anchor=time_anchor)
+        out = []
+        for h in hits.chunks[:k]:
+            content = h.content
+            if h.context_expansion:
+                # 与全量管道 ctx 组装同源：日期行 + 展开邻居轮
+                content = "\n".join([content]
+                                    + [t for _, t in h.context_expansion])
+            out.append(RetrievedChunk(content=content,
+                                      category=getattr(h, "category", ""),
+                                      score=float(getattr(h, "score", 0.0) or 0.0)))
+        return out
 
     def reset(self) -> None:
         """清空当前库：关闭旧实例，重建一个全新临时库。"""
@@ -105,12 +140,13 @@ class ContextWindowBackend:
     def __init__(self, **kwargs: Any) -> None:
         self._turns: List[RetrievedChunk] = []
 
-    def add(self, texts: List[str], category: str) -> int:
+    def add(self, texts: List[str], category: str,
+            metas: Optional[List[Dict[str, str]]] = None) -> int:
         self._turns = [RetrievedChunk(content=t, category=category, score=1.0)
                        for t in texts]
         return len(texts)
 
-    def search(self, query: str, k: int) -> List[RetrievedChunk]:
+    def search(self, query: str, k: int, **_kw: Any) -> List[RetrievedChunk]:
         return self._turns[:k]
 
     def reset(self) -> None:

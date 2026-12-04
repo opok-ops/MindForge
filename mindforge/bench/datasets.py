@@ -14,12 +14,20 @@
       "meta": dict,          # 数据集溯源（conv_id 等）
     }
 
-LoCoMo 官方类别数字映射（已与 v6.5.12 全量报告 58.4% 的类别
-分布逐项核对：113/282=40.1 temporal、39/321=12.2 multihop、
-558/841=66.4 singlehop、425/446=95.3 adversarial）::
+LoCoMo 官方类别数字映射（v6.8.1 修正：1↔2 此前写反）。
+核对依据有二，均独立指向同一结论（可对 locomo10.json 复算）：
+1. 证据跨 session 比例：category=1 的题 95%（269/282）金标
+   证据横跨 ≥2 个 session（多跳特征），category=2 仅 9%；
+2. 问题形态：category=2 有 82%（263/321）为 "When did/How
+   long" 型时间问句，category=1 仅 10/282。
+映射为::
 
-    1→temporal(282)  2→multihop(321)  3→open_domain(96)
+    1→multihop(282)  2→temporal(321)  3→open_domain(96)
     4→singlehop(841) 5→adversarial(446)   共 1986 问 / 10 会话
+
+对应的 v6.5.12 全量 58.4% 报告按真实映射解读为：
+34/282=12.1 multihop、129/321=40.2 temporal、558/841=66.3
+singlehop、13/96=13.5 open_domain、425/446=95.3 adversarial。
 
 LoCoMo 数据文件不随包分发（体积与版权），用户自备：
 github.com/snap-research/locomo → data/locomo10.json
@@ -29,8 +37,8 @@ import os
 from typing import Any, Dict, List, Optional
 
 LOCOMO_CATEGORY_MAP = {
-    1: "temporal",
-    2: "multihop",
+    1: "multihop",
+    2: "temporal",
     3: "open_domain",
     4: "singlehop",
     5: "adversarial",
@@ -102,11 +110,19 @@ def load_locomo(data_path: str, convs: Optional[int] = None) -> List[Dict[str, A
         conv = data[ci]
         cid = str(conv.get("sample_id", f"conv{ci}"))
         seg = conv.get("conversation", {})
+        # v6.8.1：轮次元数据随条目透传（dia_id / session / 日期），
+        # 让通用 harness 的 MindForgeBackend 能复刻全量管道的入库
+        # tag 方案（day:/dia:/ctxgrp:/ctxseq:/ctxdate:），从而用
+        # expand_context 与 time_anchor 复现 58.4% 口径。
         turns: List[str] = []
+        turn_metas: List[Dict[str, str]] = []
         for day in sorted(k for k in seg
                           if k.startswith("session_") and not k.endswith("_date_time")):
+            date = seg.get(f"{day}_date_time", "")
             for t in seg[day]:
                 turns.append(f"{t.get('speaker', '?')}: {t.get('text', '')}")
+                turn_metas.append({"dia": t.get("dia_id", ""),
+                                   "day": day, "date": date})
         for qi, qa in enumerate(conv.get("qa", [])):
             cat_raw = qa.get("category")
             cat = LOCOMO_CATEGORY_MAP.get(cat_raw, f"unknown_{cat_raw}")
@@ -122,6 +138,7 @@ def load_locomo(data_path: str, convs: Optional[int] = None) -> List[Dict[str, A
                     "dataset": LOCOMO_DATASET_ID,
                     "conv_id": cid,
                     "evidence": qa.get("evidence", []),
+                    "turn_metas": turn_metas,
                 },
             })
     return items

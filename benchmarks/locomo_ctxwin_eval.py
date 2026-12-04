@@ -9,6 +9,10 @@
 
 用法：
   python benchmarks/locomo_ctxwin_eval.py --convs 1 --k 5 --ctxwin 2
+  # v6.8.1：--gen-prompt v2 启用生成侧改进（假拒答/列举不全/
+  # 相对日期换算），--data 覆盖数据集路径（默认 v1 口径不变）
+  python benchmarks/locomo_ctxwin_eval.py --convs 10 --k 10 --ctxwin 2 \
+      --gen-prompt v2 --data /path/locomo10.json --out benchmarks/results/xxx.jsonl
 """
 import argparse
 import json
@@ -30,6 +34,30 @@ GEN_PROMPT = """基于以下记忆片段回答问题。只给出简洁的最终�
 
 规则：
 - 片段中明确相关信息缺失时才回答：not mentioned in the conversation
+- 合理推断（would/likely/what might）应基于证据作答，不要轻易拒答
+- 不要预设问题中的事物一定存在
+- 相对时间（ago/before/last）一律结合片段日期与参考日期精确换算
+- 参考日期（最近一次对话）：{now}
+
+记忆片段：
+{ctx}
+
+问题：{q}
+答案："""
+
+# v6.8.1 生成侧改进（--gen-prompt v2 启用，默认 v1 保持 58.4% 口径
+# 可复现）。针对实测错误结构：327 例假拒答（16.5%）+ temporal
+# 相对日期换算失分 + multihop 列举不全。
+GEN_PROMPT_V2 = """基于以下记忆片段回答问题。只给出简洁的最终答案，不要解释。
+
+规则：
+- 先通读全部片段再作答：答案可能在最后一个片段里，不要只看前几条
+- 只有读完所有片段后确认找不到任何相关信息，才回答：
+  not mentioned in the conversation。宁可给出部分信息也不要轻易拒答
+- 问题问列举或多个项目时（列出/提到哪些/做过什么），把片段中出现
+  的所有匹配项全部列出，不要只列一个
+- 时间计算分两步：先找到片段中的具体日期/时间，再相对参考日期
+  算出差值；差值必须给出具体时间量（X years/months/days）
 - 合理推断（would/likely/what might）应基于证据作答，不要轻易拒答
 - 不要预设问题中的事物一定存在
 - 相对时间（ago/before/last）一律结合片段日期与参考日期精确换算
@@ -79,9 +107,13 @@ def llm_call(messages, key, max_tokens=400, retries=5):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--convs", type=int, default=1)
+    ap.add_argument("--data", default=DATA, help="locomo10.json 路径")
     ap.add_argument("--k", type=int, default=5)
     ap.add_argument("--ctxwin", type=int, default=2,
                     help="命中轮上下文窗口半径（0=旧行为）")
+    ap.add_argument("--gen-prompt", choices=["v1", "v2"], default="v1",
+                    dest="gen_prompt",
+                    help="v2=v6.8.1 生成侧改进（默认 v1=58.4% 口径）")
     ap.add_argument("--out", default=None)
     ap.add_argument("--limit", type=int, default=0, help="只跑前 N 问（试水）")
     ap.add_argument("--no-refuse", action="store_true",
@@ -91,7 +123,9 @@ def main():
     out_path = args.out or (
         "benchmarks/results/locomo_ctxwin_"
         f"{'w' + str(args.ctxwin) if args.ctxwin else 'base'}"
-        f"{'_norefuse' if args.no_refuse else ''}.jsonl")
+        f"{'_norefuse' if args.no_refuse else ''}"
+        f"{'_p' + args.gen_prompt if args.gen_prompt != 'v1' else ''}"
+        f".jsonl")
     done = set()
     if os.path.exists(out_path):
         with open(out_path, encoding="utf-8") as f:
@@ -103,10 +137,11 @@ def main():
     print(f"断点续跑：已完成 {len(done)} 问")
 
     key = open(KEYFILE).read().strip()
+    gen_prompt_v2 = args.gen_prompt == "v2"
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
     os.environ["MINDFORGE_EMBEDDING_BACKEND"] = "fastembed"
 
-    data = json.load(open(DATA, encoding="utf-8"))
+    data = json.load(open(args.data, encoding="utf-8"))
     from mindforge.core.mindforge import MindForge
     from mindforge.core.types import MemoryConfig
 
@@ -191,7 +226,7 @@ def main():
                     (d for d in sess_dates.values() if d), default="") or ""
                 gen = llm_call(
                     [{"role": "user",
-                      "content": GEN_PROMPT.format(
+                      "content": (GEN_PROMPT_V2 if gen_prompt_v2 else GEN_PROMPT).format(
                           ctx=ctx, q=qa["question"], now=now_ref)}],
                     key, max_tokens=200)
                 gold_raw = qa.get("answer")

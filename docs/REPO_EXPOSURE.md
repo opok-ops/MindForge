@@ -44,12 +44,21 @@
 - [ ] **GIF**：`docs/assets/demo.gif` 是首屏唯一动图；v6.8.0 之后可用
       `scripts/make_demo_gif.py` 录一版 dashboard 的 15 秒 GIF（统计卡 + 搜索框），
       与 demo.gif 交替放（首屏放 CLI demo，Features 区放 dashboard demo）。
-- [ ] **awesome-list PR**（按影响力排序，每个都附 60 秒 demo 链接）：
-  - `e2b-dev/awesome-ai-agents`
-  - `mem0ai/awesome-llm-memory`（同类项目聚合，最精准）
-  - `Shubhamsaboo/awesome-llm-apps`
-  - `mcp-contributors/awesome-mcp-servers`（MCP 90 工具是卖点）
-  - `krivvig/awesome-mcp-frontend` 类 MCP 生态列表
+- [ ] **awesome-list PR**（按影响力与契合度排序，v6.8.0 复核后的真实目标，
+      每个都附 60 秒 demo 链接）：
+  - [x] `punkpeye/awesome-mcp-servers`（MCP 列表标杆，🧠 Knowledge & Memory 区，
+    单行格式 + 语言/平台 emoji）—— **已提交，EN+zh 双份**：
+    [punkpeye/awesome-mcp-servers#21658](https://github.com/punkpeye/awesome-mcp-servers/pull/21658)
+  - [x] `XiaomingX/awesome-ai-memory`（中文记忆项目精选，§2 Agent 与本地记忆工具，
+    表格行格式）—— **已提交**：
+    [XiaomingX/awesome-ai-memory#36](https://github.com/XiaomingX/awesome-ai-memory/pull/36)
+  - [ ] `IAAR-Shanghai/Awesome-AI-Memory`（1.2k 星研究向知识库，双语）
+  - [ ] `e2b-dev/awesome-ai-agents` 注意：主列表只收 agent 本体（字母序 +
+    `<details>` 结构），MindForge 这类 SDK/工具应投其姊妹列表
+    `e2b-dev/awesome-sdks-for-ai-agents`
+  - [ ] `Shubhamsaboo/awesome-llm-apps`（89k 星，含 Memory 教程与 MCP 区）
+  - ~~`mem0ai/awesome-llm-memory`~~、~~`mcp-contributors/awesome-mcp-servers`~~
+    （核实不存在，勿投）
 - [ ] **PyPI 侧完善**：`mindforge-memory` 项目页链接 GitHub、官网；
   分类器保持 `Development Status :: 4 - Beta`。
 

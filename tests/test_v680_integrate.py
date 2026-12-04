@@ -8,6 +8,8 @@
 4. --db-path 透传进片段；
 5. 非法 target 被 argparse choices 拒绝（退出码非 0）。
 """
+import sys
+
 import pytest
 
 from mindforge.cli.main import cmd_integrate
@@ -38,6 +40,8 @@ def test_integrate_python_snippet_real_api(capsys):
 
 def test_integrate_mcp_snippet_entry_point(capsys):
     """入口名与 pyproject [project.scripts] 真值一致。"""
+    if sys.version_info < (3, 11):
+        pytest.skip("tomllib 进入标准库是 3.11；3.10 跳过 pyproject 解析比对")
     import tomllib
 
     with open("pyproject.toml", "rb") as f:

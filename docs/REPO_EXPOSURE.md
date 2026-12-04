@@ -52,11 +52,16 @@
   - [x] `XiaomingX/awesome-ai-memory`（中文记忆项目精选，§2 Agent 与本地记忆工具，
     表格行格式）—— **已提交**：
     [XiaomingX/awesome-ai-memory#36](https://github.com/XiaomingX/awesome-ai-memory/pull/36)
-  - [ ] `IAAR-Shanghai/Awesome-AI-Memory`（1.2k 星研究向知识库，双语）
+  - [x] `IAAR-Shanghai/Awesome-AI-Memory`（1.2k 星研究向知识库）—— **已提交，
+    💻 开源系统表尾**：
+    [IAAR-Shanghai/Awesome-AI-Memory#218](https://github.com/IAAR-Shanghai/Awesome-AI-Memory/pull/218)
   - [ ] `e2b-dev/awesome-ai-agents` 注意：主列表只收 agent 本体（字母序 +
-    `<details>` 结构），MindForge 这类 SDK/工具应投其姊妹列表
-    `e2b-dev/awesome-sdks-for-ai-agents`
-  - [ ] `Shubhamsaboo/awesome-llm-apps`（89k 星，含 Memory 教程与 MCP 区）
+    `<details>` 结构），MindForge 这类 SDK/工具投其姊妹列表
+    `e2b-dev/awesome-ai-sdks`（原名 awesome-sdks-for-ai-agents，已改名）——
+    **已提交，LangSmith 与 SID 之间**：
+    [e2b-dev/awesome-ai-sdks#466](https://github.com/e2b-dev/awesome-ai-sdks/pull/466)
+  - ~~`Shubhamsaboo/awesome-llm-apps`~~（自包含教程仓库，README 无贡献规则，
+    不收外部项目条目——勿投）
   - ~~`mem0ai/awesome-llm-memory`~~、~~`mcp-contributors/awesome-mcp-servers`~~
     （核实不存在，勿投）
 - [ ] **PyPI 侧完善**：`mindforge-memory` 项目页链接 GitHub、官网；

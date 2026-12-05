@@ -24,7 +24,6 @@
 真实 embedding 模型受版本影响属正常偏差（写入报告）。
 """
 import argparse
-import io
 import json
 import os
 import platform

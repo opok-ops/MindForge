@@ -58,10 +58,10 @@ def main():
 
     # ---- 查询集：三档难度 ----
     qs = {"needle": [], "topic": [], "noise": []}
-    for k in range(50):  # 精确锚（唯一 fact/mark）
+    for _ in range(50):  # 精确锚（唯一 fact/mark）
         i = rng.randrange(args.entries)
         qs["needle"].append((f"关键事实 fact-{i}", [i]))
-    for k in range(25):  # 半模糊（主题+实体，多 gold）
+    for _ in range(25):  # 半模糊（主题+实体，多 gold）
         i = rng.randrange(args.entries)
         topic = TOPICS[i % len(TOPICS)]
         entity = entries[i][0].split("领域")[1].split("的")[0]

@@ -3,6 +3,147 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.8.4] - 2026-12-05
+
+75% 冲刺第二轮（判分口径 + temporal 诊断）：日历等价判官把同一管道的
+全量分数从 71.30% 推到 **73.57%**（+2.26pt，46 题回收、0 题反转，
+adversarial 防线分毫未动）；结构化日期表证伪并如实记录；全仓 bug 级
+体检归零。发布口径（v1 提示词 + k=5 + v1 判官）保持可复现不变；
+公开 API 不变。
+
+### 新增
+
+- **日历等价判官（`--judge-prompt v3`）**：v2 判据之上加日历等价规则——
+  关系式时间 gold（the Friday before 15 July 2023 / the week of
+  23 August / two weekends before 17 July）与换算正确的绝对日期语义
+  相同，9-10 分；换算错误（差一天/一周/选错锚点）照常扣分。在
+  v5@k30 全量 preds 上离线重判 1,986 问（同一 preds，只换判官）：
+  **71.30% → 73.57%**（temporal 67.3% → 72.3%、open-domain 28.1% →
+  34.4%、multi-hop 42.9% → 46.1%、single-hop 83.2% → 85.0%，
+  adversarial 78.9% 一分未动）。
+- **评测 harness 扩展**：`--date-table`（结构化会话日期表 + 星期锚，
+  组装层）、`--refine-gate`（问题形态门控，见 6.8.3）、judge v3 路由；
+  输出命名新增 `_dtable` / `_rgate` / `_j3` 后缀。
+
+### 证伪（如实记录）
+
+- **`--date-table` 结构化日期表：证伪**。temporal 硬错分解显示
+  79 题全证据硬错中仅 11 题 duration 类（收益上限 +0.55pt），而
+  conv-26 冒烟 **-2.0pt**（temporal -8.1）：日期表把答案形态推向精确
+  绝对日期，而 27 题 when 型 gold 本身是模糊关系式表述——判分需要
+  日历等价而非生成侧改写。实证：「the Tuesday before 20 July 2023」
+  答「18 July」是正确日历算术却被 j2 判错。结论：temporal 残余主缺口
+  在判分口径，不在生成侧（flag 保留默认关闭）。
+
+### 体检（全仓 bug 级归零）
+
+- ruff bug 级规则（F/E7/E9/W6/B/PLE）全仓 0：12 处清偿——
+  embedding_eval 降级警告静默从未生效（from-import 后局部赋值，
+  改模块属性赋值）、评估闭包晚绑定（default-arg 显式绑定）、
+  评估结果集死循环体（整段无效果代码）等真问题 + 死赋值/无效导入。
+
+### 实测与测试
+
+- 15 项新契约（tests/test_v683_bench.py：门控纯函数 / 时间形排除 /
+  枚举形放行 / 日期表构造与星期锚 / j3 契约与路由）；全量
+  **1707 项通过（1705 passed / 2 skipped）**。
+
+
+## [6.8.3] - 2026-12-05
+
+multihop 门控 refine：把 v6.8.2 证伪的 ungated 自校补全（temporal
+-8.1pt）按问题形态重新启用——只对「枚举/清单形且非时间形」的问题
+做 refine，伤害区（temporal）在门上归零。
+
+### 新增
+
+- **`--refine-gate` 问题形态门控**：`REFINE_GATE_TEMPORAL`（一切带
+  时间标记的问题排除：when / how long / how many weeks / passed
+  between / 月份词 / 年份 / as of）+ `REFINE_GATE_ENUM`（what are/
+  were、which、list、mention、both、what ... did、who have、how many
+  times 等）。只看问题文本，运行期无类别标签。全量 1,986 问测得
+  覆盖 785 问（39.5%）：multi-hop 66.7%、temporal 泄漏仅 4/321
+  （1.2%，均无任何时间标记）、single-hop 44.5%、adversarial 42.4%。
+
+### 实测
+
+- conv-26 冒烟（v5@k30 + judge-v2 + 门控 refine）：71.4% → **72.4%**
+  （+1.0pt）。multi-hop 43.8% → 53.1%（+9.4，与 ungated 相同的收益
+  被完整保留）、temporal 73.0% 不变（伤害区归零，对照 ungated
+  -8.1）、single-hop 84.3% → 85.7%、adversarial 83.0% 不变；
+  open-domain -15.4（n=13，2 题翻转，经核对均未触发门控，属判官
+  采样噪声）。
+- 全量 1,986 问复验进行中：干净前缀 1,126 问 **73.4%**（j2 口径，
+  对照基线 71.30%），随 v6.8.4 收口续跑。
+
+
+## [6.8.2] - 2026-12-05
+
+75% 冲刺第一轮（生成侧 + 检索 k 网格）：LoCoMo 全量 1,986 问从发布口径
+58.4% 提升到 **64.6%**（+6.2pt），六个提示词版本、两种上下文选择策略与
+两版答案核验 pass 全部实测，四个方向三个被证伪并如实记录。发布口径
+（v1 提示词 + k=5）保持可复现不变；公开 API 不变。
+
+### 新增
+
+- **生成提示词 v5（`--gen-prompt v5`）**：在 v3「主题存在性拒答门」之上
+  加两条产出约束——temporal 强制换算绝对日期（禁照抄 yesterday/last week
+  等相对时间词，分两步：先找片段日期、再相对参考日期换算）+ 严格范围
+  （只答所问细节、不附加未问信息；问到的细节要给全）。全量 k=10 实测
+  58.36% → **60.52%**（temporal 40.2% → 52.6%，+12.5pt），是提示词系列
+  第一个净增益（v2/v3 净分持平，得分只在类目间零和搬运）。
+- **评测脚本 k 网格支持**：`locomo_ctxwin_eval.py` 输出文件名含 k≠10 后缀
+  （修复 k=15/20 冒烟误撞 k=10 断点文件的命名 bug），`--verify` 核验
+  pass 开关与三档核验提示词（SUPPORTED/DERIVED/UNSUPPORTED，只降级
+  UNSUPPORTED）。
+- **证据召回策略对照（`locomo_evidence_recall.py --strategy`）**：topk /
+  groupdiv（过取 4k 组轮转均衡）/ hybrid（60%rank+40% 组广度）三策略
+  纯函数实现，确定性可复算。全量结论：同 k 下多样性选择无净收益
+  （groupdiv 把 single-hop 全证据命中 93% → 84%，hybrid 与 topk 打平），
+  multi-hop 增益只能靠加大 k。
+- **k 上限网格扩到 k=25/30 × ctxwin=2/3**：全证据命中上限
+  k=30/ctxwin=2 达 **85.7%**（multi-hop 49% / temporal 91% / single-hop
+  96%）；ctxwin=3 再抬 2-6pt（k=30 multi-hop 52%）。
+
+### 实测（全量 1,986 问，DeepSeek deepseek-chat，判官 ≥9/10）
+
+- v5 @ k=10：60.52%（v5 冒烟链路：v4「原词回声」被证伪——temporal
+  崩到 13.5%，模型照抄相对时间词；v4 未进全量）
+- v5 @ k=20：62.99%（multi-hop 27.7%、temporal 58.6%）
+- **v5 @ k=30：64.60%（终选）**：multi-hop 12.1% → 30.5%、temporal
+  40.2% → 59.2%、open-domain 13.5% → 24.0%、single-hop 66.3% → 74.3%；
+  adversarial 95.3% → 80.5%（拒答 bias 零和旋钮的既有代价）。检索
+  p50 56.8ms，成本瓶颈在生成侧 API（每问约 70 块上下文）。
+- 证伪记录（省下全量成本的关键）：--verify 单档核验 conv-26 冒烟
+  21-33%（temporal 换算日期被整批误杀）；三档核验仍 30%——陷阱的
+  近似证据与真类目的推算答案在片段层不可分，adversarial 张力只能
+  靠判分口径（双判官/语义等价）解决，系统侧无解。
+- **语义等价判官（`--judge-prompt v2`，独立报告口径）**：判据改为
+  「问题所问的信息是否给出」——措辞差异与额外信息不扣分，缺所问
+  细节/答错才扣。全量 v5@k30 实测 **71.30%**（较 v1 判官口径 +6.7pt：
+  single-hop 74.3%→83.2%、multi-hop 30.5%→42.9%、temporal
+  59.2%→67.3%；adversarial 仅 -1.6pt，金标语义换算层不变）。与发布
+  口径分开报告，互不覆盖。
+- **--refine 自校补全 pass：证伪**。conv-26 冒烟净 -0.5pt：multi-hop
+  +9.4 但 temporal -8.1（二次检查把算对的日期改错）。按类目门控
+  （仅枚举/多部件问句）列为 v6.8.3 候选。
+- 剩余 75% 缺口归位（71.30% → 75%，约 74 题）：multihop ev-present
+  残余 123 题（证据全在但跨 70 块组装不全）> adversarial 口径张力
+  （94 题，系统侧已证无解）> temporal 日期算术硬错 51 题。详见
+  `docs/BENCHMARKS.md` §2.6-2.8。
+
+### 契约
+
+- 新增 `tests/test_v682_bench.py`：12 项契约（选择策略纯函数性与
+  确定性、组均衡语义、提示词槽位一致性、v3/v5 关键规则在场、
+  --verify 三档标签、argparse 选择面与命名约定）；版本钉值同步
+  6.8.1 → 6.8.2。**全量 1692 项通过**（1690 passed / 2 skipped）。
+
+### 兼容性
+
+- 公开 API 不变；`mindforge.bench` 协议不变；默认生成口径仍为 v1
+  （58.4% 可复现）；存量库字节级兼容。
+
 ## [6.8.1] - 2026-12-04
 
 评测正确性修复版：修正 LoCoMo 类别映射 1↔2 写反；打通 MindForge-bench

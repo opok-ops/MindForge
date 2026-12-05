@@ -14,7 +14,6 @@ MindForge 全面测试与性能报告 PDF 生成器
 
 import json
 import os
-import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -34,7 +33,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
-    PageBreak, Image, KeepTogether,
+    PageBreak, Image,
 )
 
 # ---------------------------------------------------------------------------
@@ -265,7 +264,7 @@ def chart_throughput(perf):
     vals = [i[1] for i in items]
     fig, ax = plt.subplots(figsize=(5.6, 2.8))
     bars = ax.barh(labels, vals, color=["#2e86de", "#27ae60", "#8e44ad"])
-    for b, v in zip(bars, vals):
+    for b, v in zip(bars, vals, strict=False):
         ax.text(v + max(vals) * 0.01, b.get_y() + b.get_height() / 2,
                 f"{v:,.0f}", va="center", fontsize=9)
     ax.set_xlabel("ops / s")
@@ -330,7 +329,7 @@ def chart_crypto(perf):
     fig, ax = plt.subplots(figsize=(5.2, 2.8))
     ax.bar(x - w / 2, enc, w, label="加密", color="#16a085")
     ax.bar(x + w / 2, dec, w, label="解密", color="#2980b9")
-    for i, (e, d) in enumerate(zip(enc, dec)):
+    for i, (e, d) in enumerate(zip(enc, dec, strict=False)):
         ax.text(i - w / 2, e, f"{e:.0f}", ha="center", va="bottom", fontsize=8)
         ax.text(i + w / 2, d, f"{d:.0f}", ha="center", va="bottom", fontsize=8)
     ax.set_xticks(x)

@@ -85,9 +85,9 @@ for qi, qa in enumerate(qas):
     picks = {}
     # A 现状模拟
     scores = {}
-    for r, ti in enumerate(lex_rank):
+    for ti in lex_rank:
         scores[ti] = float(lex_scores[ti]) / max(1, len(q_tokens))  # 归一文本分
-    for r, ti in enumerate(cos_rank):
+    for ti in cos_rank:
         s = float(SIM[qi, ti])
         if s < 0.40:
             continue

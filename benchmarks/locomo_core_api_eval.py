@@ -172,7 +172,7 @@ def main():
                     date = sess_dates.get(day, "")
                     if h.context_expansion:
                         block = [f"[{date}]"]
-                        for seq, text in h.context_expansion:
+                        for _, text in h.context_expansion:
                             block.append(text)
                         ctx_parts.append("\n".join(block))
                     else:

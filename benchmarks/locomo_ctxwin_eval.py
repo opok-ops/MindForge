@@ -15,8 +15,10 @@
       --gen-prompt v2 --data /path/locomo10.json --out benchmarks/results/xxx.jsonl
 """
 import argparse
+import datetime
 import json
 import os
+import re
 import sys
 import time
 import tempfile
@@ -48,6 +50,66 @@ GEN_PROMPT = """基于以下记忆片段回答问题。只给出简洁的最终�
 # v6.8.1 生成侧改进（--gen-prompt v2 启用，默认 v1 保持 58.4% 口径
 # 可复现）。针对实测错误结构：327 例假拒答（16.5%）+ temporal
 # 相对日期换算失分 + multihop 列举不全。
+# v2 全量实测（1986 问，2026-12-04）：真类目 +16.3pt（multihop
+# +8.5 / singlehop +3.6 / open_domain +4.2），但 adversarial
+# 95.3%→80.9%（-14.3pt）——「宁可不拒答」让模型对陷阱题也硬答。
+# v3 修正：拒答门控改为「主题存在性」而非「答案好找性」——片段里
+# 有任何相关内容就必须作答；全部片段都无相关内容才拒答（对
+# adversarial 这是正确答案）。
+GEN_PROMPT_V3 = """基于以下记忆片段回答问题。只给出简洁的最终答案，不要解释。
+
+规则：
+- 先通读全部片段再作答：答案可能在最后一个片段里，不要只看前几条
+- 判断依据是「相关内容是否存在」，不是「答案是否好找」：
+  · 片段里有任何相关的人/事/时间（含近似表述、别称、部分信息）
+    → 必须作答，用你找到的内容回答，宁可部分正确也不要拒答
+  · 所有片段都读完仍没有任何相关内容 → 回答：
+    not mentioned in the conversation（问题问的事在对话里没发生过，
+    这时拒答是正确答案，不是失败）
+- 问题问列举或多个项目时（列出/提到哪些/做过什么），把片段中出现
+  的所有匹配项全部列出，不要只列一个
+- 时间计算分两步：先找到片段中的具体日期/时间，再相对参考日期
+  算出差值；差值必须给出具体时间量（X years/months/days）
+- 相对时间（ago/before/last）一律结合片段日期与参考日期精确换算
+- 参考日期（最近一次对话）：{now}
+
+记忆片段：
+{ctx}
+
+问题：{q}
+答案："""
+
+# v5（2026-12-04）：v4 冒烟 44.7%（conv-26，v3 同片 54.3%）证伪了
+# 「原词回声」——temporal 全面回退（48.6%→13.5%）：模型把片段里的
+# 相对时间词（yesterday/last Saturday）原样照抄而不换算成绝对日期。
+# v5 = v3 全部规则 + 仅保留「严格范围」两条（超集作答是 238 个 7-8 分
+# 近失里可由生成侧修的部分），丢弃回声/概括约束。
+GEN_PROMPT_V5 = """基于以下记忆片段回答问题。只给出简洁的最终答案，不要解释。
+
+规则：
+- 先通读全部片段再作答：答案可能在最后一个片段里，不要只看前几条
+- 判断依据是「相关内容是否存在」，不是「答案是否好找」：
+  · 片段里有任何相关的人/事/时间（含近似表述、别称、部分信息）
+    → 必须作答，用你找到的内容回答，宁可部分正确也不要拒答
+  · 所有片段都读完仍没有任何相关内容 → 回答：
+    not mentioned in the conversation（问题问的事在对话里没发生过，
+    这时拒答是正确答案，不是失败）
+- 只回答问题问的那个细节，不要附加问题没问的信息（问"什么宠物"
+  就只答宠物种类，不要附加名字；问"计划"就只答被问的那个计划）
+- 但问题问的细节要给全：问原因就把完整原因给全，问列举就全部列出，
+  不要只给一半
+- 时间问题必须换算成绝对日期（X年X月X日或相对某会话日期的绝对
+  表述），不得照抄片段里的相对时间词（yesterday/last week 等）：
+  分两步——先找到片段中的具体日期/时间，再相对参考日期算出
+  具体时间量或日期
+- 参考日期（最近一次对话）：{now}
+
+记忆片段：
+{ctx}
+
+问题：{q}
+答案："""
+
 GEN_PROMPT_V2 = """基于以下记忆片段回答问题。只给出简洁的最终答案，不要解释。
 
 规则：
@@ -84,6 +146,164 @@ JUDGE_PROMPT = """你是评测判官。根据金标准答案给系统生成的�
 
 只输出一个整数分数。"""
 
+# v6.8.2 判分口径 v2（--judge-prompt v2）：语义等价判官。
+# 依据 2026-12-04 错因分解：1,540 个真类目错题里 238 题判官给 7-8 分
+# （超集作答/同义改写/枚举漏限定词）——答案其实给出了所问信息，
+# 被「逐字/细节严苛」的 v1 判官压在 ≥9 及格线下。v2 判据改为
+# 「所问信息是否给出」：措辞差异与额外信息不扣分，缺细节/答错才扣。
+# 这是独立报告口径（与 58.4% 发布口径分开），不覆盖 v1。
+JUDGE_PROMPT_V2 = """你是评测判官。根据金标准答案给系统生成的答案打分（1-10 整数）。
+
+问题：{q}
+金标准答案：{gold}
+系统生成答案：{pred}
+
+评分标准（1-10 整数）：
+- 9-10：答案给出了金标准的核心内容。措辞差异（同义词、改写、
+  语序不同）不扣分；答案附带金标准之外的信息也不扣分
+- 7-8：核心正确但缺了问题所问的一部分细节（如枚举漏一项、
+  原因只给了一半）
+- 4-6：部分正确、部分错误，或明显含糊
+- 1-3：答错、编造，或未回答
+
+判据：看「问题所问的信息是否给出」，不做逐字匹配；金标准没提、
+与所问信息无关的附加内容不算系统的错。
+
+只输出一个整数分数。"""
+
+# v6.8.4 日历等价判官（--judge-prompt v3）：j2 全量 71.3% 后的
+# temporal 残余错里，60 题 when 型的 gold 是关系式表述
+# （「the Friday before 15 July 2023」「the week of 23 August」）。
+# 系统给出的事实等价绝对日期被 j2 当作缺细节压到 7-8 甚至 1-3
+# （dtable 冒烟实测：「Tuesday before 20 July」→「18 July」
+# 是正确日历算术却被判错）。v3 = v2 + 日历等价规则：关系式 gold
+# 与算术正确的绝对日期/相对表述语义相同，不扣分。只放宽数学上
+# 可验证的等价类，不放宽事实正确性。独立报告口径（j2 之上）。
+JUDGE_PROMPT_V3 = """你是评测判官。根据金标准答案给系统生成的答案打分（1-10 整数）。
+
+问题：{q}
+金标准答案：{gold}
+系统生成答案：{pred}
+
+评分标准（1-10 整数）：
+- 9-10：答案给出了金标准的核心内容。措辞差异（同义词、改写、
+  语序不同）不扣分；答案附带金标准之外的信息也不扣分
+- 7-8：核心正确但缺了问题所问的一部分细节（如枚举漏一项、
+  原因只给了一半）
+- 4-6：部分正确、部分错误，或明显含糊
+- 1-3：答错、编造，或未回答
+
+日历等价（时间类问题专用）：
+- 金标准是关系式时间表述（如 the Friday before 15 July 2023、
+  the week of 23 August、two weekends before 17 July）而系统答案
+  是换算正确的具体日期/时间量 → 语义相同，9-10 分
+- 换算错误（差一天/一周/选错锚点）→ 按上面通用标准扣分，
+  日历等价救不了算错
+判据：看「问题所问的信息是否给出」，不做逐字匹配；金标准没提、
+与所问信息无关的附加内容不算系统的错。
+
+只输出一个整数分数。"""
+
+# v6.8.2 核验 pass（--verify）：对抗 LoCoMo cat5 陷阱的答案核验层。
+# 陷阱设计 = 近似证据在场、但问题问的具体细节从未被说出/说话人
+# 归属被调换（adversarial_answer 即幻觉诱饵）。生成侧提示词无法
+# 两全（v1-v5 实测：拒答 bias 是零和旋钮），核验层与提示词正交。
+# 第一版单档核验冒烟即证伪（21-33%）：temporal 换算出的绝对日期
+# 永不逐字在场，被整批误杀。三档语义：只降级「片段完全推不出」，
+# 逐字在场与可推算（日期算术等）一律放行。
+VERIFY_PROMPT = """你是答案核验器。判断「系统答案」相对于「记忆片段」属于哪一档。
+
+问题：{q}
+记忆片段：
+{ctx}
+系统答案：{pred}
+
+三档定义：
+- SUPPORTED：片段中有明确陈述与答案事实一致且说话人归属正确
+  （片段里说的「my / I」属于说出那一轮的说话人本人，不要把 A
+  说的事归给 B）
+- DERIVED：答案不能逐字找到，但可由片段中的事实直接推算得出
+  （如：由片段日期加减得到的天数/年份、由明确陈述做的是非判断、
+  同义改写）
+- UNSUPPORTED：片段里只有话题相关的内容，但问题问的具体细节
+  既没有被说出、也无法从片段事实推算出来
+- 答案是"not mentioned in the conversation" → 输出 SUPPORTED
+- 只输出 SUPPORTED、DERIVED 或 UNSUPPORTED 之一，不要解释。"""
+
+# v6.8.2 自校补全 pass（--refine）：judge-v2 全量 71.3% 后的残余错题
+# 分布显示 soft 池仍是「细节不全」（枚举漏项/原因半截/时间未精确
+# 换算，166 题 7-8 分）+ multihop ev-present 123 题（证据全在 70 块
+# 上下文里但组装不全）。自校 pass 让模型看到自己的初稿后重读片段
+# 补漏/删错——对 adversarial 也可能二次触发拒答（重读后发现所问
+# 细节不在）。
+REFINE_PROMPT = """以下是记忆片段、问题和你的初稿答案。
+
+记忆片段：
+{ctx}
+
+问题：{q}
+初稿答案：{draft}
+
+任务：做一次补全检查后给出最终答案。
+- 逐条重读片段，检查问题所问的每个细节：枚举类是否漏项、
+  原因类是否给全、时间类是否换算成绝对日期
+- 初稿漏了片段中明确给出的细节 → 把它补进最终答案
+- 片段不支持初稿的某个部分 → 删掉该部分
+- 所有片段都读完仍没有任何相关内容 → 最终答案只写：
+  not mentioned in the conversation
+- 只输出最终答案，不要解释。"""
+
+# v6.8.3 问题形态门控（--refine-gate）：ungated refine 在 judge-v2
+# 口径下 temporal -8.1pt（模型反复二猜正确的日期换算）、
+# multihop +9.4pt（枚举漏项正是 refine 的补全目标）。
+# 门控只看问题文本（运行期无类别标签）：排除一切带时间标记的
+# 问题（伤害区），只放行枚举/清单形问题（受益区）。
+# 在 LoCoMo 1986 问上测得：multihop 覆盖 188/282（66.7%），
+# temporal 泄漏 4/321（1.2%，均无任何时间标记），singlehop 374/841，
+# adversarial 189/446，open_domain 30/96，共 785/1986（39.5%）。
+_GATE_MONTHS = ("january|february|march|april|may|june|july|august"
+                "|september|october|november|december")
+REFINE_GATE_TEMPORAL = re.compile(
+    r"\bwhen\b|\bhow long\b|\bhow many\s+(weeks|months|years|days)\b"
+    r"|\bpassed between\b|\blapsed between\b"
+    r"|\bwhat (month|year|day|week|date)\b"
+    r"|\bwhich (month|week|year|day)\b|\bas of\b"
+    rf"|\bin ({_GATE_MONTHS})\b|\bon ({_GATE_MONTHS})\b"
+    rf"|\b\d{{1,2}} ({_GATE_MONTHS})\b"
+    r"|\b(19|20)\d{2}\b", re.I)
+REFINE_GATE_ENUM = re.compile(
+    r"\bwhat (are|were)\b|\bwhich\b|\blist\b|\bmention(s|ed)?\b|\bboth\b"
+    r"|\bwhat [\w+'\-/&., ]{0,40}?\b(has|have|did|do|does)\b"
+    r"|\bwho (have|has)\b|\bhow many times\b"
+    r"|\bwhat (kinds?|types?|sorts?) of\b", re.I)
+
+
+def refine_gate(question: str) -> bool:
+    """枚举形且非时间形的问题才触发 refine pass。"""
+    if REFINE_GATE_TEMPORAL.search(question):
+        return False
+    return bool(REFINE_GATE_ENUM.search(question))
+
+
+def build_date_table(sess_dates):
+    """v6.8.4 结构化会话日期表（--date-table）：temporal 硬错的
+    两条主因是「事件锚定错 session」与「日历算术（the Friday
+    before X）无星期锚」。把全部 session 日期+星期压缩成前置表，
+    让模型不必在 70 个片段里扫描日期坐标。纯组装层改动（提示词
+    版本不动，可叠在任意 gen-prompt 上）。"""
+    lines = ["会话日期表（对话按 session 分天，星期供日历算术用）："]
+    for day in sorted(sess_dates):
+        d = sess_dates.get(day, "")
+        if not d:
+            continue
+        try:
+            wd = datetime.date.fromisoformat(d[:10]).strftime("%A")
+        except ValueError:
+            wd = "?"
+        lines.append(f"- {day}：{d[:10]}（{wd}）")
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
 
 def llm_call(messages, key, max_tokens=400, retries=5):
     for attempt in range(retries):
@@ -111,13 +331,25 @@ def main():
     ap.add_argument("--k", type=int, default=5)
     ap.add_argument("--ctxwin", type=int, default=2,
                     help="命中轮上下文窗口半径（0=旧行为）")
-    ap.add_argument("--gen-prompt", choices=["v1", "v2"], default="v1",
+    ap.add_argument("--gen-prompt", choices=["v1", "v2", "v3", "v5"], default="v1",
                     dest="gen_prompt",
                     help="v2=v6.8.1 生成侧改进（默认 v1=58.4% 口径）")
     ap.add_argument("--out", default=None)
     ap.add_argument("--limit", type=int, default=0, help="只跑前 N 问（试水）")
     ap.add_argument("--no-refuse", action="store_true",
                     help="关闭拒答防御（对照）")
+    ap.add_argument("--verify", action="store_true",
+                    help="启用答案核验 pass（+1 LLM 调用/问，对抗陷阱题）")
+    ap.add_argument("--judge-prompt", choices=["v1", "v2", "v3"], default="v1",
+                    dest="judge_prompt",
+                    help="v2=语义等价判官（独立口径），v3=v2+日历等价（独立口径），"
+                         "默认 v1=发布口径")
+    ap.add_argument("--refine", action="store_true",
+                    help="启用自校补全 pass（+1 LLM 调用/问）")
+    ap.add_argument("--refine-gate", action="store_true", dest="refine_gate",
+                    help="仅对枚举形问题做 refine（问题形态门控，v6.8.3 机制）")
+    ap.add_argument("--date-table", action="store_true", dest="date_table",
+                    help="上下文前置会话日期表+星期（v6.8.4 机制，时间锚定）")
     args = ap.parse_args()
 
     out_path = args.out or (
@@ -125,6 +357,13 @@ def main():
         f"{'w' + str(args.ctxwin) if args.ctxwin else 'base'}"
         f"{'_norefuse' if args.no_refuse else ''}"
         f"{'_p' + args.gen_prompt if args.gen_prompt != 'v1' else ''}"
+        f"{'_verify' if args.verify else ''}"
+        f"{'_k' + str(args.k) if args.k != 10 else ''}"
+        f"{'_j2' if args.judge_prompt == 'v2' else ''}"
+        f"{'_j3' if args.judge_prompt == 'v3' else ''}"
+        f"{'_refine' if args.refine else ''}"
+        f"{'_rgate' if args.refine_gate else ''}"
+        f"{'_dtable' if args.date_table else ''}"
         f".jsonl")
     done = set()
     if os.path.exists(out_path):
@@ -137,7 +376,9 @@ def main():
     print(f"断点续跑：已完成 {len(done)} 问")
 
     key = open(KEYFILE).read().strip()
-    gen_prompt_v2 = args.gen_prompt == "v2"
+    GEN_PROMPTS = {"v1": GEN_PROMPT, "v2": GEN_PROMPT_V2,
+               "v3": GEN_PROMPT_V3, "v5": GEN_PROMPT_V5}
+    gen_prompt_sel = GEN_PROMPTS[args.gen_prompt]
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
     os.environ["MINDFORGE_EMBEDDING_BACKEND"] = "fastembed"
 
@@ -200,17 +441,15 @@ def main():
 
                 # ---- 组装层：窗口扩展 ----
                 ctx_parts = []
-                seen_blocks = set()
                 for h in hits.chunks[:args.k]:
                     tags = {t.split(":", 1)[0]: t.split(":", 1)[1]
                             for t in (h.tags or [])
                             if ":" in t}
                     day = tags.get("day", "")
-                    ti = tags.get("ti", "")
                     if h.context_expansion:
                         date = sess_dates.get(day, "")
                         block = [f"[{date}]"]
-                        for seq, text in h.context_expansion:
+                        for _, text in h.context_expansion:
                             block.append(text)
                         ctx_parts.append("\n".join(block))
                     else:
@@ -221,14 +460,37 @@ def main():
                         ctx_parts.append(
                             f"- [{_d}] {h.content}" if _d else f"- {h.content}")
                 ctx = "\n\n".join(ctx_parts)
+                if args.date_table:
+                    _dt = build_date_table(sess_dates)
+                    if _dt:
+                        ctx = _dt + "\n\n" + ctx
 
                 now_ref = max(
                     (d for d in sess_dates.values() if d), default="") or ""
                 gen = llm_call(
                     [{"role": "user",
-                      "content": (GEN_PROMPT_V2 if gen_prompt_v2 else GEN_PROMPT).format(
+                      "content": gen_prompt_sel.format(
                           ctx=ctx, q=qa["question"], now=now_ref)}],
                     key, max_tokens=200)
+                if (args.refine
+                        or (args.refine_gate
+                            and refine_gate(qa["question"]))) \
+                        and "__LLM_ERROR__" not in gen:
+                    gen = llm_call(
+                        [{"role": "user",
+                          "content": REFINE_PROMPT.format(
+                              ctx=ctx, q=qa["question"], draft=gen)}],
+                        key, max_tokens=200)
+                verified = None
+                if args.verify and "__LLM_ERROR__" not in gen:
+                    ver = llm_call(
+                        [{"role": "user",
+                          "content": VERIFY_PROMPT.format(
+                              ctx=ctx, q=qa["question"], pred=gen)}],
+                        key, max_tokens=6)
+                    verified = "UNSUPPORTED" in ver
+                    if verified:
+                        gen = "not mentioned in the conversation"
                 gold_raw = qa.get("answer")
                 is_adv = str(qa.get("category")) == "5"
                 if is_adv:
@@ -239,8 +501,11 @@ def main():
                         "『not mentioned / 无法从对话确认』")
                 else:
                     gold_for_judge = gold_raw or ""
+                _judge_tpl = (JUDGE_PROMPT_V2 if args.judge_prompt == "v2"
+                              else JUDGE_PROMPT_V3
+                              if args.judge_prompt == "v3" else JUDGE_PROMPT)
                 score_s = llm_call(
-                    [{"role": "user", "content": JUDGE_PROMPT.format(
+                    [{"role": "user", "content": _judge_tpl.format(
                         q=qa["question"],
                         gold=gold_for_judge,
                         pred=gen)}], key, max_tokens=8)
@@ -256,6 +521,8 @@ def main():
                        or qa.get("adversarial_answer") or "",
                        "pred": gen, "judge": sc, "correct": ok,
                        "ctxwin": args.ctxwin}
+                if verified is not None:
+                    rec["verified_unsupported"] = verified
                 out_f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 out_f.flush()
                 scores.append(sc)

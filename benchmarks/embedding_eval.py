@@ -104,8 +104,8 @@ def run_eval(backend="fake", seed=42, limit=None, verbose=False):
         if verbose:
             print("rebuild:", rb)
 
-        from mindforge.core.query import _vector_degradation_warned
-        _vector_degradation_warned = True  # 静默降级警告
+        import mindforge.core.query as _query_mod
+        _query_mod._vector_degradation_warned = True  # 静默降级警告
 
         st = mf._storage
         idx = mf._index
@@ -115,11 +115,6 @@ def run_eval(backend="fake", seed=42, limit=None, verbose=False):
         results = {}
         for item in dataset:
             q = item["query"]
-            rel = set()
-            for i2, other in enumerate(dataset):
-                kws = other["keywords"]
-                if any(k in q for k in kws) or any(k in item["keywords"] for k in kws):
-                    pass
             # 正例 = 本 query 对应的内容
             rel = set()
             for i2, other in enumerate(dataset):
@@ -149,8 +144,8 @@ def run_eval(backend="fake", seed=42, limit=None, verbose=False):
             content_ids = {content: mid for mid, content in st.get_indexable_documents().items()}
             rel_ids = {content_ids[c] for c in rel if c in content_ids}
 
-            def m(hs):
-                return _metrics(hs, rel_ids)
+            def m(hs, _rel=rel_ids):
+                return _metrics(hs, _rel)
 
             for name, hs in (("hybrid", ids_hybrid), ("vector", ids_vec),
                              ("fts5", ids_fts), ("tfidf", ids_tf)):
@@ -184,7 +179,7 @@ def main():
     report = run_eval(backend=args.backend, seed=args.seed, limit=args.limit)
     report["elapsed_s"] = round(time.time() - t0, 2)
 
-    print(f"\n=== MindForge 检索质量评测 (v5.7.8) ===")
+    print("\n=== MindForge 检索质量评测 (v5.7.8) ===")
     print(f"backend={report['backend']}  seed={report['seed']}  dataset={report['dataset_size']}  elapsed={report['elapsed_s']}s")
     print(f"融合权重: text={report['weights']['text']} / vector={report['weights']['vector']}")
     print(f"\n{'路径':<12}{'Recall@5':>10}{'MRR@10':>10}{'NDCG@10':>10}")

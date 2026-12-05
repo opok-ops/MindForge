@@ -273,8 +273,8 @@ def bench_encryption(tmp, result):
     t0 = time.perf_counter()
     for i in range(ENC_N):
         t = time.perf_counter_ns()
-        e = mf.add(content=_content(20_000_000 + i), category="enc",
-                   source_agent="bench")
+        mf.add(content=_content(20_000_000 + i), category="enc",
+               source_agent="bench")
         add_lats.append((time.perf_counter_ns() - t) / 1e6)
     dt_add = time.perf_counter() - t0
 
@@ -347,7 +347,7 @@ def bench_backup(tmp, result):
 
     t0 = time.perf_counter()
     # backup-restore 为 MindForge 静态方法（v5.6.0 增强）
-    info_restore = MindForge.restore_backup(zip_path, restore_db, force=True)
+    MindForge.restore_backup(zip_path, restore_db, force=True)
     dt_rs = time.perf_counter() - t0
 
     chk = MindForge(db_path=restore_db, encrypted=False)

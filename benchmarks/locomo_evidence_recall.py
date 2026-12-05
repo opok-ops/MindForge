@@ -11,6 +11,13 @@
       --data /path/locomo10.json --k 5 8 10 --ctxwin 2
 输出：NDJSON 逐问 + 终端按类别汇总（evidence 全命中 / 任一命中 /
 覆盖率均值）。ingest 一次，多组 k 复用同一库。
+
+v6.8.2 实验：--strategy 控制上下文选择策略（全部确定性、无 LLM）：
+  topk    纯 rank 截断（58.4% 口径，默认）
+  groupdiv  过取 R=4k 后按 ctxgrp 组轮转均衡选 k——金标证据横跨
+          ≥2 session 时 top-k 会被单 session 淹没，均衡选择保证
+          每个有召回的 session 至少占一席
+  hybrid  前 60% 按 rank 保精度，剩余 40% 从未入选的组按 rank 补广度
 """
 import argparse
 import json
@@ -18,6 +25,7 @@ import os
 import re
 import sys
 import tempfile
+from collections import defaultdict, deque
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -28,21 +36,67 @@ def norm(s: str) -> str:
     return WS.sub(" ", s.lower()).strip()
 
 
+def _grp(chunk) -> str:
+    for t in (chunk.tags or []):
+        if t.startswith("ctxgrp:"):
+            return t.split(":", 1)[1]
+    return ""
+
+
+def select_groupdiv(chunks, k: int) -> list:
+    """过取池按组轮转均衡：反复取「已选最少的组」的下一 rank 命中。"""
+    pool = defaultdict(deque)
+    for h in chunks:
+        pool[_grp(h)].append(h)
+    sel, cnt = [], defaultdict(int)
+    while len(sel) < k and any(pool.values()):
+        g = min((g for g, dq in pool.items() if dq),
+                key=lambda g: cnt[g])
+        sel.append(pool[g].popleft())
+        cnt[g] += 1
+    return sel
+
+
+def select_hybrid(chunks, k: int) -> list:
+    """前 60% 纯 rank 保精度，余量从未入选组按 rank 补广度。"""
+    if len(chunks) <= k:
+        return list(chunks)
+    n_core = max(1, round(k * 0.6))
+    core = list(chunks[:n_core])
+    core_g = {_grp(h) for h in core}
+    rest = chunks[n_core:]
+    fill = ([h for h in rest if _grp(h) not in core_g]
+            + [h for h in rest if _grp(h) in core_g])
+    return core + fill[:k - n_core]
+
+
+STRATEGIES = {
+    "topk": lambda chunks, k: list(chunks[:k]),
+    "groupdiv": select_groupdiv,
+    "hybrid": select_hybrid,
+}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True, help="locomo10.json 路径")
     ap.add_argument("--k", type=int, nargs="+", default=[5, 8, 10])
     ap.add_argument("--ctxwin", type=int, default=2)
     ap.add_argument("--convs", type=int, default=0, help="0=全部 10 会话")
+    ap.add_argument("--strategy", choices=["topk", "groupdiv", "hybrid"],
+                    default="topk",
+                    help="上下文选择策略（topk=58.4% 口径）")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
     os.environ.setdefault("MINDFORGE_EMBEDDING_BACKEND", "fastembed")
     data = json.load(open(args.data, encoding="utf-8"))
     ks = sorted(set(args.k))
+    sel_fn = STRATEGIES[args.strategy]
     out_path = args.out or (
-        "benchmarks/results/evrecall_k{}_w{}.jsonl".format(
-            "_".join(map(str, ks)), args.ctxwin))
+        "benchmarks/results/evrecall_k{}_w{}{}.jsonl".format(
+            "_".join(map(str, ks)), args.ctxwin,
+            "" if args.strategy == "topk" else f"_{args.strategy}"))
     out_f = open(out_path, "w", encoding="utf-8")
 
     from mindforge.core.mindforge import MindForge
@@ -91,12 +145,14 @@ def main():
                 continue
             rec = {"qid": qid, "cat": qa.get("category"), "k_hit": {}}
             for k in ks:
-                hits = mf.search(qa["question"], max_results=k,
+                R = k if args.strategy == "topk" else k * 4
+                hits = mf.search(qa["question"], max_results=R,
                                  expand_context=args.ctxwin,
                                  time_anchor=anchor or None)
+                sel = sel_fn(hits.chunks, k)
                 # ctx 组装与 locomo_ctxwin_eval.py 逐行同源
                 ctx_parts = []
-                for h in hits.chunks[:k]:
+                for h in sel:
                     tags = {t.split(":", 1)[0]: t.split(":", 1)[1]
                             for t in (h.tags or []) if ":" in t}
                     if h.context_expansion:

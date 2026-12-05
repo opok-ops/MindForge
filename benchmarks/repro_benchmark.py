@@ -171,7 +171,7 @@ def bench_concurrency(threads: int = 8, per_thread: int = 50) -> dict:
 def bench_repair(rows: int = 50) -> dict:
     """孤儿注入 → 修复 → 复查，验证数据治理链路。"""
     mf, tmp = _make_mf("mf_bench_repair_")
-    live = mf.add("存活记忆", category="general")
+    mf.add("存活记忆", category="general")
     conn = mf._storage._get_conn()
     now = time.time()
     for i in range(rows):

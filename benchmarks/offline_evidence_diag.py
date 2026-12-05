@@ -62,29 +62,21 @@ def main():
         mf = MindForge(config=MemoryConfig(
             db_path=f"{tmp}/mf.db", key_file=None, encrypted=False))
         seg = conv.get("conversation", {})
-        turn_text = []  # (idx, text) 全轮索引，用于 gold 全文定位
         for day in sorted(k for k in seg if k.startswith("session_")
                           and not k.endswith("_date_time")):
             for t in seg[day]:
                 content = f"{t.get('speaker','?')}: {t.get('text','')}"
                 mf.add(content, category="locomo_session",
                        tags=[f"day:{day}", f"conv:{cid}"])
-                turn_text.append(content)
         qas = conv.get("qa", [])
         if args.embedding:
             t0 = time.perf_counter()
             r = mf.rebuild_embeddings()
             print(f"[{cid}] 向量 {r.get('embedded', 0)} 条 "
                   f"({time.perf_counter()-t0:.1f}s)")
-        # gold 在全文的覆盖率（gold 本身是否真的来自对话）
-        all_tokens = set()
-        for txt in turn_text:
-            all_tokens.update(tokens(txt))
-        for qi, qa in enumerate(qas):
+        for qa in qas:
             gold = str(qa.get("answer") or qa.get("adversarial_answer") or "")
             gt = tokens(gold)
-            gold_in_corpus = (sum(1 for w in gt if w in all_tokens)
-                              / len(gt)) if gt else 0
             t0 = time.perf_counter()
             hits = mf.search(qa["question"], max_results=args.expand)
             lat.append((time.perf_counter() - t0) * 1000)

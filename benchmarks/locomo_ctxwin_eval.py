@@ -333,7 +333,7 @@ def main():
                     help="命中轮上下文窗口半径（0=旧行为）")
     ap.add_argument("--gen-prompt", choices=["v1", "v2", "v3", "v5"], default="v1",
                     dest="gen_prompt",
-                    help="v2=v6.8.1 生成侧改进（默认 v1=58.4% 口径）")
+                    help="v2=v6.8.1 生成侧改进（默认 v1=58.4%% 口径）")
     ap.add_argument("--out", default=None)
     ap.add_argument("--limit", type=int, default=0, help="只跑前 N 问（试水）")
     ap.add_argument("--no-refuse", action="store_true",

@@ -85,7 +85,7 @@ def main():
     ap.add_argument("--convs", type=int, default=0, help="0=全部 10 会话")
     ap.add_argument("--strategy", choices=["topk", "groupdiv", "hybrid"],
                     default="topk",
-                    help="上下文选择策略（topk=58.4% 口径）")
+                    help="上下文选择策略（topk=58.4%% 口径）")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 

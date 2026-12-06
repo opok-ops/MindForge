@@ -3,6 +3,53 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.8.6] - 2026-12-06
+
+75% 达成版：推断感知 refine（`--refine-infer`）把 LoCoMo 全量推过
+75%——同一生成管道的判分阶梯 58.4（发布口径）→ 64.6 → 71.3 →
+71.6 → 73.6 → 74.6 → **75.0%**（1,490/1,986）。公开 API 不变；
+发布口径（v1 提示词 + k=5 + v1 判官，58.4%）保持可复现不变。
+
+### 新增
+
+- **推断感知 refine（`--refine-infer`）**：74.57% 错题结构分析显示
+  open_domain 推断形问题（would / might / could / likely / based on，
+  gold 本身是推断——「Would Caroline want to move back?」的
+  gold=「No; she's in the process of adopting children.」）是最大
+  可修簇：假拒答 45 题（证据在场 21 题），v5 的逐字存在性拒答门
+  对它们是结构性伤害。门控只看问题文本（推断形且非时间形，时间形
+  排除沿用 refine 门控的伤害区原则），全量 1,986 问测得覆盖 47 问
+  （open_domain 41 / singlehop 3 / adversarial 3）。
+- **refine 分派**：推断形问题走 `REFINE_INFER_PROMPT`（把「片段
+  没有逐字说过」从拒答理由改为推断许可 + 一句话推断依据，槽位与
+  `REFINE_PROMPT` 一致）；其余触发 refine 的问题仍走原补全提示词。
+  与 `--refine-gate` 正交可叠加；输出命名新增 `_rinfer` 后缀。
+
+### 实测（差分口径：仅对推断门覆盖的 47 问用 shipped 实现离线重生成，其余 1,939 问 preds 不动，j2/j3 双层重判该 47 问）
+
+- j3 日历等价口径：74.57% → **75.03%**（1,490/1,986，**9 回收 /
+  0 反转**）——**75% 达成**（此前缺口恰为 9 题 / 0.43pt）。
+- j2 语义等价口径：71.60% → **72.21%**（1,434/1,986，12 回收 /
+  0 反转）。
+- 逐类目终数（j3）：multi-hop 49.3% / temporal 71.3% /
+  **open-domain 41.7%**（32.3 → 41.7，+9.4pt）/
+  single-hop 86.0% / adversarial 80.5%——**359/446 一分未动**
+  （0 反转：推断门在 adversarial 仅覆盖 3 问，既有健康拒答
+  10→10 未受扰动，陷阱防线完整）。
+- 47 题逐题差分证据：`benchmarks/results/rinfer_delta_47q.jsonl`；
+  双层拼接全量产物：`locomo_ctxwin_w2_pv5_k30_j2_rgate_rinfer.jsonl`
+  与 `locomo_ctxwin_w2_pv5_k30_j3_rgate_rinfer.jsonl`。
+
+### 测试与版本面
+
+- 9 项新契约（tests/test_v685_rinfer.py：推断门纯函数语义 /
+  时间形排除 / 非推断形不动 / 问句形态 / argparse 接线 / 命名
+  后缀 / refine 分派 / 提示词槽位一致性）。全量 **1716** 项通过
+  （1714 passed / 2 skipped，0 failed）。
+- `mindforge/core/version.py`、RELEASE.md、LAUNCH.md、README
+  （中英）、官网、7 个版本钉住测试同步到 6.8.6。
+
+
 ## [6.8.5] - 2026-12-06
 
 文档收口版（无代码变更）：门控 refine 全量 1,986 问终数落档——

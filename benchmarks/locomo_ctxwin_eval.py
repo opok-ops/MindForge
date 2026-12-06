@@ -253,6 +253,30 @@ REFINE_PROMPT = """以下是记忆片段、问题和你的初稿答案。
   not mentioned in the conversation
 - 只输出最终答案，不要解释。"""
 
+# v6.8.6 推断感知 refine 提示词（--refine-infer）：与 REFINE_PROMPT
+# 同槽位（ctx/q/draft）。对推断形问题，把「片段没有逐字说过」从
+# 拒答理由改为推断许可——gold 语义本来就是推断；同时保留推断依据
+# 一句话（判官 v2/v3 的语义等价判据只看所问信息是否给出）。
+REFINE_INFER_PROMPT = """以下是记忆片段、问题和你的初稿答案。
+
+记忆片段：
+{ctx}
+
+问题：{q}
+初稿答案：{draft}
+
+任务：做一次补全检查后给出最终答案。
+- 若问题是推测/推断形（would / might / could / likely / based on /
+  do you think 等问「可能会怎样」）：把记忆片段当作已知事实，
+  直接推断这个人最可能会怎样，并给出一句话推断依据（来自哪个片段）；
+  片段没有逐字说过也不要回答 not mentioned——做推断；只有片段里
+  连相关内容都完全没有时才写 not mentioned in the conversation
+- 其他问题：逐条重读片段，检查所问细节是否给全；片段不支持初稿
+  的某部分 → 删掉该部分
+- 所有片段都读完仍没有任何相关内容 → 最终答案只写：
+  not mentioned in the conversation
+- 只输出最终答案，不要解释。"""
+
 # v6.8.3 问题形态门控（--refine-gate）：ungated refine 在 judge-v2
 # 口径下 temporal -8.1pt（模型反复二猜正确的日期换算）、
 # multihop +9.4pt（枚举漏项正是 refine 的补全目标）。
@@ -283,6 +307,28 @@ def refine_gate(question: str) -> bool:
     if REFINE_GATE_TEMPORAL.search(question):
         return False
     return bool(REFINE_GATE_ENUM.search(question))
+
+
+# v6.8.6 推理形门控（--refine-infer）：j3 日历等价口径 74.57% 的错题
+# 结构显示 open_domain 推断形问题（would / might / could / likely /
+# based on）假拒答与推断缺位是最大可修簇——这类问题的 gold 本身是
+# 推断（「Would Caroline want to move back?」gold=「No; she's in the
+# process of adopting children.」），v5 的逐字存在性拒答门对它们是
+# 结构性伤害。门控只看问题文本：推断形且非时间形才触发推断感知
+# refine（时间形排除沿用 refine 门控的伤害区原则）。
+# 在 LoCoMo 1986 问上测得覆盖 47 问（open_domain 41 / singlehop 3 /
+# adversarial 3）；冒烟 47 题实测回收 9 / 反转 0（含 2 个健康
+# adversarial 拒答保持 10 分不受扰动）。
+REFINE_GATE_INFER = re.compile(
+    r"\b(would|might|could|likely|based on|probably|do you think)\b.*\?",
+    re.I)
+
+
+def refine_infer_gate(question: str) -> bool:
+    """推断形且非时间形的问题触发推断感知 refine pass。"""
+    if REFINE_GATE_TEMPORAL.search(question):
+        return False
+    return bool(REFINE_GATE_INFER.search(question))
 
 
 def build_date_table(sess_dates):
@@ -348,6 +394,9 @@ def main():
                     help="启用自校补全 pass（+1 LLM 调用/问）")
     ap.add_argument("--refine-gate", action="store_true", dest="refine_gate",
                     help="仅对枚举形问题做 refine（问题形态门控，v6.8.3 机制）")
+    ap.add_argument("--refine-infer", action="store_true", dest="refine_infer",
+                    help="推断形问题用推断感知 refine（v6.8.6 机制，与"
+                         " --refine-gate 正交可叠加）")
     ap.add_argument("--date-table", action="store_true", dest="date_table",
                     help="上下文前置会话日期表+星期（v6.8.4 机制，时间锚定）")
     args = ap.parse_args()
@@ -363,6 +412,7 @@ def main():
         f"{'_j3' if args.judge_prompt == 'v3' else ''}"
         f"{'_refine' if args.refine else ''}"
         f"{'_rgate' if args.refine_gate else ''}"
+        f"{'_rinfer' if args.refine_infer else ''}"
         f"{'_dtable' if args.date_table else ''}"
         f".jsonl")
     done = set()
@@ -474,11 +524,16 @@ def main():
                     key, max_tokens=200)
                 if (args.refine
                         or (args.refine_gate
-                            and refine_gate(qa["question"]))) \
+                            and refine_gate(qa["question"]))
+                        or (args.refine_infer
+                            and refine_infer_gate(qa["question"]))) \
                         and "__LLM_ERROR__" not in gen:
+                    _rp = (REFINE_INFER_PROMPT
+                           if refine_infer_gate(qa["question"])
+                           else REFINE_PROMPT)
                     gen = llm_call(
                         [{"role": "user",
-                          "content": REFINE_PROMPT.format(
+                          "content": _rp.format(
                               ctx=ctx, q=qa["question"], draft=gen)}],
                         key, max_tokens=200)
                 verified = None

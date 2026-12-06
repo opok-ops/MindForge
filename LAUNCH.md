@@ -50,7 +50,7 @@
 > What's real today:
 > - 1,672 tests; CI matrix: Ubuntu Python 3.10–3.13 + Windows 3.12.
 > - 100k entries (~10M chars): search p50 3.0 ms on realistic mixed queries, 98 MB db.
-> - LoCoMo full suite (1,986 questions, LLM-judged): 73.6% best reported (calendar-equivalence judge; up from 64.6% generation-side and the 58.4% release protocol) vs 24.2% bare-context baseline, same protocol. An open benchmark suite (`mindforge.bench`) lets any memory system compete under one protocol — including beating us.
+> - LoCoMo full suite (1,986 questions, LLM-judged): 74.6% best reported (calendar-equivalence judge + gated refine; up from 64.6% generation-side and the 58.4% release protocol) vs 24.2% bare-context baseline, same protocol. An open benchmark suite (`mindforge.bench`) lets any memory system compete under one protocol — including beating us.
 > - Zero-dependency mode works with stdlib only (3-path lexical retrieval); `pip install mindforge-memory[embedding]` adds the semantic path.
 >
 > Honest limits: single-machine only (no horizontal scaling); multi-hop (12.1%) and open-domain (13.5%) LoCoMo buckets are weak and named as targets; zero-dependency mode can miss paraphrased queries; no public enterprise customers yet. mem0's published 92.5 uses a different protocol — we don't claim a like-for-like comparison (docs/BENCHMARKS.md explains).
@@ -87,7 +87,7 @@ Body：侧重工程质量——type hints、mypy、bandit、pip-audit、契约�
 
 1. Your agent should remember what you told it last month — and never feed you facts that expired three months ago. I spent 8 months building that, solo, 18 years old, no funding. MindForge is open source today. 🧵
 2. One local SQLite file. Teach it once → close the process → reopen tomorrow → it still remembers. AES-256-GCM at rest. No cloud account. [附 demo.gif]
-3. Numbers that reproduce: 100k entries, 3.0 ms p50 search. LoCoMo full suite 73.6% best reported (judge protocol ladder: 64.6% release → 73.6% calendar-equivalence) vs 24.2% bare-context baseline. 1,707 tests.
+3. Numbers that reproduce: 100k entries, 3.0 ms p50 search. LoCoMo full suite 74.6% best reported (judge ladder on one pipeline: 58.4% release → 64.6% → 71.3% → 73.6% → 74.6%) vs 24.2% bare-context baseline. 1,707 tests.
 4. What it can't do (yet): no horizontal scaling; multi-hop recall is weak; zero-dependency mode misses paraphrases. The limits list ships with the README, not buried.
 5. pip install mindforge-memory · github.com/opok-ops/MindForge — an open benchmark suite lets any memory system beat us under one protocol. Come try.
 

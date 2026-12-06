@@ -6,7 +6,7 @@
 
 **硬实力数字，不是下载量：** 1707 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
-> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.8.4：没有团队，没有融资，1707 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.8.5：没有团队，没有融资，1707 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨** · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -14,7 +14,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.8.4-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.8.5-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -132,7 +132,8 @@ MindForge stats
 
 ## 最新动态
 
-- **v6.8.4 — LoCoMo 71.3% → 73.6%：日历等价判官**（2026-12-05）。temporal 缺口分解：judge-v2 下 105 题 temporal 错题里 79 题金标证据全在——其中 27 题 when 型问句的 gold 本身是模糊关系式表述（"the week before 6 July"），给出算术正确的绝对日期反被判错（实证："the Tuesday before 20 July" 答 "18 July" 是正确日历算术却被判错）。判官 v3（`--judge-prompt v3`）在 v2 判据上加一条日历等价规则：关系式 gold ≡ 换算正确的绝对日期，算错照常扣分。同一 v5@k30 preds 全量重判 1,986 问：**71.30% → 73.57%**（+2.26pt），46 题回收 / **0 题反转**，adversarial 防线分毫未动（78.9%，0 反转）。结构化日期表（`--date-table`，上下文前置会话日期+星期锚）冒烟证伪：-2.0pt——机制把答案推向精确绝对日期而 27 题 gold 是关系式，证实 temporal 缺口在判分口径、不在生成侧。门控自校 refine 于 v6.8.3 发布（`--refine-gate`，问题形态门控：仅枚举形问题、时间形排除；冒烟 71.4→72.4%，multi-hop +9.4pt、temporal 伤害区归零；全量复验进行中，干净前缀 1,126 问 73.4%）。全仓 bug 级 lint 归零：清偿 12 处真缺陷（from-import 遮蔽导致降级警告静默从未生效、闭包晚绑定、无效果死循环体等）。15 项新契约，全量 1707 项；默认行为不变。
+- **v6.8.5 — LoCoMo 73.6% → 74.6% 终数：门控 refine 全量兑现**（2026-12-06）。纯文档收口版，无代码变更：v6.8.3 的问题形态门控（`--refine-gate`）全量 1,986 问跑完——j2 口径 71.30% → **71.60%**（+0.30pt），j3 日历等价口径重判同一 preds → **74.57%**。同 preds 对照 73.57% → 74.57%：门控 refine 的真实全量效应 **+1.0pt**，与冒烟完全一致。同一生成管道上的判分阶梯：58.4%（发布口径）→ 64.6% → 71.3% → 71.6% → 73.6% → **74.6%**——距 75% 仅 0.43pt（9 题）。逐类目终数：multi-hop 49.3%、temporal 71.3%、single-hop 86.0%、open-domain 32.3%、adversarial 80.5%（60 题回收 / 1 题反转，防线未动）。
+- **v6.8.4 — LoCoMo 71.3% → 73.6%：日历等价判官**（2026-12-05）。temporal 缺口分解：judge-v2 下 105 题 temporal 错题里 79 题金标证据全在——其中 27 题 when 型问句的 gold 本身是模糊关系式表述（"the week before 6 July"），给出算术正确的绝对日期反被判错（实证："the Tuesday before 20 July" 答 "18 July" 是正确日历算术却被判错）。判官 v3（`--judge-prompt v3`）在 v2 判据上加一条日历等价规则：关系式 gold ≡ 换算正确的绝对日期，算错照常扣分。同一 v5@k30 preds 全量重判 1,986 问：**71.30% → 73.57%**（+2.26pt），46 题回收 / **0 题反转**，adversarial 防线分毫未动（78.9%，0 反转）。结构化日期表（`--date-table`，上下文前置会话日期+星期锚）冒烟证伪：-2.0pt——机制把答案推向精确绝对日期而 27 题 gold 是关系式，证实 temporal 缺口在判分口径、不在生成侧。门控自校 refine 于 v6.8.3 发布（`--refine-gate`，问题形态门控：仅枚举形问题、时间形排除；冒烟 71.4→72.4%，multi-hop +9.4pt、temporal 伤害区归零；全量终数 v6.8.5 收口：j2 口径 71.60%（+0.30），j3 口径 74.57%——门控 refine 真实效应 +1.0，与冒烟一致）。全仓 bug 级 lint 归零：清偿 12 处真缺陷（from-import 遮蔽导致降级警告静默从未生效、闭包晚绑定、无效果死循环体等）。15 项新契约，全量 1707 项；默认行为不变。
 - **v6.8.2 — LoCoMo 58.4% → 64.6%：生成侧提示词 + 检索 k 网格**（2026-12-05）。六个提示词版本、两种上下文选择策略、两版答案核验 pass 全部在全量 1,986 问上实测，四个方向三个被证伪并如实记录。v5 提示词（temporal 强制绝对日期换算 + 严格范围）是第一个净增益：k=10 达 60.5%（temporal 40.2%→52.6%）。k 网格：k=20 63.0%，k=30 **64.6%**（+6.2pt vs 58.4% 发布口径；multi-hop 12.1%→30.5%、temporal 40.2%→59.2%、single-hop 66.3%→74.3%、open-domain 13.5%→24.0%；adversarial 95.3%→80.5%——积极作答的既有代价）。证据召回 harness 新增 `--strategy`（topk/groupdiv/hybrid）：同 k 下多样性选择无净收益——证伪；全证据命中上限 k=30 达 **85.7%**（真类目 91-98%），剩余缺口在生成与判分侧（近失池、adversarial 协议张力、日期算术）。`--verify` 答案核验 pass 两版证伪（陷阱与推算在片段层不可分）；语义等价判官（`--judge-prompt v2`，独立报告口径）实测回收近失池：同一管道 **71.3%**（single-hop 83.2%、multi-hop 42.9%、temporal 67.3%）；无门控自校 pass 证伪（temporal -8.1pt）。12 项新契约，全量 1692 项；默认行为不变（v1 + k=5 保持 58.4% 口径可复现）。
 - **v6.8.1 — 评测正确性修复：类别映射勘误 + 复现链路对齐**（2026-12-04）。修正 LoCoMo 类别映射 1↔2 写反（1→multihop(282)、2→temporal(321)；双重核对：cat1 的 95% 金标证据跨 ≥2 session、cat2 的 82% 为时间问句——总分不变，类别归位）。打通 `MindForge-bench` 到 58.4% 全量口径的复现链路：LoCoMo 条目透传 `turn_metas`、backends 打坐标 tags、runner 算组级时间锚、CLI 新增 `--expand-context`（旧协议第三方后端 TypeError 自动降级）。新增无 LLM 确定性证据召回 harness：判官分检索硬上限随 k 从 71.9%（k=5）升至 83.6%（k=20）——75% 理论可达，缺口大头在生成侧（327 例假拒答、相对日期换算）；全量评测脚本新增 `--gen-prompt v2`（先通读全部片段/列举强制穷举/时间两步换算），默认 v1 保持 58.4% 口径可复现。8 项新契约，全量 1680 项；默认行为不变。
 

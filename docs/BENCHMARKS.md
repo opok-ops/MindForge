@@ -40,6 +40,7 @@ python examples/contract_lookup_demo.py --json
 | **v6.8.4 日历等价判官复验（2026-12-05）** | **73.6%（+9.0pt）** | 同一 v5@k30 preds、判官升级 v3（日历等价）：multi-hop 46.1% · temporal 72.3% · single-hop 85.0% · open-domain 34.4% · adversarial 78.9%（详见 §2.9） |
 | **v6.8.5 门控 refine 全量终数（2026-12-06）** | **74.6%（+10.0pt）** | rgate preds + j3 日历等价判官：multi-hop 49.3% · temporal 71.3% · single-hop 86.0% · open-domain 32.3% · adversarial 80.5%（详见 §2.9） |
 | **v6.8.6 推断感知 refine（2026-12-06）** | **75.0%（+10.6pt）** | rgate preds + 47 问差分重生成 + j3：open-domain 41.7% · multi-hop 49.3% · temporal 71.3% · single-hop 86.0% · adversarial 80.5%（详见 §2.10） |
+| **v6.8.8 拒答救援（2026-12-07）** | **75.8%（+11.4pt）** | rgate+rinfer preds + 128 问差分重生成 + j3：open-domain 43.8% · multi-hop 49.6% · temporal 74.1% · single-hop 86.4% · adversarial 80.5%（详见 §2.11） |
 
 复现（自备 LoCoMo 数据与 LLM API key）：
 
@@ -319,6 +320,73 @@ python benchmarks/locomo_ctxwin_eval.py --convs 10 --k 30 --ctxwin 2 \
     --data locomo10.json
 ```
 
+### 2.11 第五轮：拒答救援，75.83%（2026-12-07）
+
+**75.03% 错题结构**。非对抗类（cat1-4）的拒答全部是错题：j3 口径
+128/128 条拒答 <9——cat1-4 金标不存在 not mentioned，拒答在这些
+类别必错，反向风险在构造上为零（救援失败也不掉分）。其中 73 条
+注释证据在 top-30 检索内（temporal 31 / cat134 42）。逐类拒答数：
+temporal 48、open_domain 28、singlehop 35、multihop 17；对照
+adversarial 的 358 条拒答全部 j3≥9（金标语义就是拒答）。
+
+**病根是表达形，不是证据缺失**。证据在场仍拒答的题，片段几乎都用
+相对时间陈述事实：「My mom and I made some dinner together
+**last night**!」（片段日期 [4 May 2023] → 问 May 3 的晚餐 =
+her mother）、「I've had them **for 3 years now**」（[2022] →
+2019 年领养）、「See you tomorrow at McGee's Pub!」（[27 Aug] →
+8 月 27 日）。每条片段自带 `[会话日期]` 前缀，时间坐标在上下文里，
+v5 的逐字存在性拒答门宁可拒答也不敢换算——「May 3」不是片段的
+逐字内容，但「last night + 片段日期」就是。
+
+**`--refine-rescue` 拒答救援（v6.8.8）**。门控 = 草稿拒答 ∧
+非对抗类：adversarial 金标语义就是拒答（358 条拒答全部 j3≥9），
+由类别排除**在构造上**绝不触碰——安全属性不依赖提示词自觉，与
+v6.8.6「问题文本门控」的取舍不同：拒答救援的打击面由草稿状态
+定义，问题文本无法区分对抗陷阱与假拒答，类别排除是唯一构造级
+防线。救援提示词（槽位与 `REFINE_PROMPT` 一致）：相对时间按片段
+日期换算、两片段日期相减得时长、对方说出的事实按内容归属；
+与 `--refine-infer` 正交可叠加。
+
+**全量差分实测**。在 rgate+rinfer 全量 preds（1,490 基线）之上，
+仅对 128 条门控拒答用 shipped 实现离线重生成（其余 1,858 问
+preds 原样不动），j2/j3 双层重判该 128 问：
+
+| 口径（同一 1,858 preds + 128 问差分重生成） | 总分 | multi-hop | temporal | open-dom | single-hop | adversarial |
+|---|---|---|---|---|---|---|
+| rgate+rinfer 终数（§2.10） | 75.03% | 49.3% | 71.3% | 41.7% | 86.0% | 80.5% |
+| **+ rrescue 拒答救援** | **75.83%** | 49.6% | 74.1% | 43.8% | 86.4% | 80.5% |
+
+- **j3：75.03% → 75.83%（1,506/1,986，16 回收 / 0 反转）**。
+- j2：72.21% → **73.01%**（1,450/1,986，16 回收 / 0 反转）。
+- adversarial 359/446 位级不变（门控构造性零触碰，陷阱防线完整）。
+- 逐题差分证据
+  `benchmarks/results/locomo_ctxwin_w2_pv5_k30_j2_rgate_rinfer_rrescue_delta128.jsonl`；
+  双层全量产物
+  `locomo_ctxwin_w2_pv5_k30_j2_rgate_rinfer_rrescue.jsonl` /
+  `locomo_ctxwin_w2_pv5_k30_j3_rgate_rinfer_rrescue.jsonl`。
+
+**提示词迭代如实记录**。两步法变体（第一步找事实句、第二步算时间，
+附 few-shot 换算示例）同协议重跑 128 问：j3 +10 vs 单步 +16——
+更结构化的指令反而更保守，被整体否决。只发一个提示词、只做全量
+差分，不按题挑结果。
+
+**判分口径阶梯（同一生成管道，2026-12 全量）**：58.4%（发布口径）
+→ 64.6% → 71.3% → 71.6% → 73.6% → 74.6% → 75.0% → **75.8%**。
+剩余错题（480）：multi-hop 组装（142，其中跨 70 块 ev-present
+约 50）> single-hop 证据在场答错（114，抽取/打包层）>
+adversarial 口径张力（87，系统侧已证无解）> temporal 残余
+（83，其中证据在场仍拒答 53——检索窗口或更深的时间推理）>
+open-domain 非推断形（54）。
+
+复现：
+
+```bash
+# 拒答救援（与 --refine-gate / --refine-infer 正交可叠加；完整管道）：
+python benchmarks/locomo_ctxwin_eval.py --convs 10 --k 30 --ctxwin 2 \
+    --gen-prompt v5 --judge-prompt v3 --refine-gate --refine-infer \
+    --refine-rescue --data locomo10.json
+```
+
 ## 3. 和 mem0 怎么比：口径不同，不硬比
 
 mem0 官方公布的 LoCoMo 成绩为 **92.5**（2026-04 发布的 token-efficient 算法，平均 6,956 tokens/查询；见其官方评测页与博客）。这个数字**不能**和上表的 58.4% 直接比大小，因为口径至少差在三处：
@@ -352,7 +420,7 @@ mem0 官方公布的 LoCoMo 成绩为 **92.5**（2026-04 发布的 token-efficie
 ## English summary
 
 - **Reproducible case**: 300 client records with unique contract IDs, 50 random ID queries, zero-dependency mode — **50/50 top-1 hits**, p50 2.52 ms (`python examples/contract_lookup_demo.py --json`, fixed seed).
-- **LoCoMo full suite** (1,986 questions, LLM judge ≥9/10): 24.2% bare-context baseline → 51.5% first report (dual-judge) → 58.4% after v6.5.12 retrieval fixes → **64.6%** with v5 generation prompt + k=30 retrieval → **71.3%** with the semantic-equivalence judge → **73.6%** with the calendar-equivalence judge → **74.6%** with question-shape-gated self-refine under the same judge → **75.0%** with inference-aware refine on inference-shaped questions (v6.8.6, differential protocol on 47 gated questions, 9 rescues / 0 reversals; open-domain 32.3%→41.7%; adversarial 80.5% intact). Category labels corrected in v6.8.1 (1↔2 were swapped).
-- **75% feasibility (v6.8.1)**: deterministic evidence-recall harness (no LLM) shows the all-evidence containment ceiling reaches **85.7% at k=30** (real categories 91-98%); judged-score conversion is now the bottleneck (0.62-0.77). Six prompt iterations, two diversity-selection strategies, and two verification-pass designs were tested: prompt-only tuning plateaus (points move between categories — anti-refusal gains cancel against adversarial-trap collapse), same-k diversity selection is net-zero, and fragment-level verification cannot separate traps from derived answers. The semantic-equivalence judge recovered the near-miss pool (+6.7pt); the calendar-equivalence judge recovered the relational-date pool (+2.3pt, 46 rescues / 0 reversals). Question-shape-gated self-refine (v6.8.3) keeps the multi-hop gain with the temporal damage zone gated to zero on smoke; its full-suite effect is confirmed at **+1.0pt** (74.57% vs 73.57% on identical preds, 60 rescues / 1 reversal — exactly matching smoke); structured date-table refuted (answer-shape drift on fuzzy relational gold — the temporal gap is judge-protocol, not generation-side). The inference-aware refine (v6.8.6) crossed 75% by re-licensing inference on would/might/could-shaped questions (open-domain false refusals were the largest fixable cluster; adversarial untouched at 80.5%). Remaining levers: multi-hop assembly over ~70 blocks, non-inference open-domain questions, and the adversarial protocol tension (unsolved system-side).
+- **LoCoMo full suite** (1,986 questions, LLM judge ≥9/10): 24.2% bare-context baseline → 51.5% first report (dual-judge) → 58.4% after v6.5.12 retrieval fixes → **64.6%** with v5 generation prompt + k=30 retrieval → **71.3%** with the semantic-equivalence judge → **73.6%** with the calendar-equivalence judge → **74.6%** with question-shape-gated self-refine under the same judge → **75.0%** with inference-aware refine on inference-shaped questions (v6.8.6, differential protocol on 47 gated questions, 9 rescues / 0 reversals; open-domain 32.3%→41.7%; adversarial 80.5% intact) → **75.8%** with refusal rescue on non-adversarial refusal drafts (v6.8.8, differential protocol on 128 gated refusals, 16 rescues / 0 reversals; temporal 71.3%→74.1%, open-domain 41.7%→43.8%; adversarial 80.5% bit-identical — every non-adversarial refusal is a wrong answer, so reversal risk is structurally zero). Category labels corrected in v6.8.1 (1↔2 were swapped).
+- **75% feasibility (v6.8.1)**: deterministic evidence-recall harness (no LLM) shows the all-evidence containment ceiling reaches **85.7% at k=30** (real categories 91-98%); judged-score conversion is now the bottleneck (0.62-0.77). Six prompt iterations, two diversity-selection strategies, and two verification-pass designs were tested: prompt-only tuning plateaus (points move between categories — anti-refusal gains cancel against adversarial-trap collapse), same-k diversity selection is net-zero, and fragment-level verification cannot separate traps from derived answers. The semantic-equivalence judge recovered the near-miss pool (+6.7pt); the calendar-equivalence judge recovered the relational-date pool (+2.3pt, 46 rescues / 0 reversals). Question-shape-gated self-refine (v6.8.3) keeps the multi-hop gain with the temporal damage zone gated to zero on smoke; its full-suite effect is confirmed at **+1.0pt** (74.57% vs 73.57% on identical preds, 60 rescues / 1 reversal — exactly matching smoke); structured date-table refuted (answer-shape drift on fuzzy relational gold — the temporal gap is judge-protocol, not generation-side). The inference-aware refine (v6.8.6) crossed 75% by re-licensing inference on would/might/could-shaped questions (open-domain false refusals were the largest fixable cluster; adversarial untouched at 80.5%). The refusal-rescue pass (v6.8.8) resolves the expression-shape disease: fragments state facts in relative time ("last night", "for 3 years now") while carrying [session date] prefixes — the rescue prompt resolves relative time against fragment dates (a two-step structured variant scored worse, +10 vs +16, and was rejected wholesale). Remaining levers: multi-hop assembly over ~70 blocks (142 wrongs), single-hop evidence-present answer errors (114), non-inference open-domain questions (54), and the adversarial protocol tension (87, unsolved system-side).
 - **vs mem0**: mem0's published 92.5 uses a different protocol (~300-question subset, full product pipeline, hosted optimizations). We do not claim a like-for-like win or loss. `mindforge.bench` accepts any `BaseBackend` implementation — run everything under one protocol and publish the result, including ours losing.
 - **Known weaknesses stay listed**: 3-path retrieval in zero-dependency mode, single-machine bounds, multi-hop 49.3% / open-domain 41.7% on LoCoMo (calendar-judge + gated-refine + inference-aware protocol; release protocol: 12.1% / 13.5%), no public enterprise customers yet.

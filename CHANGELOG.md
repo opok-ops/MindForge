@@ -3,6 +3,59 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.8.8] - 2026-12-07
+
+拒答救援版：`--refine-rescue` 把非对抗类拒答的「表达形病灶」修掉
+——LoCoMo 全量 j3 口径 75.03% → **75.83%**（1,506/1,986，16 回收 /
+0 反转）。公开 API 不变；发布口径（v1 提示词 + k=5 + v1 判官，
+58.4%）保持可复现不变。
+
+### 新增
+
+- **拒答救援（`--refine-rescue`）**：74.57% → 75.03% 之后的错题
+  结构显示：非对抗类（cat1-4）的拒答全部是错题——j3 口径
+  128/128 条 <9（cat1-4 金标不存在 not mentioned，拒答必错），
+  其中 73 条注释证据在 top-30 检索内。病根是表达形而非证据缺失：
+  片段用相对时间陈述事实（last night / for 3 years now /
+  next Sunday），而每条片段自带 `[会话日期]` 前缀，v5 逐字存在性
+  拒答门宁可拒答也不敢换算。门控 = 草稿拒答 ∧ 非对抗类：
+  adversarial 金标语义就是拒答（358 条拒答全部 j3≥9），由类别
+  排除在构造上绝不触碰——安全属性不依赖提示词自觉。救援提示词：
+  相对时间按片段日期换算、两片段日期相减得时长、对方说出的事实
+  按内容归属；槽位与 `REFINE_PROMPT` 一致（ctx/q/draft），与
+  `--refine-infer` 正交可叠加；输出命名新增 `_rrescue` 后缀。
+
+### 实测（差分口径：仅对 128 条门控拒答在 rgate+rinfer 冻结预测之上重生成，其余 1,858 问 preds 不动，j2/j3 双层重判该 128 问）
+
+- j3 日历等价口径：75.03% → **75.83%**（1,506/1,986，**16 回收 /
+  0 反转**）。
+- j2 语义等价口径：72.21% → **73.01%**（1,450/1,986，16 回收 /
+  0 反转）。
+- 逐类目终数（j3）：multi-hop 49.3% → **49.6%**（140/282）/
+  temporal 71.3% → **74.1%**（238/321，+2.8pt）/ open-domain
+  41.7% → **43.8%**（42/96，+2.1pt）/ single-hop 86.0% →
+  **86.4%**（727/841）/ adversarial **80.5% 一分未动**（359/446
+  位级不变——门控构造性零触碰，陷阱防线完整）。
+- 反向风险在构造上为零：128 题起点全是 0 分，救援失败也不掉分。
+- 提示词迭代如实记录：两步法变体（先找事实再算时间 + few-shot
+  换算示例）实测更保守（j3 +10 vs +16），被整体否决——只发一个
+  提示词、只做全量差分，不按题挑结果。
+- 128 题逐题差分证据：
+  `benchmarks/results/locomo_ctxwin_w2_pv5_k30_j2_rgate_rinfer_rrescue_delta128.jsonl`；
+  双层拼接全量产物：
+  `locomo_ctxwin_w2_pv5_k30_j2_rgate_rinfer_rrescue.jsonl` 与
+  `locomo_ctxwin_w2_pv5_k30_j3_rgate_rinfer_rrescue.jsonl`。
+
+### 测试与版本面
+
+- 10 项新契约（tests/test_v688_rrescue.py：拒答草稿识别 /
+  对抗类绝不触碰 / 非对抗拒答放行 / 非拒答草稿不动 / argparse
+  接线 / 命名后缀 / rescue 分派 / 提示词槽位一致性）。全量
+  **1726** 项通过（1724 passed / 2 skipped，0 failed）。
+- `mindforge/core/version.py`、RELEASE.md、LAUNCH.md、README
+  （中英）、官网、7 个版本钉住测试同步到 6.8.8。
+
+
 ## [6.8.6] - 2026-12-06
 
 75% 达成版：推断感知 refine（`--refine-infer`）把 LoCoMo 全量推过

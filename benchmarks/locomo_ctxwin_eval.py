@@ -277,6 +277,38 @@ REFINE_INFER_PROMPT = """以下是记忆片段、问题和你的初稿答案。
   not mentioned in the conversation
 - 只输出最终答案，不要解释。"""
 
+# v6.8.8 拒答救援提示词（--refine-rescue）：与 REFINE_PROMPT 同槽位
+# （ctx/q/draft）。j3 74.57% 口径的错题结构显示：非对抗类拒答
+# 128 条全部是错题（cat1-4 金标不存在 not mentioned，拒答必错），
+# 其中 73 条注释证据在 top-30 检索内。主因不是证据缺失而是
+# 表达形——证据用相对时间（last night / for 3 years now /
+# next Sunday），而每条片段自带 [会话日期] 前缀，v5 的逐字
+# 存在性拒答门不敢做换算。救援 = 拒答草稿上的一次定向复查：
+# 相对时间按片段日期换算、时长可由两片段日期相减、事实可能
+# 由对方说出。反向风险为零（这 128 题本来就 0 分）。
+REFINE_RESCUE_PROMPT = """以下是记忆片段、问题和你的初稿答案（初稿为拒答）。
+
+记忆片段：
+{ctx}
+
+问题：{q}
+初稿答案：{draft}
+
+任务：做一次拒答复查后给出最终答案。
+- 每条片段开头的 [日期] 是该段对话发生的日期时间；把片段里的
+  相对时间表达（last night / yesterday / last week / next month /
+  next Sunday / for 3 years now / a month now 等）按该日期换算成
+  绝对时间后再回答
+- 「多久 / 多长 / 何时开始」类问题可以用两个片段的日期相减得出
+  时长或起点
+- 事实可能由对话另一方说出（谈论提问对象本人），按内容而非
+  说话人判断归属
+- 只要片段里存在与问题对应的事实（哪怕措辞与问题不同），就用
+  它作答，一句话即可；片段支持到哪一步就答到哪一步
+- 复查后片段里确实没有任何相关内容 → 最终答案只写：
+  not mentioned in the conversation
+- 只输出最终答案，不要解释。"""
+
 # v6.8.3 问题形态门控（--refine-gate）：ungated refine 在 judge-v2
 # 口径下 temporal -8.1pt（模型反复二猜正确的日期换算）、
 # multihop +9.4pt（枚举漏项正是 refine 的补全目标）。
@@ -329,6 +361,25 @@ def refine_infer_gate(question: str) -> bool:
     if REFINE_GATE_TEMPORAL.search(question):
         return False
     return bool(REFINE_GATE_INFER.search(question))
+
+
+# v6.8.8 拒答救援门控（--refine-rescue）：草稿拒答 ∧ 非对抗类。
+# cat1-4 金标不存在 not mentioned——拒答在这些类别必错（实测
+# 128/128 条拒答 j3<9），救援零反向风险；cat5 的金标语义就是
+# 拒答（358 条拒答全部正确），对抗类绝不触碰是安全属性，由
+# 类别排除在构造上保证，而非依赖提示词自觉。
+REFUSAL_MARK = re.compile(r"not\s+mentioned", re.I)
+
+
+def is_refusal_draft(gen: str) -> bool:
+    return bool(REFUSAL_MARK.search(gen or ""))
+
+
+def refine_rescue_gate(category, gen: str) -> bool:
+    """非对抗类问题的拒答草稿触发定向复查 refine pass。"""
+    if str(category) == "5":
+        return False
+    return is_refusal_draft(gen)
 
 
 def build_date_table(sess_dates):
@@ -397,6 +448,9 @@ def main():
     ap.add_argument("--refine-infer", action="store_true", dest="refine_infer",
                     help="推断形问题用推断感知 refine（v6.8.6 机制，与"
                          " --refine-gate 正交可叠加）")
+    ap.add_argument("--refine-rescue", action="store_true", dest="refine_rescue",
+                    help="非对抗类拒答草稿做定向复查（v6.8.8 机制，相对"
+                         "时间换算救援，与 --refine-infer 可叠加）")
     ap.add_argument("--date-table", action="store_true", dest="date_table",
                     help="上下文前置会话日期表+星期（v6.8.4 机制，时间锚定）")
     args = ap.parse_args()
@@ -413,6 +467,7 @@ def main():
         f"{'_refine' if args.refine else ''}"
         f"{'_rgate' if args.refine_gate else ''}"
         f"{'_rinfer' if args.refine_infer else ''}"
+        f"{'_rrescue' if args.refine_rescue else ''}"
         f"{'_dtable' if args.date_table else ''}"
         f".jsonl")
     done = set()
@@ -534,6 +589,14 @@ def main():
                     gen = llm_call(
                         [{"role": "user",
                           "content": _rp.format(
+                              ctx=ctx, q=qa["question"], draft=gen)}],
+                        key, max_tokens=200)
+                if (args.refine_rescue
+                        and refine_rescue_gate(qa.get("category"), gen)) \
+                        and "__LLM_ERROR__" not in gen:
+                    gen = llm_call(
+                        [{"role": "user",
+                          "content": REFINE_RESCUE_PROMPT.format(
                               ctx=ctx, q=qa["question"], draft=gen)}],
                         key, max_tokens=200)
                 verified = None

@@ -51,7 +51,7 @@
 > - 1,759 tests; CI matrix: Ubuntu Python 3.10–3.13 + Windows 3.12.
 > - 100k entries (~10M chars): search p50 3.0 ms on realistic mixed queries, 98 MB db.
 > - LoCoMo full suite (1,986 questions, LLM-judged): 75.8% best reported (calendar-equivalence judge + gated refine + inference-aware refine + refusal rescue; up from 64.6% generation-side and the 58.4% release protocol) vs 24.2% bare-context baseline, same protocol. An open benchmark suite (`mindforge.bench`) lets any memory system compete under one protocol — including beating us.
-> - v6.9.0 assembly layer: weak-bucket retrieval routing (chain / bi-temporal filtering / broad) plus a fixed LoCoMo date-anchor bug. On the 276 wrong-pool questions with gold evidence, deterministic all-evidence recall improves 49.3% → 66.3% (no LLM; 47 gains / 0 regressions). Honest: a plain k=60 base still leads by 3.6pt overall — this is not a free win. Judged score unchanged at 75.8% (no LLM rerun); `mindforge-bench export --format locomo-refined` now emits the official submission JSONL.
+> - v6.9.1 assembly layer: weak-bucket retrieval routing (chain / bi-temporal filtering / broad) plus a fixed LoCoMo date-anchor bug. On the 276 wrong-pool questions with gold evidence, deterministic all-evidence recall improves 49.3% → 66.3% (no LLM; 47 gains / 0 regressions). Honest: a plain k=60 base still leads by 3.6pt overall — this is not a free win. Judged score unchanged at 75.8% (no LLM rerun); `mindforge-bench export --format locomo-refined` now emits the official submission JSONL. 6.9.1 is a docs-only honesty patch: the 5 ms "cross-encoder" is a pure-CPU heuristic, not a neural model.
 > - Latest measurement story: we audited our own 486 refusals and found 128 non-adversarial ones that were wrong by construction (gold answers never say "not mentioned") — one prompt patch rescued 16 with zero reversals. That's the 75.0% → 75.8% step, and the audit method is in docs/BENCHMARKS.md §2.11.
 > - Zero-dependency mode works with stdlib only (3-path lexical retrieval); `pip install mindforge-memory[embedding]` adds the semantic path.
 >
@@ -67,9 +67,9 @@
 - *Why SQLite?* One file that moves with you, WAL + FTS5, zero ops. Horizontal scaling is explicitly out of scope.
 - *Six-way retrieval?* Only with the embedding extra. Zero-dependency mode is 3-path; we say so everywhere.
 - *Why should I trust a solo project?* 1,759 tests, public CI, reproducible benchmarks, honest limitations list, MIT. Bus factor is real — it's one person.
-- *What changed in 6.9.0?* Bucket-routed retrieval assembly in the eval harness plus a real date-parsing bug fix (LoCoMo anchors were unparseable since day one). Deterministic evidence recall on our own wrong pools: 49.3% → 66.3%, zero regressions vs the k=30 base. It does **not** beat a plain k=60 base overall (that still leads by 3.6pt) and we did not rerun the LLM judge — so the advertised 75.8% is unchanged, not upgraded.
+- *What changed in 6.9.1?* 6.9.0 added bucket-routed retrieval assembly in the eval harness plus a real date-parsing bug fix (LoCoMo anchors were unparseable since day one). Deterministic evidence recall on our own wrong pools: 49.3% → 66.3%, zero regressions vs the k=30 base. It does **not** beat a plain k=60 base overall (that still leads by 3.6pt) and we did not rerun the LLM judge — so the advertised 75.8% is unchanged, not upgraded. 6.9.1 itself is docs-only: we corrected the label on our 5 ms reranker — it is a dependency-free heuristic, not a neural cross-encoder.
 - *Is 75.8% comparable to mem0's 92.5?* No. Different judge, different subset, different pipeline. We publish per-question protocol and invite same-protocol runs through `mindforge.bench`; that is the only comparison we will defend.
-- *Where are the weak buckets now?* Judged: multi-hop 49.6%, open-domain 43.8%, adversarial 80.5%. v6.9.0 moves the retrieval ceiling on all three weak buckets (deterministic, no LLM) but does not change those judged numbers until a new judged run exists.
+- *Where are the weak buckets now?* Judged: multi-hop 49.6%, open-domain 43.8%, adversarial 80.5%. v6.9.x moves the retrieval ceiling on all three weak buckets (deterministic, no LLM) but does not change those judged numbers until a new judged run exists.
 - *How does 75.8% compare to published SOTA?* Strict-ruler landscape (LoCoMo-Refined, Nanjing + Shanghai AI Lab): MemoraX 82.65%, MemOS 63.60%, Mem0 48.91% — most self-reported numbers use their own judges. We publish the full per-question protocol and invite same-protocol runs; the official refined ruler is our next milestone.
 
 ## 4. Reddit
@@ -128,7 +128,7 @@ Body：侧重工程质量——type hints、mypy、bandit、pip-audit、契约�
 
 ## 8. 首发执行清单
 
-0. [ ] **排期：2026-12-08（周二）v6.9.0 开发日，并发 SHN 首发。** 黄金窗口 = 北京时间周二 22:00–24:00（美东周二 9:00–11:00）；窗口前完成预检（§8 第 1–2 条 + 文案数字已随 v6.9.0 刷新）。
+0. [ ] **排期：2026-12-08（周二）v6.9.1 开发日，并发 SHN 首发。** 黄金窗口 = 北京时间周二 22:00–24:00（美东周二 9:00–11:00）；窗口前完成预检（§8 第 1–2 条 + 文案数字已随 v6.9.1 刷新）。
 1. [ ] 核对文案数字与当前版本一致（版本号 / 测试数 / LoCoMo 口径）。
 2. [ ] 确认 Release 与 PyPI 发布成功（`pip install mindforge-memory` 可用）。
 3. [ ] 英文首发窗口：Show HN 建议美东周二至周四 9:00–11:00 提交；同一小时内作者在线回评。

@@ -3,6 +3,25 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.1] - 2026-12-08
+
+文案诚实性与发版面同步（纯文档/字符串，无行为变更）。
+
+- **重排不是神经网络**：5 ms 的 "Cross-Encoder Rerank" 实际是
+  `CrossEncoderReranker` 的零依赖多特征启发式（token / 短语 / n-gram /
+  词距 / 类别与重要性先验），不加载任何 transformer 权重。README 中英文
+  性能表改为 "+启发式重排"，并加脚注说明神经重排属于可选 `[embedding]`
+  路径、未计入该表；官网 / CLI / MCP / Facade 文案统一为
+  "Cross-Encoder 风格"。
+- **发版面审计**：`CITATION.cff` 同步 6.9.1；README 路线图补
+  v6.4–v6.9；`BASELINE.md` 标注为 2026-12-03 冻结快照（基线值不追新）；
+  `REPO_EXPOSURE` 刷新为 1,759 tests / 75.83%；`MindForge.py` 文档头明确
+  版本唯一真值在 `mindforge/core/version.py`。
+- **打包与导入复核**：wheel 顶层仅 `mindforge/*` 与 `MindForge.py` 垫片；
+  `import mindforge` 129 ms，未加载 sentence-transformers / fastembed /
+  torch；重依赖仍为函数内导入，缺可选依赖不影响核心导入。
+- 全量 **1759** 项通过；默认行为不变。
+
 ## [6.9.0] - 2026-12-08
 
 装配层版：把已有产品检索能力按问题类别接进评测管线——多跳走

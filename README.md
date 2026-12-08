@@ -276,16 +276,18 @@ Benchmarked on i7-12700H / 32GB RAM / NVMe SSD / Python 3.12 / SQLite WAL.
 | Write (encrypted) | 0.8 ms | 1.2 ms | 2.1 ms |
 | TF-IDF Search P50 | 4 ms | 12 ms | 38 ms |
 | FTS5 Search P50 | 0.4 ms | 0.9 ms | 3.2 ms |
-| Cross-Encoder Rerank P50 | 5 ms | 15 ms | 45 ms |
+| Cross-Encoder–style heuristic rerank P50 | 5 ms | 15 ms | 45 ms |
 | Consolidate (100 entries) | 45 ms | 120 ms | 580 ms |
 
 Retrieval quality (500 multi-domain memories, 50 annotated queries):
 
-| Metric | TF-IDF | +FTS5+Fuzzy | +Cross-Encoder | +Query Expansion + Vector |
+| Metric | TF-IDF | +FTS5+Fuzzy | +Heuristic Rerank | +Query Expansion + Vector |
 |--------|--------|-------------|----------------|---------------------------|
 | MRR@10 | 0.62 | 0.71 | **0.82** | **0.85** |
 | NDCG@10 | 0.60 | 0.69 | **0.80** | **0.84** |
 | Recall@10 | 0.70 | 0.80 | **0.88** | **0.92** |
+
+*Reranking here is a dependency-free multi-feature heuristic (token overlap, phrase/ngram hits, proximity, category/importance priors) — it does **not** load a neural cross-encoder. The 5 ms is the cost of that heuristic, not of a transformer model; a neural reranker belongs to the optional `[embedding]` path and is not measured in this table.*
 
 ## Integration
 

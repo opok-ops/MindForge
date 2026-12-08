@@ -350,7 +350,12 @@ class RerankWeights:
 
 
 class CrossEncoderReranker:
-    """无外部依赖的相关性重排：融合 query 感知的多特征打分"""
+    """无外部依赖的相关性重排：融合 query 感知的多特征打分。
+
+    注意：这是纯 CPU 的多特征启发式，不加载任何神经网络权重，
+    不是 sentence-transformers 的 CrossEncoder；命名中的 "Cross-Encoder"
+    仅指其 query-document 联合打分的形态。
+    """
 
     def __init__(self, weights: Optional[RerankWeights] = None):
         self.weights = weights or RerankWeights()

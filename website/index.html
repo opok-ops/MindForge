@@ -427,8 +427,8 @@
         </article>
         <article class="lane glass">
           <div class="lane-head"><span class="lane-ico" aria-hidden="true"><svg class="icon"><use href="#i-rerank"/></svg></span><span class="lane-idx">LANE 06</span></div>
-          <h3>Cross-Encoder 重排</h3>
-          <p>多特征融合精排模型，对候选集做语义相关性二次打分。</p>
+          <h3>Cross-Encoder 风格重排</h3>
+          <p>纯 CPU 多特征启发式精排（非神经网络），对候选集做相关性二次打分。</p>
           <span class="lane-stage s-rerank">RERANK</span>
         </article>
       </div>
@@ -443,7 +443,7 @@
         <div class="fusion-arrow" aria-hidden="true"><svg class="icon"><use href="#i-arrow"/></svg></div>
         <div class="fusion-out glass">
           <h3><svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg>精排后的结果序列</h3>
-          <p>Cross-Encoder 结合召回引擎的多因子评分，输出最终排序。</p>
+          <p>Cross-Encoder 风格启发式结合召回引擎的多因子评分，输出最终排序。</p>
           <div class="result-rows">
             <div class="result-row"><span class="rk">1</span><span class="rc">用户说喜欢猫</span><span class="rs">semantic</span></div>
             <div class="result-row"><span class="rk">2</span><span class="rc">上周提到在考虑养一只英短</span><span class="rs">graph</span></div>
@@ -681,7 +681,7 @@
       <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-route"/></svg></span><h3>Intent Router <span class="cap-n">11</span></h3><p>三层路由：规则正则 → 关键词加权 → LLM 兜底，覆盖 10+ 类业务意图。</p><div class="cap-tags"><span class="chip">三层路由</span><span class="chip">意图分类</span></div></article>
       <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-conflict"/></svg></span><h3>Conflict Detector <span class="cap-n">12</span></h3><p>反义词对、属性值不一致、时间线冲突三类检测，并施加自动衰减策略。</p><div class="cap-tags"><span class="chip">冲突检测</span><span class="chip">自动衰减</span></div></article>
       <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-skill"/></svg></span><h3>Skill Extractor <span class="cap-n">13</span></h3><p>从记忆聚类中抽取槽位、步骤与触发词，沉淀成可复用的技能模板。</p><div class="cap-tags"><span class="chip">槽位抽取</span><span class="chip">技能模板</span></div></article>
-      <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-search"/></svg></span><h3>Hybrid Search Enhanced <span class="cap-n">14</span></h3><p>查询扩展 + Cross-Encoder 多特征融合重排，六路检索的最终形态。</p><div class="cap-tags"><span class="chip">查询扩展</span><span class="chip">精排</span></div></article>
+      <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-search"/></svg></span><h3>Hybrid Search Enhanced <span class="cap-n">14</span></h3><p>查询扩展 + Cross-Encoder 风格多特征融合重排（纯 CPU 启发式），六路检索的最终形态。</p><div class="cap-tags"><span class="chip">查询扩展</span><span class="chip">精排</span></div></article>
       <article class="cap glass reveal"><span class="cap-ico" aria-hidden="true"><svg class="icon"><use href="#i-focus"/></svg></span><h3>Session Focus <span class="cap-n">15</span></h3><p>滑动窗口主题聚类、焦点漂移检测与增强查询生成，让长对话不跑偏。</p><div class="cap-tags"><span class="chip">主题聚类</span><span class="chip">漂移检测</span></div></article>
     </div>
   </div>

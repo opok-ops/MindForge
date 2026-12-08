@@ -6224,7 +6224,7 @@ def main(argv=None):
 
     p_rerank_search = sub.add_parser(
         "rerank-search",
-        help="混合检索（查询扩展 + Cross-Encoder 重排）（v5.3.9 新增）",
+        help="混合检索（查询扩展 + Cross-Encoder 风格重排）（v5.3.9 新增）",
         parents=[json_parser],
     )
     p_rerank_search.add_argument("query", help="查询文本")
@@ -6235,7 +6235,7 @@ def main(argv=None):
         "--no-expand", action="store_true", help="关闭查询扩展"
     )
     p_rerank_search.add_argument(
-        "--no-rerank", action="store_true", help="关闭 Cross-Encoder 重排"
+        "--no-rerank", action="store_true", help="关闭 Cross-Encoder 风格重排"
     )
 
     p_session_focus = sub.add_parser(
@@ -7435,7 +7435,7 @@ def cmd_skill_extract(args):
 
 
 def cmd_rerank_search(args):
-    """混合检索增强（查询扩展 + Cross-Encoder 重排）CLI 入口"""
+    """混合检索增强（查询扩展 + Cross-Encoder 风格重排）CLI 入口"""
     cm = _get_memory(args)
     try:
         result = cm.search_enhanced(
@@ -12837,7 +12837,7 @@ def cmd_agent_insight(args):
         cm.close()
         return 0
 
-    print(c("\n🔍 混合检索增强（查询扩展 + Cross-Encoder 重排）（v5.3.9）", "bold"))
+    print(c("\n🔍 混合检索增强（查询扩展 + Cross-Encoder 风格重排）（v5.3.9）", "bold"))
     print("=" * 60)
 
     if result.get("error"):

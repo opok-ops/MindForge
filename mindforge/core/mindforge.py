@@ -6975,7 +6975,7 @@ class MindForge:
         return self._storage.memory_reinforce(
             agent_id, days, limit, allowed_ids=allowed)
 
-    # --- 4. 混合检索增强：查询扩展 + Cross-Encoder 重排 ---
+    # --- 4. 混合检索增强：查询扩展 + Cross-Encoder 风格重排 ---
     def search_enhanced(self, query: str,
                         max_results: int = 20,
                         min_relevance: float = 0.0,
@@ -6983,7 +6983,7 @@ class MindForge:
                         expand: bool = True,
                         rerank: bool = True, actor: str = "",
                         session_id: str = "") -> Dict[str, Any]:
-        """混合检索增强版：查询扩展 + 三路召回 + Cross-Encoder 重排（v5.3.9 新增）"""
+        """混合检索增强版：查询扩展 + 三路召回 + Cross-Encoder 风格重排（v5.3.9 新增）"""
         from mindforge.modules.hybrid_search import QueryExpander, CrossEncoderReranker
 
         q = (query or "")[:2048]

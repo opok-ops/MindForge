@@ -557,7 +557,7 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
     },
     {
         "name": "rerank_search",
-        "description": "混合检索增强：同义词/上位词查询扩展 + 三路召回 + Cross-Encoder 重排。",
+        "description": "混合检索增强：同义词/上位词查询扩展 + 三路召回 + Cross-Encoder 风格重排。",
         "inputSchema": {
             "type": "object",
             "required": ["query"],

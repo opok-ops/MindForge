@@ -3,30 +3,85 @@
 All notable changes to MindForge will be documented in this file.
 
 
-## [6.8.9] - 2026-12-08
+## [6.9.0] - 2026-12-08
 
-全面修 bug 审计版：**0 发现**。全仓静态与端到端体检全绿，无行为
-变更、无 API 变更、无新增契约——仅版本号推进（同 v6.8.5 纯文档
-版先例）。
+装配层版：把已有产品检索能力按问题类别接进评测管线——多跳走
+`search_chain`、时序走新增的 `search_temporal`、开放域走
+`search_broad`；同时修复 LoCoMo 日期锚长期失效的根因，并新增
+`mindforge-bench export --format locomo-refined`。判分分数本次
+**没有**重跑（运行环境无 LLM API key）：最新判分仍是 v6.8.8 的
+**75.83%**；v6.9.0 的增益用无 LLM 的确定性证据召回度量，不把
+代理指标冒充判分分数。
 
-### 审计范围（全绿）
+### 新增
 
-- 全仓 `compileall`、ruff 高信号规则（F/E9/B/PLE 全仓）、
-  bandit `-lll`、SQL f-string AST lint（check_sql_fstring.py）、
-  文档一致性守卫（check_docs_consistency.py）。
-- e2e CLI 16/16、e2e daemon 13/13；pytest 全量 **1726** 项通过
-  （1724 passed / 2 skipped，0 failed）。
-- 扩展 ruff triage 逐一人工复核为有意设计：PLW2901（归一化后
-  复用同名变量惯用法）11 处、PLW0603（有意模块级全局）、
-  PLW1510（探测调用不强制 close）、RUF002（中文文档全角标点，
-  设计内噪音）。
+- **`search_temporal`（门面能力）**：时序问题迭代检索。首轮普通
+  检索（内含 v6.7.9 的 bi-temporal `_fact_current` 过滤——已作废 /
+  尚未生效事实不进入候选）；用 `time_anchor` 把问句里的相对时间词
+  归一化为绝对日期；从首轮 top chunks 的 `ctxdate:` 坐标提取候选
+  日期回流为后续子查询；按 memory_id 去重合并。
+- **装配后端 `mindforge-assembly`**：bench 按数据集类别路由——
+  multihop → `search_chain`（零 LLM 实体拆解）、temporal →
+  `search_temporal`、open_domain → `search_broad`、singlehop /
+  adversarial → 普通 `search`。弱桶检索预算默认 2×（上限 60），
+  由 `--assembly-budget-multiplier` / `--assembly-max-budget` 控制。
+- **底座安全合并**：装配结果与普通检索按 memory_id 去重，底座候选
+  原序全量保留，装配路只填补剩余预算——0 回退是构造性的，不依赖
+  调参。初版「全局按相关度重排」实测会把时序桶证据挤出 top-K
+  （1.0→0.0），已废弃。
+- **门面透传**：`search_multi` / `search_chain` / `search_broad`
+  接收并透传 `expand_context` / `time_anchor`；`search_chain` 的
+  hop1、实体回流与融合三处同参。
+- **`mindforge-bench export --format locomo-refined`**：把 bench
+  报告导出为官方 LoCoMo-Refined 提交 JSONL
+  （`{"qa_id": "conv-26#q0000", "predicted_answer": ...}`），
+  支持 `--questions` 按官方题集过滤、`--allow-preview` 兼容旧报告；
+  qid 同时接受 `<sample>:<i>` 与 `<sample>-q<i>` 两种历史形态。
+  新增小写 CLI 别名 `mindforge-bench`（Linux 大小写敏感）。
 
-### 结论
+### 修复
 
-- 无可修复缺陷——不产空修复。LoCoMo 全量 j3 口径维持
-  **75.83%**（1,506/1,986），发布口径 58.4% 可复现不变。
-- `mindforge/core/version.py`、RELEASE.md、README（中英）、官网、
-  7 个版本钉住测试同步到 6.8.9。
+- **LoCoMo 日期锚从未生效（根因）**：数据里的会话日期形如
+  `"1:56 pm on 8 May, 2023"`，旧 harness 用 `[:10]` 截断成
+  `"1:56 pm on"`——`time_anchor` 与 `ctxdate:` 都不是合法 ISO，
+  `_parse_query_window` / `_normalize_temporal` 在 LoCoMo 评测中
+  实质全程空转。新增 `mindforge/bench/dates.py` 严格解析
+  ISO / `8 May, 2023` / `May 8, 2023` 形态（解析失败保留原值），
+  runner 锚点取组内最晚合法日期，backend 的 `ctxdate:` 统一 ISO。
+- 展开邻居里的相对时间词随 `ctxdate` 修复开始正确换算为绝对日期
+  （`last night` → 具体日期），时序题片段自包含时间坐标。
+
+### 实测（确定性证据召回，无 LLM；LoCoMo v6.8.8 错题池 276 条有金标证据）
+
+口径：与评测管线同源的入库 tags + ctxwin=2；证据文本同时接受原始
+相对时间表述与 v6.9.0 日期归一化后的表述（否则度量的是措辞而非
+证据）。「全证据」= 该题全部金标证据都进入 answerer 上下文。
+
+| 桶（错题池） | n | k=30 底座 | 装配层（2× 预算） | k=60 纯底座（参照） |
+|---|---|---|---|---|
+| multi-hop | 142 | 34.5% | **55.6%** | 62.7% |
+| temporal | 82 | 74.4% | **84.1%** | 85.4% |
+| open-domain | 52 | 50.0% | **67.3%** | 65.4% |
+| 合计 | 276 | 49.3% | **66.3%** | 69.9% |
+
+- 对 k=30 底座共 **47 题新增全证据命中 / 0 题回退**（构造性保证）；
+  任证据命中率 90.1%/82.9%/69.2% → 96.5%/91.5%/84.6%。
+- 诚实边界：纯 k=60 底座在 multi-hop 上仍高于装配层（62.7% vs
+  55.6%），合计高 3.6pt——装配层的价值是用按桶路由换回大部分
+  k=60 收益，并在 open-domain 超过 k=60（67.3% vs 65.4%）；
+  它不是「免费超过加大 k」。判分增益未测，不宣称 79–81%。
+- 复算脚本与逐题结果本轮未随包发布（依赖本地 LoCoMo 数据）；
+  方法、参数与数字均在上表可复现。
+
+### 测试与版本面
+
+- 33 项新契约（tests/test_v690_assembly.py：日期解析 / 类别路由 /
+  多跳拆解 / 底座安全合并 / 门面透传 / 预算与顶点 / runner 降级 /
+  export 映射与过滤 / CLI 接线）；全量 **1759** 项通过
+  （1756 passed / 3 skipped / 0 failed）。
+- `mindforge/core/version.py`、RELEASE.md、LAUNCH.md、README
+  （中英）、官网、7 个版本钉住测试同步到 6.9.0；发布口径
+  （58.4%，v1 提示词 + k=5 + v1 判官）保持可复现不变。
 
 
 ## [6.8.8] - 2026-12-07

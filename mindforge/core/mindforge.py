@@ -1352,7 +1352,8 @@ class MindForge:
                      agent_id: str = "",
                      session_id: str = "",
                      use_embedding: bool = True,
-                     explain: bool = False) -> "RecallResult":
+                     explain: bool = False,
+                     time_anchor: Optional[str] = None) -> "RecallResult":
         """多查询融合检索（v6.5.4）
 
         各子查询独立检索（保留每条查询的词法锚点），按 memory_id
@@ -1391,7 +1392,8 @@ class MindForge:
                 categories=categories, layers=layers,
                 agent_id=agent_id, session_id=session_id,
                 use_embedding=use_embedding, explain=explain,
-                expand_context=expand_context)
+                expand_context=expand_context,
+                time_anchor=time_anchor)
             for ch in res.chunks:
                 if ch.memory_id not in seen:
                     seen.add(ch.memory_id)
@@ -1420,6 +1422,8 @@ class MindForge:
                      session_id: str = "",
                      use_embedding: bool = True,
                      max_injected_entities: int = 5,
+                     expand_context: int = 0,
+                     time_anchor: Optional[str] = None,
                      ) -> "RecallResult":
         """链式两跳检索（v6.6.3 检索增强）。
 
@@ -1435,8 +1439,13 @@ class MindForge:
         - hop1 无召回或抽不到实体 → 退回 search_multi 并行融合；
         - KG 不可用 → 用 hop1 chunks 原文尾部词作锚（仍有链式效果）。
 
+        v6.9.0：`expand_context` / `time_anchor` 透传到每一跳与融合
+        基座——链式检索此前丢上下文窗口与时间锚，接入 LoCoMo 装配层
+        后第二跳证据无法带日期前缀，时序题与多跳题在同一管道里口径
+        不一致。
+
         Returns:
-            RecallResult，strategy_used 形如 "chain:2hops"。
+            RecallResult，strategy_used 形如 "chain:2hops".
         """
         import time as _time
         start = _time.perf_counter()
@@ -1452,13 +1461,17 @@ class MindForge:
                                      categories=categories, layers=layers,
                                      agent_id=agent_id,
                                      session_id=session_id,
-                                     use_embedding=use_embedding)
+                                     use_embedding=use_embedding,
+                                     expand_context=expand_context,
+                                     time_anchor=time_anchor)
 
         hop1 = self.search(queries[0], max_results=per_hop,
                            min_relevance=min_relevance,
                            categories=categories, layers=layers,
                            agent_id=agent_id, session_id=session_id,
-                           use_embedding=use_embedding)
+                           use_embedding=use_embedding,
+                           expand_context=expand_context,
+                           time_anchor=time_anchor)
         hop1_chunks = hop1.chunks
         if not hop1_chunks:
             return self.search_multi(queries[1:], per_query=per_hop,
@@ -1467,7 +1480,9 @@ class MindForge:
                                      categories=categories, layers=layers,
                                      agent_id=agent_id,
                                      session_id=session_id,
-                                     use_embedding=use_embedding)
+                                     use_embedding=use_embedding,
+                                     expand_context=expand_context,
+                                     time_anchor=time_anchor)
 
         # 从 hop1 证据抽实体（KG 规则抽取；失败则用 chunk 尾部词兜底）
         anchors: List[str] = []
@@ -1497,7 +1512,8 @@ class MindForge:
             per_query=per_hop, max_results=max_results,
             min_relevance=min_relevance, categories=categories,
             layers=layers, agent_id=agent_id, session_id=session_id,
-            use_embedding=use_embedding)
+            use_embedding=use_embedding,
+            expand_context=expand_context, time_anchor=time_anchor)
         # strategy 语义如实标注为链式
         elapsed = (_time.perf_counter() - start) * 1000
         return _RR(
@@ -1562,10 +1578,85 @@ class MindForge:
         if rewrites:
             fused = self.search_multi([query] + rewrites[:5],
                                       per_query=3, max_results=max_results,
-                                      min_relevance=min_relevance, **kwargs)
+                                      min_relevance=min_relevance,
+                                      expand_context=expand_context,
+                                      **kwargs)
             if len(fused.chunks) > len(res.chunks):
                 return fused
         return res
+
+    def search_temporal(self, query: str,
+                        max_results: int = 10,
+                        min_relevance: float = 0.3,
+                        expand_context: int = 2,
+                        time_anchor: Optional[str] = None,
+                        iterations: int = 2,
+                        **kwargs) -> "RecallResult":
+        """时序问题迭代检索（v6.9.0 装配层能力）。
+
+        时序桶的真实缺口有两层：检索窗口（相对时间未换算、证据未进
+        上下文）与生成侧换算。本入口只解决第一层，做法：
+
+        1. 首轮普通检索（`search` 内部已应用 bi-temporal `_fact_current`
+           过滤——已作废 / 尚未生效事实不会进入任何一轮候选）；
+        2. 用 `time_anchor` 把 query 里的相对时间词归一化为绝对日期
+           （`_normalize_temporal`），有变化则作为第二轮子查询；
+        3. 从首轮 top chunks 的 `ctxdate:` 坐标提取候选日期，拼入
+           后续子查询（迭代感知：让日期从证据回流到查询）；
+        4. 各轮按 memory_id 去重合并，按相关度降序截断。
+
+        `iterations<=1` 时与普通 `search` 完全一致（安全降级）。
+        """
+        import time as _time
+        from mindforge.core.query import (RecallResult as _RR,
+                                          _normalize_temporal)
+        start = _time.perf_counter()
+        first = self.search(query, max_results=max_results,
+                            min_relevance=min_relevance,
+                            expand_context=expand_context,
+                            time_anchor=time_anchor, **kwargs)
+        if iterations <= 1:
+            return first
+
+        variants: List[str] = []
+        if time_anchor:
+            normalized = _normalize_temporal(query, time_anchor)
+            if normalized and normalized != query:
+                variants.append(normalized)
+
+        dates: List[str] = []
+        for chunk in first.chunks[:5]:
+            for tag in (chunk.tags or []):
+                if tag.startswith("ctxdate:"):
+                    d = tag[8:].strip()
+                    if d and d not in dates:
+                        dates.append(d)
+        for d in dates[:3]:
+            variants.append(f"{query} {d}")
+
+        if not variants:
+            return first
+
+        merged = []
+        seen = set()
+        for q in [query] + variants:
+            sub = self.search(q, max_results=max_results,
+                              min_relevance=min_relevance,
+                              expand_context=expand_context,
+                              time_anchor=time_anchor, **kwargs)
+            for ch in sub.chunks:
+                if ch.memory_id not in seen:
+                    seen.add(ch.memory_id)
+                    merged.append(ch)
+        merged.sort(key=lambda c: -(c.relevance_score or 0.0))
+        merged = merged[:max_results]
+        elapsed = (_time.perf_counter() - start) * 1000
+        return _RR(
+            chunks=merged,
+            total_found=len(merged),
+            query_time_ms=round(elapsed, 2),
+            strategy_used=f"temporal:iter{1 + len(variants)}",
+            token_estimate=sum(len(c.content) for c in merged) // 4)
 
     def rebuild_embeddings(self, batch_size: int = 100,
                            incremental: bool = True) -> dict:

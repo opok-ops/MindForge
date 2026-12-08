@@ -5,7 +5,10 @@
 
     MindForge-bench run                                  # smoke 全链
     MindForge-bench run --backend context_window         # 基线对照
+    MindForge-bench run --backend mindforge-assembly     # v6.9.0 装配层
     MindForge-bench report out1.json out2.json           # 对比表
+    MindForge-bench export out.json --format locomo-refined \
+        --questions questions.jsonl --out predictions.jsonl
 
 完整链路（LLM 生成 + LLM 判官，与 58.4% 全量口径同源）::
 
@@ -63,6 +66,12 @@ def cmd_run(argv: List[str]) -> int:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--encrypted", action="store_true",
                    help="MindForge 后端启用端侧加密")
+    p.add_argument("--assembly-budget-multiplier", type=int, default=2,
+                   dest="assembly_budget_multiplier",
+                   help="装配层弱桶（多跳/时序/开放域）检索预算倍数（默认 2）")
+    p.add_argument("--assembly-max-budget", type=int, default=60,
+                   dest="assembly_max_budget",
+                   help="装配层单问检索预算上限（默认 60）")
     p.add_argument("--json", default=None, help="报告输出路径")
     args = p.parse_args(argv)
 
@@ -71,7 +80,12 @@ def cmd_run(argv: List[str]) -> int:
     _print_progress(f"数据集 {args.dataset}: {len(items)} 问")
 
     backend_cls = BACKEND_REGISTRY[args.backend]
-    backend = backend_cls(encrypted=args.encrypted)
+    backend_kwargs = {"encrypted": args.encrypted}
+    if args.backend == "mindforge-assembly":
+        backend_kwargs.update(
+            budget_multiplier=args.assembly_budget_multiplier,
+            max_budget=args.assembly_max_budget)
+    backend = backend_cls(**backend_kwargs)
     judge = build_judge(
         args.judge,
         api_key=_pick_key(args.judge_api_key),
@@ -107,6 +121,30 @@ def cmd_run(argv: List[str]) -> int:
     return 0
 
 
+def cmd_export(argv: List[str]) -> int:
+    p = argparse.ArgumentParser(prog="MindForge-bench export")
+    p.add_argument("report", help="run --json 生成的报告 JSON")
+    p.add_argument("--format", default="locomo-refined",
+                   choices=["locomo-refined"],
+                   help="导出格式（v6.9.0：locomo-refined）")
+    p.add_argument("--out", default=None,
+                   help="输出路径（默认 predictions.jsonl）")
+    p.add_argument("--questions", default=None,
+                   help="可选：官方 questions.jsonl，仅导出其中的 qa_id")
+    p.add_argument("--allow-preview", action="store_true",
+                   dest="allow_preview",
+                   help="旧报告缺完整 pred 时允许用 120 字 preview 代替")
+    args = p.parse_args(argv)
+
+    from mindforge.bench.export import export_locomo_refined
+    out = args.out or "predictions.jsonl"
+    stats = export_locomo_refined(
+        args.report, out, questions_path=args.questions,
+        allow_preview=args.allow_preview)
+    _print_progress(f"导出 {out}: {json.dumps(stats, ensure_ascii=False)}")
+    return 0
+
+
 def cmd_report(argv: List[str]) -> int:
     p = argparse.ArgumentParser(prog="MindForge-bench report")
     p.add_argument("runs", nargs="+", help="评测 JSON 路径（>=1）")
@@ -132,9 +170,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
     if argv[0] == "run":
         return cmd_run(argv[1:])
+    if argv[0] == "export":
+        return cmd_export(argv[1:])
     if argv[0] == "report":
         return cmd_report(argv[1:])
-    print(f"未知子命令: {argv[0]}（可选 run | report）", file=sys.stderr)
+    print(f"未知子命令: {argv[0]}（可选 run | export | report）",
+          file=sys.stderr)
     return 2
 
 

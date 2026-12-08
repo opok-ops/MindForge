@@ -47,6 +47,12 @@ python examples/contract_lookup_demo.py --json
 ```bash
 MindForge-bench run --dataset locomo --data locomo10.json \
     --judge llm --answerer llm --judge-api-key sk-xxx --expand-context 2
+# 装配层（v6.9.0；弱桶检索预算 2×，上限 60）：
+MindForge-bench run --backend mindforge-assembly --dataset locomo \
+    --data locomo10.json --k 30 --expand-context 2 --json report.json
+# 导出官方 LoCoMo-Refined 提交格式：
+MindForge-bench export report.json --format locomo-refined \
+    --questions questions.jsonl --out predictions.jsonl
 # 零成本冒烟（无需 key）：
 MindForge-bench run
 MindForge-bench run --backend context_window
@@ -387,6 +393,57 @@ python benchmarks/locomo_ctxwin_eval.py --convs 10 --k 30 --ctxwin 2 \
     --refine-rescue --data locomo10.json
 ```
 
+### 2.12 第六轮：装配层（v6.9.0，确定性证据召回，无 LLM）
+
+v6.9.0 不在 harness 里重写检索，而是把产品侧能力按问题类别接进
+评测管线：multi-hop → `search_chain`（零 LLM 实体拆解）、temporal
+→ 新增 `search_temporal`（bi-temporal `_fact_current` + 时间锚
+迭代）、open_domain → `search_broad`、single-hop / adversarial
+→ 普通 `search`。弱桶预算默认 2×（上限 60）；底座候选原序全量
+保留，装配结果只填补剩余预算——0 回退是构造性的（初版全局按
+相关度重排实测会把时序证据挤出 top-K，1.0→0.0，已废弃）。
+
+同时修复了一个自 v6.5 起就存在的评测根因：LoCoMo 会话日期形如
+`"1:56 pm on 8 May, 2023"`，旧 harness 用 `[:10]` 截断成
+`"1:56 pm on"`——`time_anchor` 与 `ctxdate:` 都不是合法 ISO，
+`_parse_query_window` / `_normalize_temporal` 在 LoCoMo 评测中
+实质全程空转。`mindforge/bench/dates.py` 现严格解析
+ISO / `8 May, 2023` / `May 8, 2023`；runner 锚点取组内最晚合法
+日期，backend 的 `ctxdate:` 统一 ISO。
+
+**口径**：v6.8.8 三个错题池中 276 条有金标证据的题；与评测管线
+同源的入库 tags + ctxwin=2；证据文本同时接受原始相对时间表述与
+日期归一化后的表述（否则度量的是措辞而不是证据）。「全证据」=
+该题全部金标证据都进入 answerer 上下文。
+
+| 桶（错题池） | n | k=30 底座 | 装配层（2× 预算） | k=60 纯底座（参照） |
+|---|---|---|---|---|
+| multi-hop | 142 | 34.5% | **55.6%** | 62.7% |
+| temporal | 82 | 74.4% | **84.1%** | 85.4% |
+| open-domain | 52 | 50.0% | **67.3%** | 65.4% |
+| 合计 | 276 | 49.3% | **66.3%** | 69.9% |
+
+- 对 k=30 底座 **47 题新增全证据命中 / 0 题回退**；任证据命中率
+  90.1%/82.9%/69.2% → 96.5%/91.5%/84.6%。
+- **这是证据召回，不是判分分数**。本轮环境没有 LLM API key，
+  判分未重跑；最新判分仍是 §2.11 的 75.83%。不把 66.3% 与
+  75.8% 混写，也不宣称 79–81%。
+- **诚实边界**：纯 k=60 底座在多跳上仍高于装配层（62.7% vs
+  55.6%），合计高 3.6pt。装配层的价值是用按桶路由换回大部分
+  加大 k 的收益，并在 open-domain 超过 k=60（67.3% vs 65.4%）；
+  它不是「免费超过加大 k」。若把组装质量本身做上去，还需要
+  多跳聚合层的进一步工作。
+
+复现（需要 locomo10.json；装配后端按类别路由，无需改数据）：
+
+```bash
+MindForge-bench run --backend mindforge-assembly --dataset locomo \
+    --data locomo10.json --k 30 --expand-context 2 --json assembly.json
+# 官方 LoCoMo-Refined 提交（1,382 问子集）：
+MindForge-bench export assembly.json --format locomo-refined \
+    --questions questions.jsonl --out predictions.jsonl
+```
+
 ## 3. 和 mem0 怎么比：口径不同，不硬比
 
 mem0 官方公布的 LoCoMo 成绩为 **92.5**（2026-04 发布的 token-efficient 算法，平均 6,956 tokens/查询；见其官方评测页与博客）。这个数字**不能**和上表的 58.4% 直接比大小，因为口径至少差在三处：
@@ -412,7 +469,7 @@ mem0 官方公布的 LoCoMo 成绩为 **92.5**（2026-04 发布的 token-efficie
 
 - **零依赖模式只有三路检索**（TF-IDF + FTS5 + Fuzzy）：换措辞的语义查询可能召回不到。装 `.[embedding]` 才有向量路，六路融合才完整。README 的"六路混合检索"不是零依赖模式的默认能力。
 - **单机定位**：无横向扩展路径；>10^5 条 / TF-IDF 降级模式 ~700MB 进程内存需另行评估。
-- **LoCoMo 弱项如实挂着**：multi-hop 12.1%、open-domain 13.5%——组装层聚合与查询拆解是已命名的改进目标，不是已解决项；证据召回分析（第 2.5 节）给出各弱项的确定性上界与主因归位。
+- **LoCoMo 弱项如实挂着**：判分口径 multi-hop 49.6%、open-domain 43.8%（§2.11）；装配层（v6.9.0）把同桶确定性证据召回从 34.5%/50.0% 提到 55.6%/67.3%，但判分未重跑，且纯 k=60 底座在多跳仍更高（62.7%）——组装质量本身仍是已命名的改进目标，不是已解决项；证据召回分析（第 2.5 节、第 2.12 节）给出各弱项的确定性上界与主因归位。
 - **加密边界**：正文静态加密，派生索引默认不加密（可选开关见 `docs/ADR-001-derived-data-encryption.md`）。
 - **没有可公开讲的企业客户**：商业模式尚未成形，不做客户案例包装。
 - 融合权重为小样本调参（非标准 RRF），校准 tracked as M3；`search --explain` 可查每条结果的逐路得分。
@@ -421,6 +478,7 @@ mem0 官方公布的 LoCoMo 成绩为 **92.5**（2026-04 发布的 token-efficie
 
 - **Reproducible case**: 300 client records with unique contract IDs, 50 random ID queries, zero-dependency mode — **50/50 top-1 hits**, p50 2.52 ms (`python examples/contract_lookup_demo.py --json`, fixed seed).
 - **LoCoMo full suite** (1,986 questions, LLM judge ≥9/10): 24.2% bare-context baseline → 51.5% first report (dual-judge) → 58.4% after v6.5.12 retrieval fixes → **64.6%** with v5 generation prompt + k=30 retrieval → **71.3%** with the semantic-equivalence judge → **73.6%** with the calendar-equivalence judge → **74.6%** with question-shape-gated self-refine under the same judge → **75.0%** with inference-aware refine on inference-shaped questions (v6.8.6, differential protocol on 47 gated questions, 9 rescues / 0 reversals; open-domain 32.3%→41.7%; adversarial 80.5% intact) → **75.8%** with refusal rescue on non-adversarial refusal drafts (v6.8.8, differential protocol on 128 gated refusals, 16 rescues / 0 reversals; temporal 71.3%→74.1%, open-domain 41.7%→43.8%; adversarial 80.5% bit-identical — every non-adversarial refusal is a wrong answer, so reversal risk is structurally zero). Category labels corrected in v6.8.1 (1↔2 were swapped).
+- **v6.9.0 assembly layer (deterministic, no LLM)**: bench routes weak buckets to product capabilities — multi-hop → `search_chain`, temporal → new `search_temporal` (bi-temporal filtering + time-anchor iteration), open-domain → `search_broad`; strong buckets keep plain search. Base candidates are preserved in order and assembly only fills the remaining budget, so zero regressions vs the k=30 base is structural. Also fixed the LoCoMo date-anchor root cause: `"1:56 pm on 8 May, 2023"` was truncated by `[:10]` into an unparseable string, so temporal normalization never fired; dates now parse to strict ISO. All-evidence recall on the 276 wrong-pool questions with gold evidence: **49.3% → 66.3%** (multi-hop 34.5→55.6, temporal 74.4→84.1, open-domain 50.0→67.3; 47 gains / 0 regressions). Honest boundary: a plain k=60 base still leads multi-hop (62.7%) and by 3.6pt overall — assembly recovers most of the larger-k gain via routing, it is not a free win. No judge rerun this round (no LLM key); the latest judged score remains **75.83%**. `MindForge-bench export --format locomo-refined` now emits the official submission JSONL.
 - **75% feasibility (v6.8.1)**: deterministic evidence-recall harness (no LLM) shows the all-evidence containment ceiling reaches **85.7% at k=30** (real categories 91-98%); judged-score conversion is now the bottleneck (0.62-0.77). Six prompt iterations, two diversity-selection strategies, and two verification-pass designs were tested: prompt-only tuning plateaus (points move between categories — anti-refusal gains cancel against adversarial-trap collapse), same-k diversity selection is net-zero, and fragment-level verification cannot separate traps from derived answers. The semantic-equivalence judge recovered the near-miss pool (+6.7pt); the calendar-equivalence judge recovered the relational-date pool (+2.3pt, 46 rescues / 0 reversals). Question-shape-gated self-refine (v6.8.3) keeps the multi-hop gain with the temporal damage zone gated to zero on smoke; its full-suite effect is confirmed at **+1.0pt** (74.57% vs 73.57% on identical preds, 60 rescues / 1 reversal — exactly matching smoke); structured date-table refuted (answer-shape drift on fuzzy relational gold — the temporal gap is judge-protocol, not generation-side). The inference-aware refine (v6.8.6) crossed 75% by re-licensing inference on would/might/could-shaped questions (open-domain false refusals were the largest fixable cluster; adversarial untouched at 80.5%). The refusal-rescue pass (v6.8.8) resolves the expression-shape disease: fragments state facts in relative time ("last night", "for 3 years now") while carrying [session date] prefixes — the rescue prompt resolves relative time against fragment dates (a two-step structured variant scored worse, +10 vs +16, and was rejected wholesale). Remaining levers: multi-hop assembly over ~70 blocks (142 wrongs), single-hop evidence-present answer errors (114), non-inference open-domain questions (54), and the adversarial protocol tension (87, unsolved system-side).
 - **vs mem0**: mem0's published 92.5 uses a different protocol (~300-question subset, full product pipeline, hosted optimizations). We do not claim a like-for-like win or loss. `mindforge.bench` accepts any `BaseBackend` implementation — run everything under one protocol and publish the result, including ours losing.
 - **Known weaknesses stay listed**: 3-path retrieval in zero-dependency mode, single-machine bounds, multi-hop 49.3% / open-domain 41.7% on LoCoMo (calendar-judge + gated-refine + inference-aware protocol; release protocol: 12.1% / 13.5%), no public enterprise customers yet.

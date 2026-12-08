@@ -4,9 +4,9 @@
 
 **AI Agent 的终身记忆库，就在本地一个文件里。** 今晚关掉你的 Agent，明天它还记得你的名字、你的偏好、你的项目。正文静态加密、毫秒级召回、不需要任何云账号。
 
-**硬实力数字，不是下载量：** 1726 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+**硬实力数字，不是下载量：** 1759 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
-> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.8.9：没有团队，没有融资，1726 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.0：没有团队，没有融资，1759 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨** · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -14,7 +14,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.8.9-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.0-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -132,7 +132,7 @@ MindForge stats
 
 ## 最新动态
 
-- **v6.8.9 — 全面修 bug 审计：0 发现**（2026-12-08）。全仓 compileall、ruff（F/E9/B/PLE 全仓）、bandit `-lll`、SQL f-string AST lint、文档一致性守卫、e2e CLI 16/16、e2e daemon 13/13、pytest 全量 1726 项（1724 passed / 2 skipped，0 failed）。扩展 ruff triage（PLW2901 / PLW0603 / PLW1510 / RUF002）逐一人工复核为有意设计。无行为变更、无 API 变更、无新增契约——仅版本号推进（同 v6.8.5 纯文档版先例）。LoCoMo 维持 75.8%。
+- **v6.9.0 — 装配层：按桶路由检索 + LoCoMo-Refined 导出**（2026-12-08）。评测管线不再在 harness 里重写检索，而是按类别路由到既有产品能力：多跳 → `search_chain`（零 LLM 实体拆解）、时序 → 新增 `search_temporal`（bi-temporal `_fact_current` + 时间锚迭代）、开放域 → `search_broad`；单跳 / 对抗桶保持普通检索。底座候选原序全量保留，装配结果只填补剩余预算——0 回退是构造性的（初版全局按相关度重排实测会把时序证据挤出 top-K，1.0→0.0，已废弃）。修复 LoCoMo 时间锚长期失效的根因：`"1:56 pm on 8 May, 2023"` 这类日期被 `[:10]` 截断成不可解析字符串，`_parse_query_window` / `_normalize_temporal` 从未生效；`mindforge/bench/dates.py` 现统一解析为严格 ISO。新增 `mindforge-bench export --format locomo-refined`，输出官方 `{"qa_id": "conv-26#q0000", "predicted_answer": ...}` JSONL。三个 v6.8.8 错题池（276 条有金标证据，无 LLM）确定性证据召回：全证据 49.3% → **66.3%**（多跳 34.5→55.6、时序 74.4→84.1、开放域 50.0→67.3；47 增 / 0 退）。诚实边界：纯 k=60 底座在多跳仍更高（62.7%），合计领先 3.6pt——装配层是用按桶路由换回大部分加大 k 的收益，不是免费超过 k=60。本轮未重跑判分（环境无 LLM key），最新判分仍为 **75.83%**。33 项新契约，全量 1759 项。默认行为不变。
 - **v6.8.8 — 拒答救援：相对时间换算**（2026-12-07）。错题结构显示：非对抗类的拒答全部是错题（j3 口径 128/128 条 <9——cat1-4 金标不存在 not mentioned），其中 73 条注释证据就在 top-30 检索内。病根是表达形而非证据缺失：片段用相对时间陈述事实（last night / for 3 years now / next Sunday），而每条片段自带 `[会话日期]` 前缀——v5 逐字存在性拒答门宁可拒答也不敢换算。`--refine-rescue` 只对非对抗类的拒答草稿触发（adversarial 金标就是拒答——358 条正确拒答由类别排除在构造上绝不触碰，不依赖提示词自觉），分派救援提示词：相对时间按片段日期换算、两片段日期相减得时长、对方说出的事实按内容归属。差分口径（仅对 128 条门控拒答在 rgate+rinfer 冻结预测之上重生成，双层重判）：j3 **75.03% → 75.83%**（1,506/1,986，**16 回收 / 0 反转**）；j2 72.21% → 73.01%（16 回收 / 0 反转）。反向风险在构造上为零——这 128 题起点全是 0 分。temporal 71.3% → 74.1%、open_domain 41.7% → 43.8%、multihop 49.3% → 49.6%；adversarial 359/446 一位未动。提示词迭代备注：两步法变体得分更低（+10 vs +16）被整体否决——只发一个提示词，只做全量差分。10 项新契约，全量 1726 项；默认行为不变。
 - **v6.8.6 — LoCoMo 75% 达成：推断感知 refine**（2026-12-06）。74.57% 的错题结构显示最大可修簇：open_domain 推断形问题（would / might / could / likely / based on，gold 本身是推断）——v5 的逐字存在性拒答门对它们是结构性伤害（假拒答 45 题、证据在场 21 题）。`--refine-infer` 只对推断形且非时间形的问题触发（只看问题文本、无类别标签；全量覆盖 47/1,986：open_domain 41 / singlehop 3 / adversarial 3），并分派专用推断 refine 提示词——把「片段没有逐字说过」从拒答理由改为推断许可。差分口径（仅对推断门覆盖的 47 问用 shipped 实现离线重生成，其余 1,939 问 preds 不动，双层重判该 47 问）：j3 **74.57% → 75.03%**（1,490/1,986，**9 回收 / 0 反转**）——75% 达成，恰好补齐 9 题缺口；j2 71.60% → 72.21%（12 回收 / 0 反转）。open-domain 32.3% → 41.7%；adversarial 359/446 一分未动（0 反转——门在 adversarial 仅覆盖 3 问，健康拒答 10→10）。同一生成管道判分阶梯：58.4%（发布口径）→ 64.6% → 71.3% → 71.6% → 73.6% → 74.6% → **75.0%**。9 项新契约，全量 1716 项；默认行为不变。
 - **v6.8.5 — LoCoMo 73.6% → 74.6% 终数：门控 refine 全量兑现**（2026-12-06）。纯文档收口版，无代码变更：v6.8.3 的问题形态门控（`--refine-gate`）全量 1,986 问跑完——j2 口径 71.30% → **71.60%**（+0.30pt），j3 日历等价口径重判同一 preds → **74.57%**。同 preds 对照 73.57% → 74.57%：门控 refine 的真实全量效应 **+1.0pt**，与冒烟完全一致。同一生成管道上的判分阶梯：58.4%（发布口径）→ 64.6% → 71.3% → 71.6% → 73.6% → **74.6%**——距 75% 仅 0.43pt（9 题）。逐类目终数：multi-hop 49.3%、temporal 71.3%、single-hop 86.0%、open-domain 32.3%、adversarial 80.5%（60 题回收 / 1 题反转，防线未动）。

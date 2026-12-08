@@ -15,6 +15,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional
 
 from mindforge.bench.metrics import aggregate
+from mindforge.bench.dates import to_iso_date
 
 
 def _env_decl(args: Dict[str, Any], dataset_id: str) -> Dict[str, Any]:
@@ -69,18 +70,27 @@ def run_benchmark(items: List[Dict[str, Any]], backend: Any,
         except TypeError:
             # 远程后端只实现旧协议 add(texts, category) 时降级
             backend.add(turns, category="bench_session")
-        dates = sorted(m.get("date", "") for m in metas if m.get("date"))
-        anchor = (dates[-1][:10] if dates else None)
+        dates = sorted(d for d in
+                       (to_iso_date(m.get("date", "")) or "" for m in metas
+                        if m.get("date")) if d)
+        anchor = (dates[-1] if dates else None)
 
         for it in gitems:
             t0 = time.perf_counter()
             try:
                 chunks = backend.search(it["question"], k,
                                         expand_context=expand_context,
-                                        time_anchor=anchor)
+                                        time_anchor=anchor,
+                                        category=it.get("category", ""))
             except TypeError:
-                # 远程后端只实现旧协议 search(query, k) 时降级
-                chunks = backend.search(it["question"], k)
+                # v6.9.0：旧后端不接收 category 时降级到 v6.8 签名
+                try:
+                    chunks = backend.search(it["question"], k,
+                                            expand_context=expand_context,
+                                            time_anchor=anchor)
+                except TypeError:
+                    # 远程后端只实现旧协议 search(query, k) 时降级
+                    chunks = backend.search(it["question"], k)
             lat_ms = (time.perf_counter() - t0) * 1000
 
             # 检索层指标（must_have 为空的 LoCoMo 类条目记 None）
@@ -109,6 +119,7 @@ def run_benchmark(items: List[Dict[str, Any]], backend: Any,
                 "latency_ms": round(lat_ms, 2),
                 "retrieved": retrieved,
                 "first_hit_rank": first_rank,
+                "pred": pred or "",
                 "pred_preview": (pred or "")[:120],
                 "judge_raw": verdict.get("judge_raw", ""),
             })

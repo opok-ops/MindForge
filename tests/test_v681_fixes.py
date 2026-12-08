@@ -56,7 +56,9 @@ class TestHarnessCalibration(unittest.TestCase):
                 self.assertNotIn("ctxdate:", "|".join(tags))
             else:
                 self.assertIn("day:session_1", tags)
-                self.assertIn("ctxdate:2023-05-07 10:00", tags)
+                # v6.9.0：ctxdate 统一存 ISO 日期（原样 "2023-05-07 10:00"
+                # 会让 _parse_query_window/_normalize_temporal 失效）
+                self.assertIn("ctxdate:2023-05-07", tags)
 
     def test_search_without_metas_unchanged(self):
         # 无 metas（smoke 链路）：不抛异常，正常返回

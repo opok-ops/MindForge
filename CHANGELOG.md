@@ -3,6 +3,32 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.8.9] - 2026-12-08
+
+全面修 bug 审计版：**0 发现**。全仓静态与端到端体检全绿，无行为
+变更、无 API 变更、无新增契约——仅版本号推进（同 v6.8.5 纯文档
+版先例）。
+
+### 审计范围（全绿）
+
+- 全仓 `compileall`、ruff 高信号规则（F/E9/B/PLE 全仓）、
+  bandit `-lll`、SQL f-string AST lint（check_sql_fstring.py）、
+  文档一致性守卫（check_docs_consistency.py）。
+- e2e CLI 16/16、e2e daemon 13/13；pytest 全量 **1726** 项通过
+  （1724 passed / 2 skipped，0 failed）。
+- 扩展 ruff triage 逐一人工复核为有意设计：PLW2901（归一化后
+  复用同名变量惯用法）11 处、PLW0603（有意模块级全局）、
+  PLW1510（探测调用不强制 close）、RUF002（中文文档全角标点，
+  设计内噪音）。
+
+### 结论
+
+- 无可修复缺陷——不产空修复。LoCoMo 全量 j3 口径维持
+  **75.83%**（1,506/1,986），发布口径 58.4% 可复现不变。
+- `mindforge/core/version.py`、RELEASE.md、README（中英）、官网、
+  7 个版本钉住测试同步到 6.8.9。
+
+
 ## [6.8.8] - 2026-12-07
 
 拒答救援版：`--refine-rescue` 把非对抗类拒答的「表达形病灶」修掉

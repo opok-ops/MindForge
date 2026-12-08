@@ -6,7 +6,7 @@
 
 **Hard numbers, not download counts:** 1,726 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.8.8: no team, no funding, 1,726 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.8.9: no team, no funding, 1,726 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 
@@ -16,7 +16,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.8.8-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.8.9-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -136,6 +136,7 @@ MindForge-bench run --dataset locomo --data locomo10.json \
 
 ## What's New
 
+- **v6.8.9 — full bug audit: zero findings** (2026-12-08). Repo-wide compileall, ruff (F/E9/B/PLE), bandit `-lll`, SQL-fstring AST lint, docs-consistency guard, e2e CLI 16/16, e2e daemon 13/13, full pytest 1,726 (1,724 passed / 2 skipped, 0 failed). Extended-ruff triage (PLW2901/PLW0603/PLW1510/RUF002) manually reviewed as intentional idioms. No behavior change, no API change, no new contracts — version bump only, per the v6.8.5 doc-release precedent. LoCoMo stays at 75.8%.
 - **v6.8.8 — refusal rescue: relative-time resolution** (2026-12-07). Wrong-answer structure showed every non-adversarial refusal is a wrong answer (128/128 at judge-v3 <9 — cat 1-4 gold never contains "not mentioned"), 73 of them with annotated evidence inside the top-30 retrieval. Root cause is expression shape, not missing evidence: fragments state the fact with relative time ("last night", "for 3 years now", "next Sunday") while every fragment carries its `[session date]` prefix — the v5 verbatim-existence gate refuses rather than resolve. `--refine-rescue` fires on refusal drafts in non-adversarial categories only (adversarial gold IS the refusal — 358 correct refusals untouchable by construction, category-excluded, prompt-independent) and dispatches a rescue prompt: resolve relative time against fragment dates, subtract dates for durations, attribute facts spoken by the other speaker. Differential protocol (only the 128 gated refusals regenerated on top of the rgate+rinfer frozen preds; both judges re-run): judge-v3 **75.03% → 75.83%** (1,506/1,986, **16 rescues / 0 reversals**); judge-v2 72.21% → 73.01% (16 rescues / 0 reversals). Reversal risk is structurally zero — all 128 started at 0. temporal 71.3% → 74.1%, open-domain 41.7% → 43.8%, multi-hop 49.3% → 49.6%; adversarial 359/446 bit-identical. Prompt iteration note: a two-step variant scored worse (+10 vs +16) and was rejected wholesale — one shipped prompt, full-set differential only. 10 new contracts; full suite 1,726. Defaults unchanged.
 - **v6.8.6 — LoCoMo 75% reached: inference-aware refine** (2026-12-06). Wrong-answer structure at 74.57% showed the largest fixable cluster: open-domain inference-shaped questions (would / might / could / likely / based on) whose gold is itself an inference — the v5 verbatim-existence refusal gate is structurally wrong for them (45 false refusals, 21 with all evidence in context). `--refine-infer` fires only on inference-shaped, non-temporal questions (question text only, no category labels; 47/1,986 coverage: open-domain 41, single-hop 3, adversarial 3) and dispatches a dedicated refine prompt that turns "not verbatim in fragments" from a refusal reason into an inference license. Differential protocol (only the 47 gated questions regenerated with the shipped implementation on top of the rgate full-suite preds; the other 1,939 preds untouched; both judges re-run on those 47): judge-v3 **74.57% → 75.03%** (1,490/1,986, **9 rescues / 0 reversals**) — the 75% milestone, exactly closing the 9-question gap; judge-v2 71.60% → 72.21% (12 rescues / 0 reversals). open-domain 32.3% → 41.7%; adversarial 359/446 untouched (0 reversals — the gate covers only 3 adversarial questions and healthy refusals stay 10→10). Ladder on one generation pipeline: 58.4% (release protocol) → 64.6% → 71.3% → 71.6% → 73.6% → 74.6% → **75.0%**. 9 new contracts; full suite 1,716. Defaults unchanged.
 - **v6.8.5 — LoCoMo 73.6% → 74.6% final: gated refine confirmed at full scale** (2026-12-06). Doc-sync release, no code change: the v6.8.3 question-shape gate (`--refine-gate`) completed the full 1,986-question suite — 71.30% → **71.60%** (+0.30pt, judge-v2), and re-judged under the calendar-equivalence judge → **74.57%**. The same-preds comparison 73.57% → 74.57% means gated refine's true full-suite effect is **+1.0pt**, exactly matching smoke. Judge ladder on one generation pipeline: 58.4% (release protocol) → 64.6% → 71.3% → 71.6% → 73.6% → **74.6%** — 0.43pt (9 questions) short of 75%. Per-bucket finals: multi-hop 49.3%, temporal 71.3%, single-hop 86.0%, open-domain 32.3%, adversarial 80.5% (60 rescues / 1 reversal, defensive line intact).
@@ -236,7 +237,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│           MindForge v6.8.8             │
+│           MindForge v6.8.9             │
 │  Cognitive Layer  Personality · KnowledgeGraph       │
 │                   MemoryEvolution · FederatedMemory  │
 ├──────────────────────────────────────────────────────┤

@@ -3,6 +3,39 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.2] - 2026-12-08
+
+全面 bug 审计版：消灭「静默错误结果」与「抛栈」两类缺陷，统一输入校验
+与错误出口。默认行为（正常输入下的结果）不变。
+
+- **主 CLI 数值参数全线校验**：SQLite 把负数 LIMIT 当成"不限"、负数
+  OFFSET 当成 0——`list --limit -5` 曾静默返回全部行并打印
+  `使用 --offset -5 查看更多`，`tags --top -5` 静默丢掉统计，
+  `search --limit -3` 直接抛 ValueError 栈。126 处
+  `--limit/--offset/--top/--count/--days/--port` 等 argparse 入口统一改为
+  `_positive_int` / `_non_negative_int` 校验；`--port` 限 1–65535。
+- **bench CLI 校验与错误出口**：`--k 0` 曾静默产出 0% 报告、`--k -5` 抛栈；
+  `--dataset locomo` 缺 `--data`、`--judge llm` 缺 key、报告缺失/损坏、
+  `report` 读失败等全部改为可读错误 + 退出码 2。judge/answerer 先于
+  backend 构造，失败不再泄漏 backend。
+- **bench export 防空提交**：报告缺 `records` / 非对象 / records 非数组、
+  `--questions` 文件损坏或解析不出 qa_id 时显式报错（此前静默写出 0 条
+  预测且退出码 0）；导出 0 条预测现在按失败处理。
+- **JSON 导入结构校验**：`import_json` 对非对象顶层、缺 `memories` 数组、
+  `memories` 非数组、JSON 损坏显式报 ValueError（此前分别静默导入 0 条或
+  抛 AttributeError）；`import` / `import-json` / `import-csv` CLI 入口
+  改为可读错误。
+- **REST / MCP 边界夹取**：`/api/skills*`、`/api/experience/cases`、
+  `/api/evolution/history`、`/api/follow-ups*`、`/api/graph` depth 与
+  `min_cluster_size` / `max_nags` / `max_tokens`，以及 MCP 三处裸
+  `int(args.get("limit"))`，统一走 `_safe_int` 夹取（此前负数会进入
+  SQLite 变成"不限"）。
+- **端点协议校验**：LLM 判官/生成器与三个嵌入 HTTP 后端的 base URL 限定
+  http(s)，避免 urllib 支持的 `file://` 等协议被配置误用。
+- 清理 3 处测试未用导入（ruff F401）。
+- 新增 44 项契约测试（`tests/test_v692_input_validation.py`）；全量
+  **1803** 项通过（1800 passed / 3 skipped）。正常输入下的行为不变。
+
 ## [6.9.1] - 2026-12-08
 
 文案诚实性与发版面同步（纯文档/字符串，无行为变更）。

@@ -1013,18 +1013,12 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 if not query:
                     self._send_json({"error": "Missing 'query' param"}, 400)
                     return
-                try:
-                    limit = int(qs.get("limit", ["5"])[0] or 5)
-                except ValueError:
-                    limit = 5
+                limit = _safe_int(qs.get("limit", ["5"])[0] or 5, default=5)
                 self._send_json({"query": query,
                                  "skills": self.mindforge.skill_match(
                                      query, limit=limit, actor=self._extract_actor(qs))})
             elif path == "/api/skills":
-                try:
-                    limit = int(qs.get("limit", ["50"])[0] or 50)
-                except ValueError:
-                    limit = 50
+                limit = _safe_int(qs.get("limit", ["50"])[0] or 50, default=50)
                 self._send_json({"skills": self.mindforge.skill_list(
                     limit=limit, actor=self._extract_actor(qs))})
             elif path == "/api/skills/render":
@@ -1044,10 +1038,7 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     return
                 self._send_json({"name": name, "rendered": out})
             elif path == "/api/experience/cases":
-                try:
-                    limit = int(qs.get("limit", ["20"])[0] or 20)
-                except ValueError:
-                    limit = 20
+                limit = _safe_int(qs.get("limit", ["20"])[0] or 20, default=20)
                 self._send_json({"cases": self.mindforge.skill_cases(
                     limit=limit, outcome=qs.get("outcome", [""])[0],
                     actor=self._extract_actor(qs))})
@@ -1060,10 +1051,8 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 if not entity:
                     self._send_json({"error": "Missing 'entity' param"}, 400)
                     return
-                try:
-                    depth = int(qs.get("depth", ["2"])[0] or 2)
-                except ValueError:
-                    depth = 2
+                depth = _safe_int(qs.get("depth", ["2"])[0] or 2, default=2,
+                                  min_val=1, max_val=10)
                 self._send_json({"entity": entity, "depth": depth,
                                  "related": self.mindforge.graph_related(
                                      entity, depth=depth, actor=self._extract_actor(qs),
@@ -1113,10 +1102,7 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 if not mid:
                     self._send_json({"error": "Missing 'memory_id' param"}, 400)
                     return
-                try:
-                    limit = int(qs.get("limit", ["50"])[0] or 50)
-                except (ValueError, TypeError):
-                    limit = 50
+                limit = _safe_int(qs.get("limit", ["50"])[0] or 50, default=50)
                 actor = self._extract_actor(qs)
                 session_id = qs.get("session", [""])[0] or ""
                 self._send_json({"memory_id": mid,
@@ -1146,20 +1132,14 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     mid, actor=actor, session_id=session_id))
             elif path == "/api/follow-ups/due":
                 # v6.0.0 功能 8：到期跟进
-                try:
-                    limit = int(qs.get("limit", ["20"])[0] or 20)
-                except (ValueError, TypeError):
-                    limit = 20
+                limit = _safe_int(qs.get("limit", ["20"])[0] or 20, default=20)
                 actor = self._extract_actor(qs)
                 session_id = qs.get("session", [""])[0] or ""
                 self._send_json({"due": self.mindforge.follow_up_due(
                     limit=limit, actor=actor, session_id=session_id)})
             elif path == "/api/follow-ups":
                 # v6.0.0 功能 8：跟进列表
-                try:
-                    limit = int(qs.get("limit", ["50"])[0] or 50)
-                except (ValueError, TypeError):
-                    limit = 50
+                limit = _safe_int(qs.get("limit", ["50"])[0] or 50, default=50)
                 include_resolved = qs.get("include_resolved", ["false"])[0].lower() == "true"
                 actor = self._extract_actor(qs)
                 session_id = qs.get("session", [""])[0] or ""
@@ -1313,7 +1293,7 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 # 与同文件其他端点的 400 口径不一致，错误日志也无上下文。
                 try:
                     threshold = float(body.get("threshold", 0.75))
-                    min_cluster_size = int(body.get("min_cluster_size", 3))
+                    min_cluster_size = max(1, int(body.get("min_cluster_size", 3)))
                 except (TypeError, ValueError):
                     self._send_json(
                         {"error": "'threshold' must be a number and "
@@ -1383,10 +1363,7 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     return
                 self._send_json(case, 201)
             elif path == "/api/skills/distill":
-                try:
-                    mc = int(body.get("min_cluster_size", 2) or 2)
-                except (ValueError, TypeError):
-                    mc = 2
+                mc = _safe_int(body.get("min_cluster_size", 2) or 2, default=2)
                 actor = self._extract_actor({})
                 session_id = str(body.get("session_id", "") or "")
                 self._send_json({"status": "ok",
@@ -1587,10 +1564,7 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     interval = float(body.get("interval_hours", 24.0) or 24.0)
                 except (ValueError, TypeError):
                     interval = 24.0
-                try:
-                    max_nags = int(body.get("max_nags", 3) or 3)
-                except (ValueError, TypeError):
-                    max_nags = 3
+                max_nags = _safe_int(body.get("max_nags", 3) or 3, default=3)
                 actor = self._extract_actor({})
                 session_id = str(body.get("session_id", "") or "")
                 self._send_json(self.mindforge.follow_up_nag(
@@ -1641,10 +1615,8 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 if not isinstance(mids, list) or not mids:
                     self._send_json({"error": "Missing 'memory_ids' array field"}, 400)
                     return
-                try:
-                    max_tokens = int(body.get("max_tokens", 2000))
-                except (ValueError, TypeError):
-                    max_tokens = 2000
+                max_tokens = _safe_int(body.get("max_tokens", 2000),
+                                        default=2000, max_val=1000000)
                 actor = self._extract_actor({})
                 session_id = str(body.get("session_id", "") or "")
                 self._send_json(self.mindforge.memory_preview.distill_context(

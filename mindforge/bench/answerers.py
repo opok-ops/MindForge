@@ -24,6 +24,13 @@ GEN_PROMPT = """基于以下记忆片段回答问题。只给出简洁的最终�
 答案："""
 
 
+def _require_http_url(url: str) -> str:
+    """只接受 http(s) 端点，避免 urllib 支持的 file:// 等协议被误用。"""
+    if not url.startswith(("http://", "https://")):
+        raise ValueError(f"接口地址必须以 http:// 或 https:// 开头：{url!r}")
+    return url
+
+
 class BaseAnswerer(Protocol):
     name: str
 
@@ -74,7 +81,8 @@ class OpenAICompatAnswerer:
                  model: str = "deepseek-chat", max_tokens: int = 400,
                  retries: int = 3) -> None:
         self._key = api_key
-        self._url = base_url.rstrip("/") + "/chat/completions"
+        self._url = _require_http_url(
+            base_url.rstrip("/") + "/chat/completions")
         self._model = model
         self._max_tokens = max_tokens
         self._retries = retries

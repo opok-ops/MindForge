@@ -4,9 +4,9 @@
 
 **AI Agent 的终身记忆库，就在本地一个文件里。** 今晚关掉你的 Agent，明天它还记得你的名字、你的偏好、你的项目。正文静态加密、毫秒级召回、不需要任何云账号。
 
-**硬实力数字，不是下载量：** 1759 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+**硬实力数字，不是下载量：** 1803 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
-> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.1：没有团队，没有融资，1759 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.2：没有团队，没有融资，1803 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨** · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -14,7 +14,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.1-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.2-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -132,6 +132,7 @@ MindForge stats
 
 ## 最新动态
 
+- **v6.9.2 — 全面 bug 审计：消灭"静默错误结果"与"抛栈"**（2026-12-08）。SQLite 把负数 LIMIT 当成"不限"、负数 OFFSET 当成 0——`list --limit -5` 曾静默返回全部行并打印 `使用 --offset -5 查看更多`，`tags --top -5` 静默丢掉统计，`search --limit -3` 直接抛 ValueError 栈。126 处数值型 CLI 入口（`--limit/--offset/--top/--count/--days/--port` 等）统一在 argparse 边界校验，`--port` 限 1–65535。bench CLI 校验 `--k/--convs/--expand-context/--assembly-*`，缺 `--data`、缺判官 key、报告缺失/损坏一律改为可读错误 + 退出码 2；`mindforge-bench export` 拒绝写空提交（缺 `records`、报告或 `--questions` 损坏此前会静默写出 0 条预测且退出码 0）。`import_json` 对非对象 JSON、缺/非数组 `memories`、JSON 损坏显式报错（此前静默导入 0 条或抛 AttributeError）；REST 层 `limit/depth/min_cluster_size/max_nags/max_tokens` 统一走 `_safe_int` 夹取，MCP 去掉三处裸 `int(args.get("limit"))`，LLM/嵌入端点限定 http(s) 防 `file://` 误配。新增 44 项契约测试，全量 **1803** 项（1800 passed / 3 skipped）。正常输入下行为不变。
 - **v6.9.1 — 文案诚实性：重排是启发式，不是神经 cross-encoder**（2026-12-08）。纯文档补丁，无行为变更。5 ms 的 "Cross-Encoder Rerank" 一直是零依赖多特征启发式（token / 短语 / n-gram / 词距先验）——`CrossEncoderReranker` 不加载任何 transformer 权重。表格改为 "+启发式重排"，并加脚注说明神经重排属于可选 `[embedding]` 路径、不在该表内；官网 / CLI / MCP / Facade 文案同步。同时合入 6.9.0 后的审计修正：`CITATION.cff` 同步 6.9.1、路线图覆盖 v6.4–v6.9、`BASELINE.md` 标注为 2026-12-03 冻结快照、`REPO_EXPOSURE` 刷新为 1,759 项 / 75.83%。打包复核：wheel 仅含 `mindforge/*` 与 `MindForge.py` 垫片；`import mindforge` 129 ms，不拉任何重型可选依赖。全量 1759 项。
 - **v6.9.0 — 装配层：按桶路由检索 + LoCoMo-Refined 导出**（2026-12-08）。评测管线不再在 harness 里重写检索，而是按类别路由到既有产品能力：多跳 → `search_chain`（零 LLM 实体拆解）、时序 → 新增 `search_temporal`（bi-temporal `_fact_current` + 时间锚迭代）、开放域 → `search_broad`；单跳 / 对抗桶保持普通检索。底座候选原序全量保留，装配结果只填补剩余预算——0 回退是构造性的（初版全局按相关度重排实测会把时序证据挤出 top-K，1.0→0.0，已废弃）。修复 LoCoMo 时间锚长期失效的根因：`"1:56 pm on 8 May, 2023"` 这类日期被 `[:10]` 截断成不可解析字符串，`_parse_query_window` / `_normalize_temporal` 从未生效；`mindforge/bench/dates.py` 现统一解析为严格 ISO。新增 `mindforge-bench export --format locomo-refined`，输出官方 `{"qa_id": "conv-26#q0000", "predicted_answer": ...}` JSONL。三个 v6.8.8 错题池（276 条有金标证据，无 LLM）确定性证据召回：全证据 49.3% → **66.3%**（多跳 34.5→55.6、时序 74.4→84.1、开放域 50.0→67.3；47 增 / 0 退）。诚实边界：纯 k=60 底座在多跳仍更高（62.7%），合计领先 3.6pt——装配层是用按桶路由换回大部分加大 k 的收益，不是免费超过 k=60。本轮未重跑判分（环境无 LLM key），最新判分仍为 **75.83%**。33 项新契约，全量 1759 项。默认行为不变。
 - **v6.8.8 — 拒答救援：相对时间换算**（2026-12-07）。错题结构显示：非对抗类的拒答全部是错题（j3 口径 128/128 条 <9——cat1-4 金标不存在 not mentioned），其中 73 条注释证据就在 top-30 检索内。病根是表达形而非证据缺失：片段用相对时间陈述事实（last night / for 3 years now / next Sunday），而每条片段自带 `[会话日期]` 前缀——v5 逐字存在性拒答门宁可拒答也不敢换算。`--refine-rescue` 只对非对抗类的拒答草稿触发（adversarial 金标就是拒答——358 条正确拒答由类别排除在构造上绝不触碰，不依赖提示词自觉），分派救援提示词：相对时间按片段日期换算、两片段日期相减得时长、对方说出的事实按内容归属。差分口径（仅对 128 条门控拒答在 rgate+rinfer 冻结预测之上重生成，双层重判）：j3 **75.03% → 75.83%**（1,506/1,986，**16 回收 / 0 反转**）；j2 72.21% → 73.01%（16 回收 / 0 反转）。反向风险在构造上为零——这 128 题起点全是 0 分。temporal 71.3% → 74.1%、open_domain 41.7% → 43.8%、multihop 49.3% → 49.6%；adversarial 359/446 一位未动。提示词迭代备注：两步法变体得分更低（+10 vs +16）被整体否决——只发一个提示词，只做全量差分。10 项新契约，全量 1726 项；默认行为不变。
@@ -321,6 +322,7 @@ memory:
 - [x] **v6.0** — 多 Agent 记忆空间与 6G AI 记忆预览均由实验性端口升级为正式支持能力，并同步落地八项 Agent 工作流功能（2026-10-31 发布）
 - [x] **v6.1 – v6.3** — 信任与质量：检索可解释性（`search --explain`）、doctor 数据自愈、GDPR 全量擦除、审计增长治理、可复现基准（2026-11-05 发布）
 - [x] **v6.4 – v6.9** — 度量与发版工程：搜索 p50 降至 3.0 ms（v6.4.9）、六路检索与 GDPR/安全修复包（v6.6.0）、标准化 `mindforge.bench` 套件（v6.7.0）、本地 dashboard 与一键集成（v6.8.1）、LoCoMo 判分阶梯 58.4% → 75.83%（含拒答救援，v6.8.2–v6.8.8），以及带 `locomo-refined` 导出的 v6.9.0 评测装配层（2026-12-08 发布）
+- [ ] **v7.0** — 判官 90% 冲刺（诚实分阶段）：v6.10 检索上限（bench 接入 embedding 路径、chain 二跳、k/预算扫描——全部可无 LLM key 验证）、v6.11 答案质量（相对时间 prompt、开放域生成式 answerer、对抗桶存在性门校准）、v7.0 全量重判；可行性测算与逐桶错题预算见 [docs/V7_ROADMAP.md](docs/V7_ROADMAP.md)
 - [ ] 向量数据库后端（Qdrant / Chroma）
 - [ ] Web UI 仪表盘
 - [ ] 插件生态

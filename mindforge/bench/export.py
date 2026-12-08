@@ -33,14 +33,21 @@ def qid_to_qa_id(qid: str) -> Optional[str]:
 
 def _load_json_report(path: str) -> Dict[str, Any]:
     with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
+        report = json.load(f)
+    if not isinstance(report, dict):
+        raise ValueError(f"报告不是 JSON 对象：{path}")
+    return report
 
 
 def _iter_records(report: Dict[str, Any]) -> Iterable[Dict[str, Any]]:
     recs = report.get("records")
-    if recs is None and "aggregate" in report:
-        raise ValueError("报告缺少 records（仅聚合结果无法导出逐题预测）")
-    return recs or []
+    if recs is None:
+        if "aggregate" in report:
+            raise ValueError("报告缺少 records（仅聚合结果无法导出逐题预测）")
+        raise ValueError("报告缺少 records 字段，无法导出逐题预测")
+    if not isinstance(recs, list):
+        raise ValueError("报告的 records 不是数组，无法导出逐题预测")
+    return recs
 
 
 def export_locomo_refined(report_path: str, out_path: str,
@@ -66,17 +73,24 @@ def export_locomo_refined(report_path: str, out_path: str,
     if questions_path:
         valid_qa_ids = set()
         with open(questions_path, "r", encoding="utf-8") as f:
-            for line in f:
+            for lineno, line in enumerate(f, 1):
                 line = line.strip()
                 if not line:
                     continue
                 try:
                     row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+                except json.JSONDecodeError as e:
+                    raise ValueError(
+                        f"{questions_path} 第 {lineno} 行不是合法 JSON：{e}"
+                    ) from e
+                if not isinstance(row, dict):
+                    raise ValueError(
+                        f"{questions_path} 第 {lineno} 行不是 JSON 对象")
                 qa_id = row.get("qa_id")
                 if qa_id:
                     valid_qa_ids.add(str(qa_id))
+        if not valid_qa_ids:
+            raise ValueError(f"{questions_path} 未解析出任何 qa_id")
 
     rows: List[Tuple[str, int, str]] = []
     stats = {"written": 0, "skipped_invalid_qid": 0,

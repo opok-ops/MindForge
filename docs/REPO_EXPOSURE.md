@@ -79,10 +79,10 @@
 ## 4. 内容复用（一鱼多吃）
 
 - [ ] **Show HN**：LAUNCH.md 第 3 节已备好标题与正文，发帖时间选
-      美东周二–周四上午；发布前把文中数字核对到当版（v6.9.1 起为 1,759）。
+      美东周二–周四上午；发布前把文中数字核对到当版（v6.9.2 起为 1,803）。
 - [ ] **Reddit**：r/LocalLLaMA 与 r/Python 各一帖（LAUNCH.md 第 4 节文案）。
 - [ ] **知乎/掘金**：把 docs/BENCHMARKS.md 改写成《我给 AI Agent 写了个
-      记忆系统：从 0 到 1759 项测试》长文——中文搜索流量主要在知乎。
+      记忆系统：从 0 到 1803 项测试》长文——中文搜索流量主要在知乎。
 - [ ] **抖音/小红书**：60 秒 demo 命令即脚本——录屏演示
       `pip install && MindForge demo`，封面放「你的 AI 会记得你」。
 
@@ -104,13 +104,17 @@
 | 搜索命中 | Insights → Traffic → GitHub search | topics 挂满后观察 2 周 |
 | Community Standards | Insights → Community | 全绿 |
 
-## 7. 当前版本资产（v6.9.1，2026-12-08）
+## 7. 当前版本资产（v6.9.2，2026-12-08）
 
 - 头号卖点：`MindForge dashboard`（浏览器里看见记忆）+ `MindForge demo`（60 秒正反馈）
-- 硬数字：**1,759 tests** · 100k 条 p50 3.0 ms · 单文件 98 MB · LoCoMo **75.83%**（1,506/1,986，j3 口径）
+- 硬数字：**1,803 tests** · 100k 条 p50 3.0 ms · 单文件 98 MB · LoCoMo **75.83%**（1,506/1,986，j3 口径）
 - v6.9 新增传播点：**评测装配层**——按桶路由到产品既有能力（多跳 `search_chain` / 时序
   `search_temporal` / 开放域 `search_broad`），在 276 道有金标证据的错题上确定性全证据召回
   49.3% → **66.3%**（47 增 / 0 退）；修复 LoCoMo 日期锚长期失效的根因；新增
   `mindforge-bench export --format locomo-refined`。诚实边界：纯 k=60 底座整体仍高 3.6pt，
   判分未重跑（仍 75.83%）——不包装成免费胜利。
+- v6.9.2 传播点：**全面 bug 审计**——126 处数值 CLI 入口边界校验（负数 LIMIT
+  在 SQLite 里是"不限"，此前 `list --limit -5` 静默返回全部行）、bench export
+  拒绝写空提交、REST/MCP 参数夹取、LLM/嵌入端点限定 http(s)。44 项新契约，
+  全量 1,803 项；正常输入下行为不变。
 - 一句话：你的 Agent 会记得你上个月说过什么，也不会拿三个月前就作废的事糊弄你。

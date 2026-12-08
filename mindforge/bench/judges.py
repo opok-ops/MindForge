@@ -34,6 +34,13 @@ JUDGE_PROMPT = """你是评测判官。根据金标准答案给系统生成的�
 LLM_ERROR = "__LLM_ERROR__"
 
 
+def _require_http_url(url: str) -> str:
+    """只接受 http(s) 端点，避免 urllib 支持的 file:// 等协议被误用。"""
+    if not url.startswith(("http://", "https://")):
+        raise ValueError(f"接口地址必须以 http:// 或 https:// 开头：{url!r}")
+    return url
+
+
 class BaseJudge(Protocol):
     name: str
 
@@ -109,7 +116,8 @@ class LLMJudge:
                  model: str = "deepseek-chat", max_tokens: int = 16,
                  retries: int = 5) -> None:
         self._key = api_key
-        self._url = base_url.rstrip("/") + "/chat/completions"
+        self._url = _require_http_url(
+            base_url.rstrip("/") + "/chat/completions")
         self._model = model
         self._max_tokens = max_tokens
         self._retries = retries

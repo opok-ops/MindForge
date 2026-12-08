@@ -36,6 +36,26 @@ def _pick_key(cli_val: Optional[str]) -> Optional[str]:
             or os.environ.get("OPENAI_API_KEY"))
 
 
+def _int_arg(minimum: Optional[int] = None):
+    """argparse type：整数，且不小于 ``minimum``（None 表示不限）。"""
+    def _parse(value: str) -> int:
+        try:
+            ivalue = int(value)
+        except (TypeError, ValueError):
+            raise argparse.ArgumentTypeError(
+                f"需要整数，收到 {value!r}") from None
+        if minimum is not None and ivalue < minimum:
+            raise argparse.ArgumentTypeError(f"需要 >= {minimum} 的整数，收到 {ivalue}")
+        return ivalue
+    return _parse
+
+
+def _fail(msg: str) -> int:
+    """统一的输入错误出口：可读信息 + 退出码 2，不抛栈。"""
+    print(f"MindForge-bench: {msg}", file=sys.stderr, flush=True)
+    return 2
+
+
 def _print_progress(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
@@ -46,7 +66,7 @@ def cmd_run(argv: List[str]) -> int:
                    choices=["smoke", "locomo"])
     p.add_argument("--data", default=None,
                    help="locomo10.json 路径（--dataset locomo 时必填）")
-    p.add_argument("--convs", type=int, default=None,
+    p.add_argument("--convs", type=_int_arg(1), default=None,
                    help="LoCoMo 取前 N 个会话（默认全部 10 个）")
     p.add_argument("--backend", default="mindforge",
                    choices=sorted(BACKEND_REGISTRY))
@@ -60,24 +80,45 @@ def cmd_run(argv: List[str]) -> int:
     p.add_argument("--answerer-api-key", default=None)
     p.add_argument("--answerer-base-url", default=None)
     p.add_argument("--answerer-model", default=None)
-    p.add_argument("--k", type=int, default=5)
-    p.add_argument("--expand-context", type=int, default=0, dest="expand_context",
+    p.add_argument("--k", type=_int_arg(1), default=5)
+    p.add_argument("--expand-context", type=_int_arg(0), default=0,
+                   dest="expand_context",
                    help="上下文窗口扩展半径（LoCoMo 全量口径用 2）")
-    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--seed", type=_int_arg(), default=42)
     p.add_argument("--encrypted", action="store_true",
                    help="MindForge 后端启用端侧加密")
-    p.add_argument("--assembly-budget-multiplier", type=int, default=2,
+    p.add_argument("--assembly-budget-multiplier", type=_int_arg(1), default=2,
                    dest="assembly_budget_multiplier",
                    help="装配层弱桶（多跳/时序/开放域）检索预算倍数（默认 2）")
-    p.add_argument("--assembly-max-budget", type=int, default=60,
+    p.add_argument("--assembly-max-budget", type=_int_arg(1), default=60,
                    dest="assembly_max_budget",
                    help="装配层单问检索预算上限（默认 60）")
     p.add_argument("--json", default=None, help="报告输出路径")
     args = p.parse_args(argv)
 
-    items = load_dataset(args.dataset, data_path=args.data,
-                         convs=args.convs)
+    if args.dataset == "locomo" and not args.data:
+        return _fail("--dataset locomo 需要 --data 指向 locomo10.json")
+
+    try:
+        items = load_dataset(args.dataset, data_path=args.data,
+                             convs=args.convs)
+    except (OSError, ValueError) as e:
+        return _fail(f"数据集加载失败：{e}")
     _print_progress(f"数据集 {args.dataset}: {len(items)} 问")
+
+    try:
+        judge = build_judge(
+            args.judge,
+            api_key=_pick_key(args.judge_api_key),
+            judge_base_url=args.judge_base_url,
+            judge_model=args.judge_model)
+        answerer = build_answerer(
+            args.answerer,
+            api_key=_pick_key(args.answerer_api_key),
+            base_url=args.answerer_base_url,
+            model=args.answerer_model)
+    except ValueError as e:
+        return _fail(str(e))
 
     backend_cls = BACKEND_REGISTRY[args.backend]
     backend_kwargs = {"encrypted": args.encrypted}
@@ -85,17 +126,12 @@ def cmd_run(argv: List[str]) -> int:
         backend_kwargs.update(
             budget_multiplier=args.assembly_budget_multiplier,
             max_budget=args.assembly_max_budget)
-    backend = backend_cls(**backend_kwargs)
-    judge = build_judge(
-        args.judge,
-        api_key=_pick_key(args.judge_api_key),
-        judge_base_url=args.judge_base_url,
-        judge_model=args.judge_model)
-    answerer = build_answerer(
-        args.answerer,
-        api_key=_pick_key(args.answerer_api_key),
-        base_url=args.answerer_base_url,
-        model=args.answerer_model)
+    try:
+        backend = backend_cls(**backend_kwargs)
+    except (OSError, ValueError) as e:
+        judge.close()
+        answerer.close()
+        return _fail(f"后端初始化失败：{e}")
 
     try:
         report = run_benchmark(
@@ -113,8 +149,11 @@ def cmd_run(argv: List[str]) -> int:
         answerer.close()
 
     if args.json:
-        with open(args.json, "w", encoding="utf-8") as f:
-            json.dump(report, f, ensure_ascii=False, indent=1)
+        try:
+            with open(args.json, "w", encoding="utf-8") as f:
+                json.dump(report, f, ensure_ascii=False, indent=1)
+        except OSError as e:
+            return _fail(f"报告写入失败：{e}")
         _print_progress(f"报告已写入 {args.json}")
     else:
         print(json.dumps(report["aggregate"], ensure_ascii=False, indent=1))
@@ -138,10 +177,15 @@ def cmd_export(argv: List[str]) -> int:
 
     from mindforge.bench.export import export_locomo_refined
     out = args.out or "predictions.jsonl"
-    stats = export_locomo_refined(
-        args.report, out, questions_path=args.questions,
-        allow_preview=args.allow_preview)
+    try:
+        stats = export_locomo_refined(
+            args.report, out, questions_path=args.questions,
+            allow_preview=args.allow_preview)
+    except (OSError, ValueError) as e:
+        return _fail(f"导出失败：{e}")
     _print_progress(f"导出 {out}: {json.dumps(stats, ensure_ascii=False)}")
+    if not stats.get("written"):
+        return _fail("导出 0 条预测（检查报告 records / pred 与 --questions 过滤）")
     return 0
 
 
@@ -151,10 +195,16 @@ def cmd_report(argv: List[str]) -> int:
     p.add_argument("--out", default=None, help="Markdown 输出路径")
     args = p.parse_args(argv)
 
-    md = aggregate_markdown(args.runs)
+    try:
+        md = aggregate_markdown(args.runs)
+    except (OSError, ValueError) as e:
+        return _fail(f"评测报告读取失败：{e}")
     if args.out:
-        with open(args.out, "w", encoding="utf-8") as f:
-            f.write(md)
+        try:
+            with open(args.out, "w", encoding="utf-8") as f:
+                f.write(md)
+        except OSError as e:
+            return _fail(f"对比表写入失败：{e}")
         _print_progress(f"对比表已写入 {args.out}")
     else:
         print(md)

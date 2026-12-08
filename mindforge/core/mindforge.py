@@ -2974,11 +2974,22 @@ class MindForge:
         # v5.2.9 安全加固：防止路径遍历 + 文件大小限制
         path = _safe_path(input_path, must_exist=True, allowed_exts={".json"}, max_size=500 * 1024 * 1024)
 
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"JSON 解析失败（{path}）：{e}") from e
+
+        # v6.9.2：结构校验——此前非对象/缺 memories 的文件会静默导入 0 条或抛 AttributeError
+        if not isinstance(data, dict):
+            raise ValueError(f"JSON 顶层必须是对象（包含 memories 数组）：{path}")
+        if "memories" not in data:
+            raise ValueError(f"JSON 缺少 memories 数组：{path}")
 
         # v5.2.9 安全加固：限制 memories 数组最大长度，防止 OOM
         memories_raw = data.get("memories", [])
+        if not isinstance(memories_raw, list):
+            raise ValueError(f"memories 必须是数组：{path}")
         if len(memories_raw) > 100000:
             raise ValueError(f"记忆条数过多（{len(memories_raw)} 条，上限 100000），请分批导入")
 

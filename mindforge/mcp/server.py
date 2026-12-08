@@ -1957,7 +1957,8 @@ def h_memory_evolution_history(mf, args):
     try:
         return {"ok": True, "memory_id": args["memory_id"],
                 "evolutions": mf.list_evolutions(
-                    args["memory_id"], limit=int(args.get("limit", 50) or 50),
+                    args["memory_id"],
+                    limit=_safe_int(args.get("limit", 50) or 50, 50, 1, 500),
                     actor=_caller(args),
                     session_id=str(args.get("session_id") or ""))}
     except (ValueError, TypeError) as e:
@@ -2176,7 +2177,7 @@ def h_space_memories(mf, args):
     try:
         return {"ok": True, **mf.multi_agent.list_space_memories(
             space_ref=args["space"], actor=actor,
-            limit=int(args.get("limit", 50) or 50))}
+            limit=_safe_int(args.get("limit", 50) or 50, 50, 1, 500))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}
 
@@ -2298,7 +2299,8 @@ def h_skill_match(mf, args):
     try:
         return {"ok": True, "query": args["query"],
                 "skills": mf.skill_match(str(args["query"]),
-                                          limit=int(args.get("limit", 5) or 5),
+                                          limit=_safe_int(
+                                              args.get("limit", 5) or 5, 5, 1, 50),
                                           actor=_caller(args))}
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": _safe_error_msg(e)}

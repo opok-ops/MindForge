@@ -160,6 +160,40 @@ def c(text: str, color: str) -> str:
     return f"{COLORS.get(color, '')}{text}{COLORS['reset']}"
 
 
+def _int_arg(minimum: int = 1):
+    """argparse type：整数且 >= minimum。
+
+    v6.9.2：SQLite 把负数 LIMIT 当成“不限”、负数 OFFSET 当成 0，CLI 曾因此
+    静默返回全部行并打印出 “--offset -5” 这类无意义提示；统一在入口拒绝。
+    """
+    def _parse(value: str) -> int:
+        try:
+            ivalue = int(value)
+        except (TypeError, ValueError):
+            raise argparse.ArgumentTypeError(
+                f"需要整数，收到 {value!r}") from None
+        if ivalue < minimum:
+            raise argparse.ArgumentTypeError(
+                f"需要 >= {minimum} 的整数，收到 {ivalue}")
+        return ivalue
+    return _parse
+
+
+def _positive_int(value: str) -> int:
+    return _int_arg(1)(value)
+
+
+def _port_int(value: str) -> int:
+    port = _positive_int(value)
+    if port > 65535:
+        raise argparse.ArgumentTypeError(f"端口需在 1-65535 之间，收到 {port}")
+    return port
+
+
+def _non_negative_int(value: str) -> int:
+    return _int_arg(0)(value)
+
+
 def format_time(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
 
@@ -2578,11 +2612,16 @@ def cmd_import(args):
         cm.close()
         return 1
 
-    stats = cm.import_json(
-        input_path=str(input_path),
-        skip_duplicates=not args.force,
-        target_layer=target_layer,
-    )
+    try:
+        stats = cm.import_json(
+            input_path=str(input_path),
+            skip_duplicates=not args.force,
+            target_layer=target_layer,
+        )
+    except (ValueError, OSError) as e:
+        print(c(f"❌ 导入失败: {e}", "red"))
+        cm.close()
+        return 1
 
     print(c("📥 导入完成", "bold"))
     print("=" * 40)
@@ -3968,7 +4007,7 @@ def main(argv=None):
 
     p_search = sub.add_parser("search", help="搜索记忆", parents=[json_parser])
     p_search.add_argument("query", help="搜索查询")
-    p_search.add_argument("--limit", type=int, default=10, help="最大结果数")
+    p_search.add_argument("--limit", type=_positive_int, default=10, help="最大结果数")
     p_search.add_argument("--category", "-c", help="分类筛选")
     p_search.add_argument("--agent", default="", help="Agent ID")
     p_search.add_argument("--session", default="", help="会话 ID")
@@ -3994,8 +4033,8 @@ def main(argv=None):
     )
     p_list.add_argument("--after", help="创建时间之后 (YYYY-MM-DD 或 ISO 格式)")
     p_list.add_argument("--before", help="创建时间之前 (YYYY-MM-DD 或 ISO 格式)")
-    p_list.add_argument("--limit", type=int, default=50, help="数量限制")
-    p_list.add_argument("--offset", type=int, default=0, help="偏移量")
+    p_list.add_argument("--limit", type=_positive_int, default=50, help="数量限制")
+    p_list.add_argument("--offset", type=_non_negative_int, default=0, help="偏移量")
     p_list.add_argument(
         "--sort",
         "-s",
@@ -4104,7 +4143,7 @@ def main(argv=None):
         "--ts", type=float, default=None, help="Unix 时间戳（默认=当前时间）"
     )
     p_valid_at.add_argument("--category", "-c", help="分类筛选")
-    p_valid_at.add_argument("--limit", type=int, default=50, help="数量限制")
+    p_valid_at.add_argument("--limit", type=_positive_int, default=50, help="数量限制")
     p_valid_at.add_argument("--agent", default="", help="Agent ID")
     p_valid_at.add_argument("--session", default="", help="会话 ID")
 
@@ -4216,16 +4255,16 @@ def main(argv=None):
     p_audit = sub.add_parser("audit", help="查看审计日志（v5.1.1 补全）")
     p_audit.add_argument("--id", help="限定记忆 ID")
     p_audit.add_argument("--actor", help="限定操作者")
-    p_audit.add_argument("--limit", type=int, default=100, help="数量限制")
+    p_audit.add_argument("--limit", type=_positive_int, default=100, help="数量限制")
 
     p_recent = sub.add_parser("recent", help="最近添加的记忆（v5.1.1 新增）")
-    p_recent.add_argument("--hours", type=int, default=24, help="最近 N 小时，默认 24")
-    p_recent.add_argument("--limit", type=int, default=20, help="数量限制")
-    p_recent.add_argument("--offset", type=int, default=0, help="偏移量")
+    p_recent.add_argument("--hours", type=_positive_int, default=24, help="最近 N 小时，默认 24")
+    p_recent.add_argument("--limit", type=_positive_int, default=20, help="数量限制")
+    p_recent.add_argument("--offset", type=_non_negative_int, default=0, help="偏移量")
 
     p_trash = sub.add_parser("trash", help="查看回收站（v5.1.1 新增）")
-    p_trash.add_argument("--limit", type=int, default=50, help="数量限制")
-    p_trash.add_argument("--offset", type=int, default=0, help="偏移量")
+    p_trash.add_argument("--limit", type=_positive_int, default=50, help="数量限制")
+    p_trash.add_argument("--offset", type=_non_negative_int, default=0, help="偏移量")
 
     p_restore = sub.add_parser("restore", help="从回收站恢复记忆（v5.1.1 新增）")
     p_restore.add_argument("id", help="记忆 ID")
@@ -4248,7 +4287,7 @@ def main(argv=None):
     p_compress.add_argument("--dry-run", action="store_true",
                             help="只报告将压缩的簇，不写入")
     p_compress.add_argument("--category", help="限定类别")
-    p_compress.add_argument("--min-cluster-size", type=int, default=3,
+    p_compress.add_argument("--min-cluster-size", type=_positive_int, default=3,
                             help="最小簇大小（默认 3）")
 
     sub.add_parser(
@@ -4265,7 +4304,7 @@ def main(argv=None):
     )
     p_adaptive.add_argument("query", help="搜索查询")
     p_adaptive.add_argument("--session", default="cli", help="会话 ID")
-    p_adaptive.add_argument("--limit", type=int, default=10, help="最大结果数")
+    p_adaptive.add_argument("--limit", type=_positive_int, default=10, help="最大结果数")
 
     p_daemon = sub.add_parser(
         "daemon", help="常驻守护进程：行式 JSON over stdio，毫秒级调用（v6.4.0）"
@@ -4306,8 +4345,8 @@ def main(argv=None):
     p_tag_search.add_argument("tag", help="标签名称")
     p_tag_search.add_argument("--category", "-c", help="分类筛选")
     p_tag_search.add_argument("--layer", "-l", help="层级筛选")
-    p_tag_search.add_argument("--limit", type=int, default=50, help="数量限制")
-    p_tag_search.add_argument("--offset", type=int, default=0, help="偏移量")
+    p_tag_search.add_argument("--limit", type=_positive_int, default=50, help="数量限制")
+    p_tag_search.add_argument("--offset", type=_non_negative_int, default=0, help="偏移量")
 
     p_dedup = sub.add_parser("deduplicate", help="记忆去重（v5.0.4 新增）")
     p_dedup.add_argument("--category", "-c", help="限定分类")
@@ -4366,7 +4405,7 @@ def main(argv=None):
     p_rekey.add_argument("--new-password", help="新密码（不传则交互输入）")
     p_rekey.add_argument(
         "--iterations",
-        type=int,
+        type=_positive_int,
         default=None,
         help="新的 PBKDF2 迭代次数（默认使用当前推荐值 600,000）",
     )
@@ -4448,7 +4487,7 @@ def main(argv=None):
         help="归档强度阈值（覆盖策略默认值，0.0-1.0）",
     )
     p_gc.add_argument(
-        "--purge-after-days", type=int, help="归档保留天数（覆盖策略默认值）"
+        "--purge-after-days", type=_positive_int, help="归档保留天数（覆盖策略默认值）"
     )
 
     sub.add_parser("analyze", help="记忆深度分析（v5.0.8 新增）")
@@ -4546,22 +4585,22 @@ def main(argv=None):
     p_merge.add_argument("--dry-run", action="store_true", help="仅预览，不执行")
 
     p_remind = sub.add_parser("remind", help="遗忘提醒（v5.1.5 新增）")
-    p_remind.add_argument("--count", type=int, default=10, help="提醒数量")
+    p_remind.add_argument("--count", type=_positive_int, default=10, help="提醒数量")
     p_remind.add_argument("--threshold", type=float, default=0.5, help="遗忘分数阈值")
 
     p_tags = sub.add_parser("tags", help="标签管理（v5.1.6 新增）")
     p_tags.add_argument("--list", action="store_true", help="列出所有标签")
-    p_tags.add_argument("--top", type=int, default=20, help="显示前 N 个标签")
+    p_tags.add_argument("--top", type=_positive_int, default=20, help="显示前 N 个标签")
 
     p_cats = sub.add_parser("cats", help="分类统计（v5.1.6 新增）")
-    p_cats.add_argument("--top", type=int, default=20, help="显示前 N 个分类")
+    p_cats.add_argument("--top", type=_positive_int, default=20, help="显示前 N 个分类")
 
     p_timeline = sub.add_parser("timeline", help="时间线视图（v5.1.6 新增）")
-    p_timeline.add_argument("--days", type=int, default=30, help="查看最近 N 天")
+    p_timeline.add_argument("--days", type=_positive_int, default=30, help="查看最近 N 天")
     p_timeline.add_argument("--category", help="按分类筛选")
 
     p_top = sub.add_parser("top", help="热门记忆（v5.1.6 新增）")
-    p_top.add_argument("--count", type=int, default=10, help="显示数量")
+    p_top.add_argument("--count", type=_positive_int, default=10, help="显示数量")
     p_top.add_argument(
         "--by",
         default="access_count",
@@ -4570,7 +4609,7 @@ def main(argv=None):
     )
 
     p_random = sub.add_parser("random", help="随机闪卡复习（v5.1.7 新增）")
-    p_random.add_argument("--count", "-n", type=int, default=1, help="随机记忆数量")
+    p_random.add_argument("--count", "-n", type=_positive_int, default=1, help="随机记忆数量")
     p_random.add_argument("--category", "-c", help="按分类筛选")
 
     p_rename_tag = sub.add_parser("rename-tag", help="重命名标签（v5.1.7 新增）")
@@ -4612,7 +4651,7 @@ def main(argv=None):
     p_find.add_argument("--starred", action="store_true", help="仅收藏")
     p_find.add_argument("--after", type=float, help="起始时间戳")
     p_find.add_argument("--before", type=float, help="截止时间戳")
-    p_find.add_argument("--limit", "-n", type=int, help="结果数量限制")
+    p_find.add_argument("--limit", "-n", type=_positive_int, help="结果数量限制")
 
     p_export_excel = sub.add_parser(
         "export-excel", help="导出记忆为 Excel（v5.1.9 新增）"
@@ -4661,7 +4700,7 @@ def main(argv=None):
     p_fuzzy_search.add_argument("--category", "-c", help="按分类筛选")
     p_fuzzy_search.add_argument("--layer", "-l", help="按层级筛选")
     p_fuzzy_search.add_argument(
-        "--limit", "-n", type=int, default=20, help="结果数量限制"
+        "--limit", "-n", type=_positive_int, default=20, help="结果数量限制"
     )
     p_fuzzy_search.add_argument(
         "--threshold", "-t", type=float, default=0.3, help="相似度阈值"
@@ -4674,7 +4713,7 @@ def main(argv=None):
         "search-history", help="查看搜索历史（v5.2.0 新增）"
     )
     p_search_history.add_argument(
-        "--limit", "-n", type=int, default=20, help="显示数量"
+        "--limit", "-n", type=_positive_int, default=20, help="显示数量"
     )
 
     p_batch_add_tags = sub.add_parser(
@@ -4720,7 +4759,7 @@ def main(argv=None):
         "db-clean-backups", help="清理旧备份（v5.2.0 新增）"
     )
     p_db_clean_backups.add_argument("--dir", default="./data/backups", help="备份目录")
-    p_db_clean_backups.add_argument("--keep", type=int, default=10, help="保留数量")
+    p_db_clean_backups.add_argument("--keep", type=_non_negative_int, default=10, help="保留数量")
     p_db_clean_backups.add_argument("--force", action="store_true", help="跳过确认")
 
     # ===== AI 短剧记忆模块（v5.2.1 新增）=====
@@ -4744,7 +4783,7 @@ def main(argv=None):
         ],
         help="短剧类型",
     )
-    p_drama_add.add_argument("--episodes", "-e", type=int, default=0, help="总集数")
+    p_drama_add.add_argument("--episodes", "-e", type=_non_negative_int, default=0, help="总集数")
     p_drama_add.add_argument(
         "--status",
         "-s",
@@ -4763,8 +4802,8 @@ def main(argv=None):
     p_drama_list.add_argument("--status", "-s", help="按状态筛选")
     p_drama_list.add_argument("--platform", help="按平台筛选")
     p_drama_list.add_argument("--min-rating", type=float, default=0.0, help="最低评分")
-    p_drama_list.add_argument("--limit", type=int, default=50, help="数量限制")
-    p_drama_list.add_argument("--offset", type=int, default=0, help="偏移量")
+    p_drama_list.add_argument("--limit", type=_positive_int, default=50, help="数量限制")
+    p_drama_list.add_argument("--offset", type=_non_negative_int, default=0, help="偏移量")
     p_drama_list.add_argument(
         "--sort",
         default="updated_at",
@@ -4797,8 +4836,8 @@ def main(argv=None):
         ],
         help="新类型",
     )
-    p_drama_update.add_argument("--episodes", "-e", type=int, help="总集数")
-    p_drama_update.add_argument("--current", type=int, help="当前看到第几集")
+    p_drama_update.add_argument("--episodes", "-e", type=_non_negative_int, help="总集数")
+    p_drama_update.add_argument("--current", type=_non_negative_int, help="当前看到第几集")
     p_drama_update.add_argument(
         "--status",
         "-s",
@@ -4844,7 +4883,7 @@ def main(argv=None):
         "--min-rating", type=float, default=7.0, help="最低评分"
     )
     p_drama_recommend.add_argument(
-        "--limit", "-n", type=int, default=5, help="推荐数量"
+        "--limit", "-n", type=_positive_int, default=5, help="推荐数量"
     )
     p_drama_recommend.add_argument("--exclude", nargs="+", help="排除的短剧 ID")
 
@@ -4882,7 +4921,7 @@ def main(argv=None):
         "--min-rating", "-r", type=float, default=0.0, help="最低评分（0-10，默认 0）"
     )
     p_drama_stars.add_argument(
-        "--limit", "-n", type=int, default=50, help="返回数量（默认 50）"
+        "--limit", "-n", type=_positive_int, default=50, help="返回数量（默认 50）"
     )
 
     p_scene_list_lines = sub.add_parser(
@@ -4890,10 +4929,10 @@ def main(argv=None):
     )
     p_scene_list_lines.add_argument("scene_id", help="场次 ID")
     p_scene_list_lines.add_argument(
-        "--limit", "-n", type=int, default=500, help="数量限制（默认 500）"
+        "--limit", "-n", type=_positive_int, default=500, help="数量限制（默认 500）"
     )
     p_scene_list_lines.add_argument(
-        "--offset", "-o", type=int, default=0, help="偏移量"
+        "--offset", "-o", type=_non_negative_int, default=0, help="偏移量"
     )
 
     p_char_list_lines = sub.add_parser(
@@ -4904,9 +4943,9 @@ def main(argv=None):
         "--drama-id", default=None, help="可选：仅列出此短剧下的台词"
     )
     p_char_list_lines.add_argument(
-        "--limit", "-n", type=int, default=500, help="数量限制（默认 500）"
+        "--limit", "-n", type=_positive_int, default=500, help="数量限制（默认 500）"
     )
-    p_char_list_lines.add_argument("--offset", "-o", type=int, default=0, help="偏移量")
+    p_char_list_lines.add_argument("--offset", "-o", type=_non_negative_int, default=0, help="偏移量")
 
     # ===== v5.3.0 AI 短剧增强 =====
 
@@ -4918,7 +4957,7 @@ def main(argv=None):
     p_line_random.add_argument("--char-id", "-c", default=None, help="限定角色 ID")
     p_line_random.add_argument("--classic", action="store_true", help="仅经典台词")
     p_line_random.add_argument(
-        "--count", "-n", type=int, default=1, help="抽取数量（默认 1，上限 100）"
+        "--count", "-n", type=_positive_int, default=1, help="抽取数量（默认 1，上限 100）"
     )
 
     p_char_profile = sub.add_parser("char-profile", help="角色画像分析（v5.3.0 新增）")
@@ -4933,7 +4972,7 @@ def main(argv=None):
     p_line_add.add_argument("--char-id", default="", help="角色 ID")
     p_line_add.add_argument("--scene-id", default="", help="场次 ID")
     p_line_add.add_argument("--context", default="", help="上下文")
-    p_line_add.add_argument("--episode", "-e", type=int, default=0, help="集数")
+    p_line_add.add_argument("--episode", "-e", type=_non_negative_int, default=0, help="集数")
     p_line_add.add_argument("--timestamp", default="", help="时间戳")
     p_line_add.add_argument("--classic", action="store_true", help="标记为经典台词")
     p_line_add.add_argument("--tags", "-t", nargs="+", help="标签")
@@ -4945,9 +4984,9 @@ def main(argv=None):
     p_line_list.add_argument(
         "--classic", action="store_true", default=None, help="仅经典台词"
     )
-    p_line_list.add_argument("--episode", type=int, help="集数")
-    p_line_list.add_argument("--limit", type=int, default=100, help="数量限制")
-    p_line_list.add_argument("--offset", type=int, default=0, help="偏移量")
+    p_line_list.add_argument("--episode", type=_non_negative_int, help="集数")
+    p_line_list.add_argument("--limit", type=_positive_int, default=100, help="数量限制")
+    p_line_list.add_argument("--offset", type=_non_negative_int, default=0, help="偏移量")
 
     p_line_search = sub.add_parser("line-search", help="搜索台词（v5.2.1 新增）")
     p_line_search.add_argument("query", help="搜索关键词")
@@ -4955,11 +4994,11 @@ def main(argv=None):
     p_line_search.add_argument(
         "--classic-only", action="store_true", help="仅搜索经典台词"
     )
-    p_line_search.add_argument("--limit", type=int, default=20, help="数量限制")
+    p_line_search.add_argument("--limit", type=_positive_int, default=20, help="数量限制")
 
     p_line_classic = sub.add_parser("line-classic", help="经典台词（v5.2.1 新增）")
     p_line_classic.add_argument("--drama-id", help="限定短剧 ID")
-    p_line_classic.add_argument("--limit", type=int, default=20, help="数量限制")
+    p_line_classic.add_argument("--limit", type=_positive_int, default=20, help="数量限制")
 
     p_line_update = sub.add_parser("line-update", help="更新台词（v5.2.1 新增）")
     p_line_update.add_argument("id", help="台词 ID")
@@ -4994,8 +5033,8 @@ def main(argv=None):
     p_char_list = sub.add_parser("char-list", help="列出短剧角色（v5.2.1 新增）")
     p_char_list.add_argument("--drama-id", help="短剧 ID")
     p_char_list.add_argument("--role", help="按角色定位筛选")
-    p_char_list.add_argument("--limit", type=int, default=100, help="数量限制")
-    p_char_list.add_argument("--offset", type=int, default=0, help="偏移量")
+    p_char_list.add_argument("--limit", type=_positive_int, default=100, help="数量限制")
+    p_char_list.add_argument("--offset", type=_non_negative_int, default=0, help="偏移量")
 
     p_char_get = sub.add_parser("char-get", help="获取角色详情（v5.2.1 新增）")
     p_char_get.add_argument("id", help="角色 ID")
@@ -5021,8 +5060,8 @@ def main(argv=None):
     # 场次相关
     p_scene_add = sub.add_parser("scene-add", help="添加短剧场次（v5.2.1 新增）")
     p_scene_add.add_argument("drama_id", help="短剧 ID")
-    p_scene_add.add_argument("episode", type=int, help="集数")
-    p_scene_add.add_argument("scene_number", type=int, help="场次号")
+    p_scene_add.add_argument("episode", type=_positive_int, help="集数")
+    p_scene_add.add_argument("scene_number", type=_positive_int, help="场次号")
     p_scene_add.add_argument("title", help="场次标题")
     p_scene_add.add_argument("--content", "-c", default="", help="场次内容")
     p_scene_add.add_argument("--location", "-l", default="", help="地点")
@@ -5031,9 +5070,9 @@ def main(argv=None):
 
     p_scene_list = sub.add_parser("scene-list", help="列出短剧场次（v5.2.1 新增）")
     p_scene_list.add_argument("--drama-id", help="短剧 ID")
-    p_scene_list.add_argument("--episode", type=int, help="按集数筛选")
-    p_scene_list.add_argument("--limit", type=int, default=100, help="数量限制")
-    p_scene_list.add_argument("--offset", type=int, default=0, help="偏移量")
+    p_scene_list.add_argument("--episode", type=_non_negative_int, help="按集数筛选")
+    p_scene_list.add_argument("--limit", type=_positive_int, default=100, help="数量限制")
+    p_scene_list.add_argument("--offset", type=_non_negative_int, default=0, help="偏移量")
 
     p_scene_get = sub.add_parser("scene-get", help="获取场次详情（v5.2.1 新增）")
     p_scene_get.add_argument("id", help="场次 ID")
@@ -5059,7 +5098,7 @@ def main(argv=None):
         "graph_action", choices=["stats", "related", "extract", "path"], help="操作"
     )
     p_graph.add_argument("--entity", help="实体名称")
-    p_graph.add_argument("--depth", type=int, default=2, help="深度")
+    p_graph.add_argument("--depth", type=_positive_int, default=2, help="深度")
     p_graph.add_argument("--text", help="要提取的文本")
     p_graph.add_argument("--memory-id", help="从指定记忆 ID 提取入图（v5.7.9）")
     p_graph.add_argument("--from-name", help="路径起点实体（v5.7.9）")
@@ -5080,8 +5119,8 @@ def main(argv=None):
     p_exp.add_argument("--agent", default="", help="Agent ID")
     p_exp.add_argument("--memory-ids", default="", help="逗号分隔来源记忆 ID")
     p_exp.add_argument("--query", help="匹配查询")
-    p_exp.add_argument("--limit", type=int, default=10, help="数量限制")
-    p_exp.add_argument("--min-cluster", type=int, default=2, help="最小聚类数")
+    p_exp.add_argument("--limit", type=_positive_int, default=10, help="数量限制")
+    p_exp.add_argument("--min-cluster", type=_positive_int, default=2, help="最小聚类数")
     p_exp.add_argument("--name", help="技能名")
     p_exp.add_argument("--param", action="append", default=[], help="渲染参数 key=value")
     p_exp.add_argument("--case-id", help="案例 ID")
@@ -5091,7 +5130,7 @@ def main(argv=None):
         "personality_action", choices=["profile", "interests"], help="操作"
     )
     p_personality.add_argument("--user-id", default="default", help="用户 ID")
-    p_personality.add_argument("--limit", type=int, default=10, help="数量限制")
+    p_personality.add_argument("--limit", type=_positive_int, default=10, help="数量限制")
 
     # Agent 记忆统计（v5.2.2 新增）
     p_agent_stats = sub.add_parser("agent-stats", help="Agent 记忆统计（v5.2.2 新增）")
@@ -5099,8 +5138,8 @@ def main(argv=None):
 
     p_agent_list = sub.add_parser("agent-list", help="列出 Agent 的记忆（v5.2.2 新增）")
     p_agent_list.add_argument("agent", help="Agent ID")
-    p_agent_list.add_argument("--limit", "-n", type=int, default=50, help="数量限制")
-    p_agent_list.add_argument("--offset", type=int, default=0, help="偏移量")
+    p_agent_list.add_argument("--limit", "-n", type=_positive_int, default=50, help="数量限制")
+    p_agent_list.add_argument("--offset", type=_non_negative_int, default=0, help="偏移量")
 
     p_evolve = sub.add_parser("evolve", help="记忆演化（v5.2.2 新增）")
     p_evolve.add_argument("--dry-run", action="store_true", help="仅统计不执行")
@@ -5117,7 +5156,7 @@ def main(argv=None):
     )
     p_agent_clean.add_argument("agent", help="Agent ID")
     p_agent_clean.add_argument(
-        "--days", "-d", type=int, default=90, help="清理超过多少天的记忆（默认 90 天）"
+        "--days", "-d", type=_positive_int, default=90, help="清理超过多少天的记忆（默认 90 天）"
     )
     p_agent_clean.add_argument(
         "--max-importance",
@@ -5134,9 +5173,9 @@ def main(argv=None):
     )
     p_agent_memories.add_argument("agent", help="Agent ID")
     p_agent_memories.add_argument(
-        "--limit", "-n", type=int, default=50, help="返回数量（默认 50）"
+        "--limit", "-n", type=_positive_int, default=50, help="返回数量（默认 50）"
     )
-    p_agent_memories.add_argument("--offset", "-o", type=int, default=0, help="偏移量")
+    p_agent_memories.add_argument("--offset", "-o", type=_non_negative_int, default=0, help="偏移量")
     p_agent_memories.add_argument(
         "--format", "-f", choices=["table", "json"], default="table", help="输出格式"
     )
@@ -5150,7 +5189,7 @@ def main(argv=None):
         help="排序维度（默认 count）",
     )
     p_agent_rank.add_argument(
-        "--limit", "-n", type=int, default=20, help="返回数量（默认 20）"
+        "--limit", "-n", type=_positive_int, default=20, help="返回数量（默认 20）"
     )
 
     p_agent_forget = sub.add_parser(
@@ -5160,14 +5199,14 @@ def main(argv=None):
     p_agent_forget.add_argument(
         "--min-score",
         "-s",
-        type=int,
+        type=_positive_int,
         default=30,
         help="质量分数阈值，低于此分数会被遗忘（默认 30，范围 0-100）",
     )
     p_agent_forget.add_argument(
         "--days",
         "-d",
-        type=int,
+        type=_positive_int,
         default=30,
         help="只遗忘超过多少天未更新的记忆（默认 30 天）",
     )
@@ -5212,9 +5251,9 @@ def main(argv=None):
     p_agent_search.add_argument("agent", help="Agent ID")
     p_agent_search.add_argument("keyword", help="搜索关键词")
     p_agent_search.add_argument(
-        "--limit", "-n", type=int, default=50, help="数量限制（1-500）"
+        "--limit", "-n", type=_positive_int, default=50, help="数量限制（1-500）"
     )
-    p_agent_search.add_argument("--offset", type=int, default=0, help="偏移量")
+    p_agent_search.add_argument("--offset", type=_non_negative_int, default=0, help="偏移量")
     p_agent_search.add_argument(
         "--format", "-f", choices=["table", "json"], default="table", help="输出格式"
     )
@@ -5237,9 +5276,9 @@ def main(argv=None):
         "--min-rating", "-r", type=float, default=0.0, help="最低评分（0-10）"
     )
     p_drama_search.add_argument(
-        "--limit", "-n", type=int, default=50, help="数量限制（1-500）"
+        "--limit", "-n", type=_positive_int, default=50, help="数量限制（1-500）"
     )
-    p_drama_search.add_argument("--offset", type=int, default=0, help="偏移量")
+    p_drama_search.add_argument("--offset", type=_non_negative_int, default=0, help="偏移量")
 
     p_char_ranking = sub.add_parser(
         "char-ranking", help="角色台词排行榜（v5.3.1 新增）"
@@ -5253,7 +5292,7 @@ def main(argv=None):
         help="排序维度（lines=总台词数/classic=经典台词数/scenes=出场场次数）",
     )
     p_char_ranking.add_argument(
-        "--limit", "-n", type=int, default=20, help="数量限制（1-100）"
+        "--limit", "-n", type=_positive_int, default=20, help="数量限制（1-100）"
     )
 
     # ===== v5.3.2 新增 Agent 记忆命令 =====
@@ -5262,10 +5301,10 @@ def main(argv=None):
     )
     p_agent_diff.add_argument("agent", help="Agent ID")
     p_agent_diff.add_argument(
-        "--days-a", "-a", type=int, default=7, help="时间段 A 回溯天数（较早）"
+        "--days-a", "-a", type=_positive_int, default=7, help="时间段 A 回溯天数（较早）"
     )
     p_agent_diff.add_argument(
-        "--days-b", "-b", type=int, default=1, help="时间段 B 回溯天数（较近）"
+        "--days-b", "-b", type=_positive_int, default=1, help="时间段 B 回溯天数（较近）"
     )
 
     p_agent_purge = sub.add_parser(
@@ -5281,7 +5320,7 @@ def main(argv=None):
         "drama-progress-update", help="更新短剧观看进度（v5.3.2 新增）"
     )
     p_drama_progress_upd.add_argument("drama", help="短剧 ID")
-    p_drama_progress_upd.add_argument("episode", type=int, help="当前集数（≥1）")
+    p_drama_progress_upd.add_argument("episode", type=_positive_int, help="当前集数（≥1）")
     p_drama_progress_upd.add_argument(
         "--status",
         "-s",
@@ -5309,7 +5348,7 @@ def main(argv=None):
         help="推荐模式（默认 unwatched=优先未看）",
     )
     p_drama_rec2.add_argument(
-        "--limit", "-n", type=int, default=20, help="数量限制（1-200）"
+        "--limit", "-n", type=_positive_int, default=20, help="数量限制（1-200）"
     )
 
     # ===== v5.3.3 新增命令 =====
@@ -5319,7 +5358,7 @@ def main(argv=None):
     )
     p_agent_timeline.add_argument("agent_id", help="Agent ID")
     p_agent_timeline.add_argument(
-        "--days", "-d", type=int, default=30, help="回溯天数（1-365）"
+        "--days", "-d", type=_positive_int, default=30, help="回溯天数（1-365）"
     )
 
     p_agent_heatmap = sub.add_parser(
@@ -5327,7 +5366,7 @@ def main(argv=None):
     )
     p_agent_heatmap.add_argument("agent_id", help="Agent ID")
     p_agent_heatmap.add_argument(
-        "--days", "-d", type=int, default=30, help="回溯天数（1-365）"
+        "--days", "-d", type=_positive_int, default=30, help="回溯天数（1-365）"
     )
 
     p_drama_binge = sub.add_parser("drama-binge", help="追剧统计（v5.3.3 新增）")
@@ -5342,13 +5381,13 @@ def main(argv=None):
     )
     p_agent_sentiment.add_argument("agent", help="Agent ID")
     p_agent_sentiment.add_argument(
-        "--days", "-d", type=int, default=30, help="回溯天数（1-365）"
+        "--days", "-d", type=_positive_int, default=30, help="回溯天数（1-365）"
     )
 
     p_memory_decay = sub.add_parser("memory-decay", help="记忆衰减评分（v5.3.4 新增）")
     p_memory_decay.add_argument("agent", help="Agent ID")
     p_memory_decay.add_argument(
-        "--days", "-d", type=int, default=30, help="回溯天数（1-365）"
+        "--days", "-d", type=_positive_int, default=30, help="回溯天数（1-365）"
     )
 
     # ===== v5.3.4 新增 AI 短剧命令 =====
@@ -5365,16 +5404,16 @@ def main(argv=None):
     p_mem_cluster = sub.add_parser("memory-cluster", help="记忆主题聚类（v5.3.5 新增）")
     p_mem_cluster.add_argument("agent", help="Agent ID")
     p_mem_cluster.add_argument(
-        "--days", "-d", type=int, default=30, help="回溯天数（1-365）"
+        "--days", "-d", type=_positive_int, default=30, help="回溯天数（1-365）"
     )
     p_mem_cluster.add_argument(
-        "--max-clusters", "-k", type=int, default=10, help="最大聚类数（1-50）"
+        "--max-clusters", "-k", type=_positive_int, default=10, help="最大聚类数（1-50）"
     )
 
     p_agent_insight = sub.add_parser("agent-insight", help="Agent 行为洞察（v5.3.5 新增）", parents=[json_parser])
     p_agent_insight.add_argument("agent", help="Agent ID")
     p_agent_insight.add_argument(
-        "--days", "-d", type=int, default=30, help="回溯天数（1-365）"
+        "--days", "-d", type=_positive_int, default=30, help="回溯天数（1-365）"
     )
 
     # ===== v5.3.5 新增 AI 短剧命令 =====
@@ -5383,7 +5422,7 @@ def main(argv=None):
     )
     p_drama_summary.add_argument("drama_id", help="短剧 ID")
     p_drama_summary.add_argument(
-        "--max-length", "-l", type=int, default=500, help="摘要最大字符数（100-2000）"
+        "--max-length", "-l", type=_positive_int, default=500, help="摘要最大字符数（100-2000）"
     )
 
     p_scene_tension = sub.add_parser(
@@ -5391,7 +5430,7 @@ def main(argv=None):
     )
     p_scene_tension.add_argument("drama_id", help="短剧 ID")
     p_scene_tension.add_argument(
-        "--top-k", "-k", type=int, default=10, help="返回 Top-K 高张力场景（1-50）"
+        "--top-k", "-k", type=_positive_int, default=10, help="返回 Top-K 高张力场景（1-50）"
     )
 
     # ===== v5.3.6 新增 Agent 记忆命令 =====
@@ -5399,10 +5438,10 @@ def main(argv=None):
     p_mem_link.add_argument("agent", help="Agent ID")
     p_mem_link.add_argument("memory_id", help="目标记忆 ID")
     p_mem_link.add_argument(
-        "--top-k", "-k", type=int, default=10, help="返回 Top-K 关联记忆（1-50）"
+        "--top-k", "-k", type=_positive_int, default=10, help="返回 Top-K 关联记忆（1-50）"
     )
     p_mem_link.add_argument(
-        "--days", "-d", type=int, default=90, help="回溯窗口天数（1-365）"
+        "--days", "-d", type=_positive_int, default=90, help="回溯窗口天数（1-365）"
     )
 
     p_mem_recall = sub.add_parser(
@@ -5411,17 +5450,17 @@ def main(argv=None):
     p_mem_recall.add_argument("agent", help="Agent ID")
     p_mem_recall.add_argument("query", help="查询文本")
     p_mem_recall.add_argument(
-        "--top-k", "-k", type=int, default=10, help="返回 Top-K 召回记忆（1-50）"
+        "--top-k", "-k", type=_positive_int, default=10, help="返回 Top-K 召回记忆（1-50）"
     )
     p_mem_recall.add_argument(
-        "--days", "-d", type=int, default=180, help="回溯窗口天数（1-365）"
+        "--days", "-d", type=_positive_int, default=180, help="回溯窗口天数（1-365）"
     )
 
     # ===== v5.3.6 新增 AI 短剧命令 =====
     p_drama_pacing = sub.add_parser("drama-pacing", help="剧集节奏分析（v5.3.6 新增）")
     p_drama_pacing.add_argument("drama_id", help="短剧 ID")
     p_drama_pacing.add_argument(
-        "--window", "-w", type=int, default=3, help="滑动窗口大小（场景数 1-10）"
+        "--window", "-w", type=_positive_int, default=3, help="滑动窗口大小（场景数 1-10）"
     )
 
     p_char_inter = sub.add_parser(
@@ -5429,19 +5468,19 @@ def main(argv=None):
     )
     p_char_inter.add_argument("drama_id", help="短剧 ID")
     p_char_inter.add_argument(
-        "--top-k", "-k", type=int, default=15, help="返回 Top-K 互动关系（1-50）"
+        "--top-k", "-k", type=_positive_int, default=15, help="返回 Top-K 互动关系（1-50）"
     )
 
     p_quality = sub.add_parser("quality", help="记忆质量评分（v5.2.2 新增）")
     p_quality.add_argument("memory_id", nargs="?", help="记忆 ID（不指定则批量评分）")
     p_quality.add_argument("--category", "-c", help="批量评分时按分类过滤")
     p_quality.add_argument(
-        "--limit", "-n", type=int, default=100, help="批量评分数量限制"
+        "--limit", "-n", type=_positive_int, default=100, help="批量评分数量限制"
     )
 
     p_similar = sub.add_parser("similar", help="相似度分析（v5.2.2 新增）")
     p_similar.add_argument("memory_id", help="目标记忆 ID")
-    p_similar.add_argument("--limit", "-n", type=int, default=10, help="返回数量")
+    p_similar.add_argument("--limit", "-n", type=_positive_int, default=10, help="返回数量")
     p_similar.add_argument(
         "--min-similarity", "-m", type=float, default=0.3, help="最低相似度阈值（0-1）"
     )
@@ -5456,7 +5495,7 @@ def main(argv=None):
 
     p_note_list = sub.add_parser("note-list", help="列出记忆笔记（v5.2.4 新增）")
     p_note_list.add_argument("memory_id", help="记忆 ID")
-    p_note_list.add_argument("--limit", "-n", type=int, default=50, help="数量限制")
+    p_note_list.add_argument("--limit", "-n", type=_positive_int, default=50, help="数量限制")
 
     p_note_delete = sub.add_parser("note-delete", help="删除笔记（v5.2.4 新增）")
     p_note_delete.add_argument("note_id", help="笔记 ID")
@@ -5487,7 +5526,7 @@ def main(argv=None):
         "template-list", help="列出记忆模板（v5.2.4 新增）"
     )
     p_template_list.add_argument("--category", "-c", help="按分类筛选")
-    p_template_list.add_argument("--limit", "-n", type=int, default=50, help="数量限制")
+    p_template_list.add_argument("--limit", "-n", type=_positive_int, default=50, help="数量限制")
 
     p_template_use = sub.add_parser(
         "template-use", help="使用模板创建记忆（v5.2.4 新增）"
@@ -5540,7 +5579,7 @@ def main(argv=None):
     p_schedule.add_argument(
         "--interval", type=float, default=1.0, help="复习间隔天数（create 时使用）"
     )
-    p_schedule.add_argument("--limit", "-n", type=int, default=20, help="数量限制")
+    p_schedule.add_argument("--limit", "-n", type=_positive_int, default=20, help="数量限制")
 
     p_export = sub.add_parser("export", help="导出记忆")
     p_export.add_argument(
@@ -5565,7 +5604,7 @@ def main(argv=None):
 
     p_timeline = sub.add_parser("timeline-viz", help="记忆时间线可视化（v6.0.0）")
     p_timeline.add_argument("--category", "-c", help="按分类筛选")
-    p_timeline.add_argument("--days", type=int, default=365, help="时间窗口天数")
+    p_timeline.add_argument("--days", type=_positive_int, default=365, help="时间窗口天数")
     p_timeline.add_argument("--json", action="store_true", help="输出 JSON")
 
     p_skill_pack_export = sub.add_parser("skill-pack-export", help="导出技能包（v6.0.0）")
@@ -5582,7 +5621,7 @@ def main(argv=None):
 
     p_evolution_history = sub.add_parser("evolution-history", help="记忆演变历史（v6.0.0）")
     p_evolution_history.add_argument("memory_id", help="记忆 ID")
-    p_evolution_history.add_argument("--limit", type=int, default=50)
+    p_evolution_history.add_argument("--limit", type=_positive_int, default=50)
     p_evolution_history.add_argument("--json", action="store_true", help="输出 JSON")
 
     p_learn_outcome = sub.add_parser("learn-outcome", help="按结果学习的记忆（v6.0.0）")
@@ -5608,7 +5647,7 @@ def main(argv=None):
     p_forget_run.add_argument("--dry-run", action="store_true", help="试运行不归档")
     # v6.1.2：核心一直有 days 参数，但 CLI/MCP 都没暴露，且实现里根本没用它；
     # 本版把 days 做成真正的冷却窗口并接通三层接口。
-    p_forget_run.add_argument("--days", type=int, default=30,
+    p_forget_run.add_argument("--days", type=_positive_int, default=30,
                               help="冷却窗口：创建不足 N 天的记忆不归档，0 = 关闭冷却（默认 30）")
 
     p_follow_up_create = sub.add_parser("follow-up-create", help="登记跟进（v6.0.0）")
@@ -5616,7 +5655,7 @@ def main(argv=None):
     p_follow_up_create.add_argument("--note", default="", help="跟进说明")
 
     p_follow_up_due = sub.add_parser("follow-up-due", help="到期跟进（v6.0.0）")
-    p_follow_up_due.add_argument("--limit", type=int, default=20)
+    p_follow_up_due.add_argument("--limit", type=_positive_int, default=20)
     p_follow_up_due.add_argument("--json", action="store_true", help="输出 JSON")
 
     p_follow_up_resolve = sub.add_parser("follow-up-resolve", help="办结跟进（v6.0.0）")
@@ -5627,13 +5666,13 @@ def main(argv=None):
     p_follow_up_nag.add_argument(
         "--interval", type=float, default=24.0, help="两次催办的最小间隔（小时）")
     p_follow_up_nag.add_argument(
-        "--max-nags", type=int, default=3, help="单条事项催办次数上限")
+        "--max-nags", type=_positive_int, default=3, help="单条事项催办次数上限")
     p_follow_up_nag.add_argument("--json", action="store_true", help="输出 JSON")
 
     sub.add_parser("compliance", help="合规报告")
 
     p_serve = sub.add_parser("serve", help="启动 Web UI 或 REST API")
-    p_serve.add_argument("--port", type=int, default=8080, help="端口")
+    p_serve.add_argument("--port", type=_port_int, default=8080, help="端口")
     p_serve.add_argument(
         "--api", action="store_true", help="启动 REST API 模式（v5.4.6 新增）"
     )
@@ -5655,7 +5694,7 @@ def main(argv=None):
         "dashboard",
         help="启动本地 Web 控制台（只读，浏览器查看/检索记忆，v6.8.0 新增）",
     )
-    p_dash.add_argument("--port", type=int, default=8080, help="端口")
+    p_dash.add_argument("--port", type=_port_int, default=8080, help="端口")
     p_dash.add_argument(
         "--host", default="127.0.0.1",
         help="绑定地址（默认 127.0.0.1；非 localhost 绑定必须设 MINDFORGE_API_KEY）",
@@ -5684,7 +5723,7 @@ def main(argv=None):
 
     p_cleanup = sub.add_parser("cleanup", help="清理过期记忆（v5.1.3 新增）")
     p_cleanup.add_argument(
-        "--hours", type=int, default=24, help="超过 N 小时的记忆将被清理，默认 24"
+        "--hours", type=_positive_int, default=24, help="超过 N 小时的记忆将被清理，默认 24"
     )
     p_cleanup.add_argument(
         "--layer",
@@ -5697,7 +5736,7 @@ def main(argv=None):
     # v5.4.6 新增：归档命令
     p_archive = sub.add_parser("archive", help="自动归档过期记忆（v5.4.6 新增）")
     p_archive.add_argument(
-        "--hours", type=int, default=24, help="超过 N 小时的记忆将被归档"
+        "--hours", type=_positive_int, default=24, help="超过 N 小时的记忆将被归档"
     )
     p_archive.add_argument(
         "--layer",
@@ -5712,7 +5751,7 @@ def main(argv=None):
     )
     p_archived_list.add_argument("--layer", "-l", help="按层级过滤")
     p_archived_list.add_argument("--category", "-c", help="按分类过滤")
-    p_archived_list.add_argument("--limit", "-n", type=int, default=20, help="返回数量")
+    p_archived_list.add_argument("--limit", "-n", type=_positive_int, default=20, help="返回数量")
 
     p_archived_restore = sub.add_parser(
         "archived-restore", help="从归档恢复记忆（v5.4.6 新增）"
@@ -5723,7 +5762,7 @@ def main(argv=None):
         "archived-purge", help="永久删除过期归档记忆（v5.4.6 新增）"
     )
     p_archived_purge.add_argument(
-        "--older-than-days", type=int, default=90, help="归档超过 N 天的永久删除"
+        "--older-than-days", type=_positive_int, default=90, help="归档超过 N 天的永久删除"
     )
 
     # v5.4.6 新增：Obsidian 导出
@@ -5789,14 +5828,14 @@ def main(argv=None):
 
     p_pinned = sub.add_parser("pinned", help="列出所有置顶记忆（v5.2.5 新增）")
     p_pinned.add_argument(
-        "--limit", "-l", type=int, default=50, help="数量限制（默认 50）"
+        "--limit", "-l", type=_positive_int, default=50, help="数量限制（默认 50）"
     )
 
     # ===== 记忆版本历史命令（v5.2.7 新增）=====
     p_history = sub.add_parser("history", help="查看记忆的修改历史（v5.2.7 新增）")
     p_history.add_argument("memory_id", help="记忆 ID")
     p_history.add_argument(
-        "--limit", "-l", type=int, default=50, help="返回版本数量上限"
+        "--limit", "-l", type=_positive_int, default=50, help="返回版本数量上限"
     )
 
     p_rollback = sub.add_parser(
@@ -5885,7 +5924,7 @@ def main(argv=None):
     p_space_memories.add_argument("space", help="空间 ID 或名称")
     p_space_memories.add_argument("--agent", default="cli", help="Agent ID")
     p_space_memories.add_argument(
-        "--limit", "-n", type=int, default=50, help="数量限制"
+        "--limit", "-n", type=_positive_int, default=50, help="数量限制"
     )
 
     p_space_stats = sub.add_parser(
@@ -5928,7 +5967,7 @@ def main(argv=None):
         "memory_ids", nargs="+", help="要蒸馏的记忆 ID 列表"
     )
     p_preview_distill.add_argument(
-        "--max-tokens", "-t", type=int, default=2000, help="Token 预算上限"
+        "--max-tokens", "-t", type=_positive_int, default=2000, help="Token 预算上限"
     )
 
     sub.add_parser(
@@ -5946,7 +5985,7 @@ def main(argv=None):
     )
     p_mem_importance.add_argument("agent", help="Agent ID")
     p_mem_importance.add_argument(
-        "--days", "-d", type=int, default=30, help="回溯窗口天数（1-365）"
+        "--days", "-d", type=_positive_int, default=30, help="回溯窗口天数（1-365）"
     )
 
     p_mem_context = sub.add_parser(
@@ -5955,7 +5994,7 @@ def main(argv=None):
     p_mem_context.add_argument("agent", help="Agent ID")
     p_mem_context.add_argument("query", help="查询文本")
     p_mem_context.add_argument(
-        "--max-tokens", "-t", type=int, default=4000, help="token 预算上限（500-32000）"
+        "--max-tokens", "-t", type=_positive_int, default=4000, help="token 预算上限（500-32000）"
     )
 
     p_agent_emotion = sub.add_parser(
@@ -5963,7 +6002,7 @@ def main(argv=None):
     )
     p_agent_emotion.add_argument("agent", help="Agent ID")
     p_agent_emotion.add_argument(
-        "--days", "-d", type=int, default=30, help="回溯天数（1-365）"
+        "--days", "-d", type=_positive_int, default=30, help="回溯天数（1-365）"
     )
 
     # ===== v5.3.7 新增 AI 短剧命令 =====
@@ -5971,7 +6010,7 @@ def main(argv=None):
         "drama-genre-trend", help="短剧类型趋势分析（v5.3.7 新增）"
     )
     p_genre_trend.add_argument(
-        "--days", "-d", type=int, default=90, help="回溯窗口天数（1-365）"
+        "--days", "-d", type=_positive_int, default=90, help="回溯窗口天数（1-365）"
     )
 
     p_binge_score = sub.add_parser(
@@ -5992,7 +6031,7 @@ def main(argv=None):
     )
     p_mem_reflection.add_argument("agent", help="Agent ID")
     p_mem_reflection.add_argument(
-        "--days", "-d", type=int, default=30, help="回溯窗口天数（1-365）"
+        "--days", "-d", type=_positive_int, default=30, help="回溯窗口天数（1-365）"
     )
 
     p_mem_lineage = sub.add_parser(
@@ -6005,10 +6044,10 @@ def main(argv=None):
     )
     p_mem_reinforce.add_argument("agent", help="Agent ID")
     p_mem_reinforce.add_argument(
-        "--days", "-d", type=int, default=90, help="回溯窗口天数（1-365）"
+        "--days", "-d", type=_positive_int, default=90, help="回溯窗口天数（1-365）"
     )
     p_mem_reinforce.add_argument(
-        "--limit", "-l", type=int, default=10, help="返回候选上限（1-50）"
+        "--limit", "-l", type=_positive_int, default=10, help="返回候选上限（1-50）"
     )
 
     # ===== v5.5.8 新增 memory-diff 命令 =====
@@ -6061,7 +6100,7 @@ def main(argv=None):
         help="效果（默认 allow）",
     )
     p_acl_add.add_argument(
-        "--priority", type=int, default=100, help="优先级（越大越先评估，默认 100）"
+        "--priority", type=_positive_int, default=100, help="优先级（越大越先评估，默认 100）"
     )
     p_acl_add.add_argument(
         "--trust-min",
@@ -6089,7 +6128,7 @@ def main(argv=None):
         "--effect", "-e", default=None, choices=["allow", "deny"], help="按效果过滤"
     )
     p_acl_list.add_argument(
-        "--limit", "-l", type=int, default=200, help="返回上限（默认 200）"
+        "--limit", "-l", type=_positive_int, default=200, help="返回上限（默认 200）"
     )
 
     p_acl_check = sub.add_parser(
@@ -6126,7 +6165,7 @@ def main(argv=None):
         help="按状态过滤",
     )
     p_cfl_list.add_argument(
-        "--limit", "-l", type=int, default=50, help="返回上限（默认 50）"
+        "--limit", "-l", type=_positive_int, default=50, help="返回上限（默认 50）"
     )
 
     p_cfl_resolve = sub.add_parser(
@@ -6154,7 +6193,7 @@ def main(argv=None):
     )
     p_influence_map.add_argument("agent", help="Agent ID")
     p_influence_map.add_argument(
-        "--days", "-d", type=int, default=30, help="回溯天数（1-365）"
+        "--days", "-d", type=_positive_int, default=30, help="回溯天数（1-365）"
     )
 
     p_memory_overlap = sub.add_parser(
@@ -6163,7 +6202,7 @@ def main(argv=None):
     p_memory_overlap.add_argument("agent_a", help="Agent A ID")
     p_memory_overlap.add_argument("agent_b", help="Agent B ID")
     p_memory_overlap.add_argument(
-        "--days", "-d", type=int, default=30, help="回溯天数（1-365）"
+        "--days", "-d", type=_positive_int, default=30, help="回溯天数（1-365）"
     )
 
     p_conflict_graph = sub.add_parser(
@@ -6171,7 +6210,7 @@ def main(argv=None):
     )
     p_conflict_graph.add_argument("agent", help="Agent ID")
     p_conflict_graph.add_argument(
-        "--days", "-d", type=int, default=30, help="回溯天数（1-365）"
+        "--days", "-d", type=_positive_int, default=30, help="回溯天数（1-365）"
     )
 
     # ===== v5.4.3 新增 AI 短剧命令 =====
@@ -6201,7 +6240,7 @@ def main(argv=None):
     )
     p_conflict_scan.add_argument("--category", help="只扫描指定类别")
     p_conflict_scan.add_argument(
-        "--limit", type=int, default=500, help="扫描最多多少条记忆"
+        "--limit", type=_positive_int, default=500, help="扫描最多多少条记忆"
     )
     p_conflict_scan.add_argument(
         "--apply-decay",
@@ -6216,10 +6255,10 @@ def main(argv=None):
     )
     p_skill_extract.add_argument("--category", help="只抽取指定类别")
     p_skill_extract.add_argument(
-        "--limit", type=int, default=2000, help="处理最多多少条记忆"
+        "--limit", type=_positive_int, default=2000, help="处理最多多少条记忆"
     )
     p_skill_extract.add_argument(
-        "--min-cluster", type=int, default=2, help="最小聚类规模（2+）"
+        "--min-cluster", type=_positive_int, default=2, help="最小聚类规模（2+）"
     )
 
     p_rerank_search = sub.add_parser(
@@ -6229,7 +6268,7 @@ def main(argv=None):
     )
     p_rerank_search.add_argument("query", help="查询文本")
     p_rerank_search.add_argument(
-        "--top", type=int, default=10, help="返回 Top N 条（默认 10）"
+        "--top", type=_positive_int, default=10, help="返回 Top N 条（默认 10）"
     )
     p_rerank_search.add_argument(
         "--no-expand", action="store_true", help="关闭查询扩展"
@@ -6251,7 +6290,7 @@ def main(argv=None):
         help='消息条目 "role:内容"，可多次传入',
     )
     p_session_focus.add_argument(
-        "--window", type=int, default=40, help="滑动窗口大小（默认 40）"
+        "--window", type=_positive_int, default=40, help="滑动窗口大小（默认 40）"
     )
     p_session_focus.add_argument(
         "--augment", help="若指定，输出针对该 query 的增强查询"
@@ -6263,7 +6302,7 @@ def main(argv=None):
         help="重建/增量构建嵌入向量（v5.4.5 新增，v5.4.6 增量模式）",
     )
     p_rebuild_emb.add_argument(
-        "--batch-size", "-b", type=int, default=100, help="批量编码大小（默认 100）"
+        "--batch-size", "-b", type=_positive_int, default=100, help="批量编码大小（默认 100）"
     )
     p_rebuild_emb.add_argument(
         "--full", action="store_true", help="全量重建（默认仅处理缺失项）"
@@ -8813,6 +8852,11 @@ def cmd_import_json(args):
         print(c(f"\n❌ JSON 解析失败: {e}", "red"))
         return 1
 
+    if not isinstance(data, dict):
+        print(c("\n❌ JSON 顶层必须是对象（包含 memories 数组）", "red"))
+        cm.close()
+        return 1
+
     # v5.7.3 加密导入：检测加密导出格式并解密
     encrypted_mode = False
     if isinstance(data, dict) and data.get("format") == "mindforge-encrypted-export":
@@ -8860,6 +8904,11 @@ def cmd_import_json(args):
             cm.close()
             return 1
         print(c("\n🔓 加密文件解密成功", "green"))
+
+    if not isinstance(data, dict):
+        print(c("\n❌ 解密后的内容不是对象（缺少 memories 数组）", "red"))
+        cm.close()
+        return 1
 
     memories = data.get("memories", [])
     if not memories:
@@ -8956,12 +9005,17 @@ def cmd_import_csv(args):
         cm.close()
         return 1
 
-    stats = cm.import_csv(
-        str(input_path),
-        skip_duplicates=not args.force,
-        target_layer=target_layer,
-        dedup_threshold=dedup_threshold,
-    )
+    try:
+        stats = cm.import_csv(
+            str(input_path),
+            skip_duplicates=not args.force,
+            target_layer=target_layer,
+            dedup_threshold=dedup_threshold,
+        )
+    except (ValueError, OSError) as e:
+        print(c(f"\n❌ CSV 导入失败: {e}", "red"))
+        cm.close()
+        return 1
 
     print(c("\n✅ CSV 导入完成", "green"))
     print(f"   成功导入：{c(str(stats['imported']), 'green')} 条")

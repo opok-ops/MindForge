@@ -32,6 +32,14 @@ from abc import ABC, abstractmethod
 
 logger = logging.getLogger(__name__)
 
+
+def _require_http_url(url: str) -> str:
+    """只接受 http(s) 端点，避免 urllib 支持的 file:// 等协议被误用。"""
+    if not url.startswith(("http://", "https://")):
+        raise ValueError(f"嵌入端点必须以 http:// 或 https:// 开头：{url!r}")
+    return url
+
+
 # 默认模型名
 DEFAULT_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
 
@@ -210,7 +218,7 @@ class OpenAIBackend(EmbeddingBackend):
             import urllib.request
             import urllib.error
 
-            url = f"{self._api_base}/embeddings"
+            url = _require_http_url(f"{self._api_base}/embeddings")
             payload = json.dumps({
                 "model": self._model_name,
                 "input": texts,
@@ -313,7 +321,7 @@ class OllamaBackend(EmbeddingBackend):
             import urllib.request
             import urllib.error
 
-            url = f"{self._host}/api/embeddings"
+            url = _require_http_url(f"{self._host}/api/embeddings")
             payload = json.dumps({
                 "model": self._model_name,
                 "prompt": text,
@@ -461,7 +469,7 @@ class HTTPBackend(EmbeddingBackend):
                 headers["Authorization"] = f"Bearer {self._api_key}"
 
             req = urllib.request.Request(
-                self._api_url,
+                _require_http_url(self._api_url),
                 data=payload,
                 headers=headers,
                 method="POST",

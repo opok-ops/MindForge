@@ -13,7 +13,6 @@
 """
 import inspect
 import json
-import os
 import shutil
 import tempfile
 import types
@@ -23,8 +22,7 @@ import pytest
 
 from mindforge.bench.assembly import (
     assemble_search, classify_question, decompose_multihop, _merge_ranked)
-from mindforge.bench.backends import (AssemblyMindForgeBackend,
-                                      MindForgeBackend)
+from mindforge.bench.backends import (AssemblyMindForgeBackend)
 from mindforge.bench.dates import to_iso_date
 from mindforge.bench.datasets import load_dataset
 from mindforge.bench.export import export_locomo_refined, qid_to_qa_id

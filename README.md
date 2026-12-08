@@ -182,6 +182,8 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 ## Features
 
+*Version tags in parentheses below mark when a capability first shipped — the current release is the badge at the top of this page.*
+
 **v6.0.0 — multi-agent spaces & 6G preview (2026-10-31)**
 
 - **Multi-agent memory spaces** — shared spaces with three-tier roles (owner / editor / reader), last-write-wins conflict resolution, and PRIVATE / STRICT privacy guardrails. Promoted from experimental to a supported capability; available through the `multi_agent` facade, CLI `space-*`, MCP `space_*`, and the v6 port registry (status `AVAILABLE`).
@@ -337,6 +339,7 @@ See [SECURITY.md](SECURITY.md) for the full security policy.
 
 - [x] **v6.0** — multi-agent memory spaces and the 6G AI memory preview, both promoted from experimental ports to supported capabilities, alongside an eight-feature agent workflow toolkit (released 2026-10-31)
 - [x] **v6.1 – v6.3** — trust & quality: retrieval explainability (`search --explain`), data-integrity self-repair in `doctor`, GDPR-complete erasure, audit-log growth governance, reproducible benchmarks (released 2026-11-05)
+- [x] **v6.4 – v6.9** — measurement & release engineering: search p50 down to 3.0 ms (v6.4.9), six-way retrieval plus the GDPR/security pack (v6.6.0), the standardized `mindforge.bench` suite (v6.7.0), local dashboard and one-command integration (v6.8.1), the LoCoMo judge ladder 58.4% → 75.83% including refusal rescue (v6.8.2–v6.8.8), and the v6.9.0 eval assembly layer with `locomo-refined` export (released 2026-12-08)
 - [ ] Vector database backend (Qdrant / Chroma)
 - [ ] Web UI dashboard
 - [ ] Plugin ecosystem

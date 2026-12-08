@@ -1,4 +1,4 @@
-# MindForge API 命名规范（v5.5.8）
+# MindForge API 命名规范（制定于 v5.5.8）
 
 ## 现状问题
 

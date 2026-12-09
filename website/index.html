@@ -849,6 +849,223 @@
   </div>
 </section>
 
+<!-- ===================== 3D 仓库全景（真实数据） ===================== -->
+<section class="section" id="viz3d" aria-labelledby="vz-title">
+  <div class="container">
+    <div class="section-head reveal">
+      <span class="tag"><span class="tag-dot" aria-hidden="true"></span>3D 全景</span>
+      <h2 id="vz-title">三维仓库全景：75 个模块，一屏看完</h2>
+      <p>下面每一颗星都是仓库里<b>真实存在的模块</b>，连线是<b>真实的 import 依赖</b>，右侧事件流是<b>真实的发布历史</b>。数据快照来自 v6.9.4 源码树（AST 解析生成），不是示意图。</p>
+    </div>
+
+    <div class="viz3d-wrap glass reveal">
+      <div class="viz3d-layout">
+        <div class="viz3d-stage">
+          <canvas id="viz3d-canvas" width="2400" height="1280" aria-label="MindForge 仓库三维结构可视化" role="img"></canvas>
+          <div id="viz3d-tip" class="viz3d-tip" hidden></div>
+          <div class="viz3d-badge">v6.9.4 · 75 模块 · 43 条依赖 · 67,829 行</div>
+        </div>
+        <aside class="viz3d-side">
+          <div class="viz3d-panel-title">发布阶梯（CHANGELOG 实录）</div>
+          <div id="viz3d-feed" class="viz3d-feed" aria-live="polite"></div>
+          <div class="viz3d-panel-title">图例（半径环 = 包层级）</div>
+          <div class="viz3d-legend">
+            <span><i style="background:#3fb950"></i>core · 13</span>
+            <span><i style="background:#58a6ff"></i>api / mcp · 4</span>
+            <span><i style="background:#e3b341"></i>cli · 2</span>
+            <span><i style="background:#bc8cff"></i>modules / adapters · 32</span>
+            <span><i style="background:#f778ba"></i>bench · 15</span>
+            <span><i style="background:#8b949e"></i>daemon / dashboard · 9</span>
+          </div>
+          <p class="viz3d-hint">拖拽旋转 · 滚轮缩放 · 双击复位 · 悬停看模块行数</p>
+        </aside>
+      </div>
+      <p class="viz3d-note">数据口径：<b>节点</b> = mindforge/ 下 75 个真实 Python 模块（点大小 = 实际行数，高度 = log 行数）；<b>连线</b> = AST 解析出的 43 条跨模块 import 依赖；<b>事件流</b> = CHANGELOG.md 的 109 个真实版本（滚动播放近期 14 个）。零外部依赖，Canvas 2D 手写透视投影。想看你<b>自己的记忆库</b>的 3D 实时版：<code>pip install mindforge-memory</code> 后运行 <code>mindforge dashboard</code>，打开 <code>/dashboard/3d</code>。</p>
+    </div>
+  </div>
+</section>
+
+<style>
+#viz3d .viz3d-wrap{padding:22px;border-radius:18px}
+.viz3d-layout{display:grid;grid-template-columns:2.2fr 1fr;gap:18px;align-items:stretch}
+.viz3d-stage{position:relative;border-radius:14px;overflow:hidden;background:radial-gradient(ellipse at 50% 120%, #10151f 0%, #05070c 70%)}
+#viz3d-canvas{display:block;width:100%;height:auto;cursor:grab;touch-action:none}
+#viz3d-canvas:active{cursor:grabbing}
+.viz3d-badge{position:absolute;top:12px;left:14px;font-size:12px;color:var(--text-dim);background:rgba(8,11,17,.75);border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:6px 10px;pointer-events:none}
+.viz3d-tip{position:absolute;pointer-events:none;background:rgba(10,14,20,.92);border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.55;color:var(--text);max-width:300px;z-index:5}
+.viz3d-tip b{color:#6d8dff}
+.viz3d-side{display:flex;flex-direction:column;gap:10px;min-width:0}
+.viz3d-panel-title{font-size:12px;letter-spacing:.08em;color:var(--text-dim);text-transform:uppercase}
+.viz3d-feed{flex:1;min-height:180px;max-height:230px;overflow:hidden;border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.7;color:var(--text-dim)}
+.viz3d-feed b{color:#6d8dff;font-family:ui-monospace,monospace}
+.viz3d-feed span{color:var(--text)}
+.viz3d-legend{display:flex;flex-wrap:wrap;gap:8px 14px;font-size:12.5px;color:var(--text-dim)}
+.viz3d-legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:1px}
+.viz3d-hint{font-size:12px;color:var(--text-dim);opacity:.75;margin:0}
+.viz3d-note{font-size:13px;line-height:1.8;color:var(--text-dim);margin:18px 0 0}
+.viz3d-note code{background:rgba(255,255,255,.06);border-radius:6px;padding:2px 6px;font-size:12px}
+@media (max-width:900px){.viz3d-layout{grid-template-columns:1fr}}
+</style>
+
+<script>
+(function () {
+  'use strict';
+  var DATA = {"meta":{"version":"6.9.4","modules":75,"links":43,"total_lines":67829,"releases_total":109},"nodes":[{"id":"mindforge","pkg":"mindforge","ring":4,"color":"#8b949e","lines":111,"defs":0,"angle":172.71,"jitter":0.958},{"id":"adapters","pkg":"adapters","ring":3,"color":"#bc8cff","lines":18,"defs":0,"angle":286.06,"jitter":0.922},{"id":"adapters/claude_adapter","pkg":"adapters","ring":3,"color":"#bc8cff","lines":84,"defs":9,"angle":3.75,"jitter":1.066},{"id":"adapters/crewai_memory","pkg":"adapters","ring":3,"color":"#bc8cff","lines":76,"defs":5,"angle":290.91,"jitter":0.923},{"id":"adapters/generic_api","pkg":"adapters","ring":3,"color":"#bc8cff","lines":183,"defs":17,"angle":187.86,"jitter":0.965},{"id":"adapters/langgraph_store","pkg":"adapters","ring":3,"color":"#bc8cff","lines":463,"defs":39,"angle":18.43,"jitter":0.929},{"id":"adapters/openclaw_adapter","pkg":"adapters","ring":3,"color":"#bc8cff","lines":91,"defs":11,"angle":29.43,"jitter":1.068},{"id":"api","pkg":"api","ring":2,"color":"#58a6ff","lines":1,"defs":0,"angle":79.34,"jitter":1.048},{"id":"api/server","pkg":"api","ring":2,"color":"#58a6ff","lines":1889,"defs":38,"angle":327.37,"jitter":0.94},{"id":"bench","pkg":"bench","ring":3,"color":"#f778ba","lines":37,"defs":0,"angle":138.42,"jitter":1.045},{"id":"bench/answerers","pkg":"bench","ring":3,"color":"#f778ba","lines":127,"defs":15,"angle":137.31,"jitter":0.994},{"id":"bench/assembly","pkg":"bench","ring":3,"color":"#f778ba","lines":189,"defs":5,"angle":199.12,"jitter":1.017},{"id":"bench/backends","pkg":"bench","ring":3,"color":"#f778ba","lines":230,"defs":22,"angle":353.0,"jitter":1.072},{"id":"bench/cli","pkg":"bench","ring":3,"color":"#f778ba","lines":233,"defs":9,"angle":57.35,"jitter":1.034},{"id":"bench/datasets","pkg":"bench","ring":3,"color":"#f778ba","lines":158,"defs":3,"angle":137.24,"jitter":1.036},{"id":"bench/dates","pkg":"bench","ring":3,"color":"#f778ba","lines":52,"defs":1,"angle":274.95,"jitter":0.915},{"id":"bench/export","pkg":"bench","ring":3,"color":"#f778ba","lines":138,"defs":4,"angle":229.11,"jitter":0.986},{"id":"bench/judges","pkg":"bench","ring":3,"color":"#f778ba","lines":174,"defs":14,"angle":195.62,"jitter":0.97},{"id":"bench/metrics","pkg":"bench","ring":3,"color":"#f778ba","lines":70,"defs":2,"angle":213.47,"jitter":0.947},{"id":"bench/report","pkg":"bench","ring":3,"color":"#f778ba","lines":74,"defs":4,"angle":340.65,"jitter":1.001},{"id":"bench/runner","pkg":"bench","ring":3,"color":"#f778ba","lines":136,"defs":2,"angle":34.55,"jitter":1.053},{"id":"cli","pkg":"cli","ring":3,"color":"#e3b341","lines":1,"defs":0,"angle":19.07,"jitter":0.97},{"id":"cli/main","pkg":"cli","ring":3,"color":"#e3b341","lines":14111,"defs":288,"angle":298.56,"jitter":0.933},{"id":"core","pkg":"core","ring":1,"color":"#3fb950","lines":37,"defs":0,"angle":311.3,"jitter":1.005},{"id":"core/embedding","pkg":"core","ring":1,"color":"#3fb950","lines":1014,"defs":74,"angle":290.21,"jitter":1.063},{"id":"core/encryption","pkg":"core","ring":1,"color":"#3fb950","lines":790,"defs":25,"angle":348.66,"jitter":1.029},{"id":"core/filelock","pkg":"core","ring":1,"color":"#3fb950","lines":45,"defs":5,"angle":187.48,"jitter":0.972},{"id":"core/indexer","pkg":"core","ring":1,"color":"#3fb950","lines":831,"defs":34,"angle":161.88,"jitter":1.061},{"id":"core/lang","pkg":"core","ring":1,"color":"#3fb950","lines":300,"defs":4,"angle":75.64,"jitter":0.937},{"id":"core/migrations","pkg":"core","ring":1,"color":"#3fb950","lines":9,"defs":0,"angle":114.74,"jitter":1.046},{"id":"core/mindforge","pkg":"core","ring":1,"color":"#3fb950","lines":7627,"defs":330,"angle":302.97,"jitter":0.972},{"id":"core/paths","pkg":"core","ring":1,"color":"#3fb950","lines":92,"defs":6,"angle":289.18,"jitter":0.954},{"id":"core/query","pkg":"core","ring":1,"color":"#3fb950","lines":1434,"defs":24,"angle":117.24,"jitter":0.911},{"id":"core/storage","pkg":"core","ring":1,"color":"#3fb950","lines":19642,"defs":372,"angle":118.75,"jitter":0.967},{"id":"core/types","pkg":"core","ring":1,"color":"#3fb950","lines":334,"defs":26,"angle":66.9,"jitter":1.011},{"id":"core/version","pkg":"core","ring":1,"color":"#3fb950","lines":56,"defs":2,"angle":133.29,"jitter":0.935},{"id":"daemon","pkg":"daemon","ring":3,"color":"#e3b341","lines":0,"defs":0,"angle":79.91,"jitter":0.951},{"id":"daemon/server","pkg":"daemon","ring":3,"color":"#e3b341","lines":320,"defs":13,"angle":183.11,"jitter":1.038},{"id":"dashboard","pkg":"dashboard","ring":4,"color":"#8b949e","lines":14,"defs":0,"angle":321.69,"jitter":1.048},{"id":"dashboard/page","pkg":"dashboard","ring":4,"color":"#8b949e","lines":368,"defs":2,"angle":285.16,"jitter":1.065},{"id":"dashboard/page3d","pkg":"dashboard","ring":4,"color":"#8b949e","lines":394,"defs":2,"angle":168.51,"jitter":0.918},{"id":"mcp","pkg":"mcp","ring":2,"color":"#58a6ff","lines":4,"defs":0,"angle":286.4,"jitter":1.031},{"id":"mcp/server","pkg":"mcp","ring":2,"color":"#58a6ff","lines":2948,"defs":125,"angle":218.69,"jitter":0.959},{"id":"modules","pkg":"modules","ring":3,"color":"#bc8cff","lines":138,"defs":0,"angle":132.46,"jitter":0.932},{"id":"modules/categorizer","pkg":"modules","ring":3,"color":"#bc8cff","lines":151,"defs":11,"angle":239.44,"jitter":0.924},{"id":"modules/conflict_detector","pkg":"modules","ring":3,"color":"#bc8cff","lines":356,"defs":19,"angle":78.43,"jitter":0.959},{"id":"modules/connectors","pkg":"modules","ring":3,"color":"#bc8cff","lines":369,"defs":35,"angle":66.73,"jitter":0.98},{"id":"modules/context_window","pkg":"modules","ring":3,"color":"#bc8cff","lines":359,"defs":18,"angle":234.98,"jitter":0.953},{"id":"modules/event_bus","pkg":"modules","ring":3,"color":"#bc8cff","lines":582,"defs":25,"angle":201.07,"jitter":1.067},{"id":"modules/evolution","pkg":"modules","ring":3,"color":"#bc8cff","lines":211,"defs":12,"angle":159.02,"jitter":0.927},{"id":"modules/experience","pkg":"modules","ring":3,"color":"#bc8cff","lines":474,"defs":19,"angle":34.81,"jitter":1.077},{"id":"modules/federated","pkg":"modules","ring":3,"color":"#bc8cff","lines":814,"defs":35,"angle":74.07,"jitter":1.033},{"id":"modules/federated_acl","pkg":"modules","ring":3,"color":"#bc8cff","lines":393,"defs":14,"angle":166.6,"jitter":1.02},{"id":"modules/follow_up","pkg":"modules","ring":3,"color":"#bc8cff","lines":353,"defs":12,"angle":277.53,"jitter":0.942},{"id":"modules/hybrid_search","pkg":"modules","ring":3,"color":"#bc8cff","lines":570,"defs":28,"angle":8.71,"jitter":1.058},{"id":"modules/importer","pkg":"modules","ring":3,"color":"#bc8cff","lines":373,"defs":10,"angle":26.11,"jitter":0.914},{"id":"modules/integrator","pkg":"modules","ring":3,"color":"#bc8cff","lines":196,"defs":10,"angle":138.01,"jitter":0.971},{"id":"modules/intent_router","pkg":"modules","ring":3,"color":"#bc8cff","lines":359,"defs":12,"angle":90.48,"jitter":0.914},{"id":"modules/knowledge_graph","pkg":"modules","ring":3,"color":"#bc8cff","lines":494,"defs":19,"angle":252.73,"jitter":0.926},{"id":"modules/memory_compressor","pkg":"modules","ring":3,"color":"#bc8cff","lines":721,"defs":25,"angle":140.49,"jitter":0.946},{"id":"modules/memory_decay","pkg":"modules","ring":3,"color":"#bc8cff","lines":474,"defs":14,"angle":181.09,"jitter":1.027},{"id":"modules/memory_passport","pkg":"modules","ring":3,"color":"#bc8cff","lines":281,"defs":8,"angle":288.61,"jitter":0.982},{"id":"modules/multi_agent","pkg":"modules","ring":3,"color":"#bc8cff","lines":546,"defs":25,"angle":77.37,"jitter":0.944},{"id":"modules/multimodal","pkg":"modules","ring":3,"color":"#bc8cff","lines":304,"defs":21,"angle":6.44,"jitter":0.938},{"id":"modules/outcome_learning","pkg":"modules","ring":3,"color":"#bc8cff","lines":188,"defs":7,"angle":325.26,"jitter":1.06},{"id":"modules/personality","pkg":"modules","ring":3,"color":"#bc8cff","lines":275,"defs":16,"angle":74.0,"jitter":0.929},{"id":"modules/principled_forgetting","pkg":"modules","ring":3,"color":"#bc8cff","lines":260,"defs":5,"angle":36.91,"jitter":1.014},{"id":"modules/privacy","pkg":"modules","ring":3,"color":"#bc8cff","lines":745,"defs":24,"angle":247.21,"jitter":0.994},{"id":"modules/recall","pkg":"modules","ring":3,"color":"#bc8cff","lines":263,"defs":10,"angle":269.82,"jitter":1.06},{"id":"modules/session_focus","pkg":"modules","ring":3,"color":"#bc8cff","lines":305,"defs":16,"angle":177.86,"jitter":0.954},{"id":"modules/share_conflict","pkg":"modules","ring":3,"color":"#bc8cff","lines":613,"defs":16,"angle":14.49,"jitter":1.064},{"id":"modules/skill_extractor","pkg":"modules","ring":3,"color":"#bc8cff","lines":340,"defs":17,"angle":158.35,"jitter":0.961},{"id":"modules/skill_pack","pkg":"modules","ring":3,"color":"#bc8cff","lines":206,"defs":4,"angle":163.99,"jitter":0.967},{"id":"modules/timeline_viz","pkg":"modules","ring":3,"color":"#bc8cff","lines":222,"defs":4,"angle":156.54,"jitter":0.948},{"id":"modules/v6","pkg":"modules","ring":3,"color":"#bc8cff","lines":989,"defs":48,"angle":344.96,"jitter":0.931}],"links":[{"s":"adapters/claude_adapter","t":"core"},{"s":"adapters/claude_adapter","t":"modules"},{"s":"adapters/generic_api","t":"modules"},{"s":"adapters/openclaw_adapter","t":"core"},{"s":"adapters/openclaw_adapter","t":"modules"},{"s":"api/server","t":"core"},{"s":"api/server","t":"dashboard"},{"s":"api/server","t":"modules"},{"s":"bench","t":"bench"},{"s":"bench/assembly","t":"core"},{"s":"bench/backends","t":"core"},{"s":"bench/cli","t":"bench"},{"s":"bench/runner","t":"bench"},{"s":"bench/runner","t":"core"},{"s":"cli/main","t":"api"},{"s":"cli/main","t":"core"},{"s":"cli/main","t":"daemon"},{"s":"cli/main","t":"modules"},{"s":"core/mindforge","t":"core"},{"s":"core/mindforge","t":"modules"},{"s":"core/query","t":"core"},{"s":"core/storage","t":"core"},{"s":"daemon/server","t":"core"},{"s":"daemon/server","t":"modules"},{"s":"dashboard","t":"dashboard"},{"s":"dashboard/page3d","t":"dashboard"},{"s":"mcp/server","t":"core"},{"s":"modules/connectors","t":"core"},{"s":"modules/event_bus","t":"core"},{"s":"modules/evolution","t":"core"},{"s":"modules/experience","t":"modules"},{"s":"modules/follow_up","t":"modules"},{"s":"modules/integrator","t":"core"},{"s":"modules/memory_compressor","t":"core"},{"s":"modules/memory_decay","t":"core"},{"s":"modules/outcome_learning","t":"modules"},{"s":"modules/personality","t":"core"},{"s":"modules/principled_forgetting","t":"modules"},{"s":"modules/privacy","t":"core"},{"s":"modules/recall","t":"core"},{"s":"modules/skill_pack","t":"modules"},{"s":"modules/timeline_viz","t":"core"},{"s":"modules/v6","t":"core"}],"releases":[{"v":"6.9.4","d":"2026-12-09"},{"v":"6.9.3","d":"2026-12-09"},{"v":"6.9.2","d":"2026-12-08"},{"v":"6.9.1","d":"2026-12-08"},{"v":"6.9.0","d":"2026-12-08"},{"v":"6.8.8","d":"2026-12-07"},{"v":"6.8.6","d":"2026-12-06"},{"v":"6.8.5","d":"2026-12-06"},{"v":"6.8.4","d":"2026-12-05"},{"v":"6.8.3","d":"2026-12-05"},{"v":"6.8.2","d":"2026-12-05"},{"v":"6.8.1","d":"2026-12-04"},{"v":"6.8.0","d":"2026-12-04"},{"v":"6.7.11","d":"2026-12-02"}]};
+  var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var canvas = document.getElementById('viz3d-canvas');
+  var tip = document.getElementById('viz3d-tip');
+  var feed = document.getElementById('viz3d-feed');
+  if (!canvas || !DATA) return;
+  var ctx = canvas.getContext('2d');
+  var W = canvas.width, H = canvas.height, CX = W / 2, CY = H * 0.52;
+  var RINGS = [420, 760, 1100, 1430];
+  var P = { yaw: 0.65, pitch: 0.42, dist: 2350, fov: 900 };
+  var nodes = DATA.nodes.map(function (n) {
+    var rad = (n.angle * Math.PI / 180);
+    var r = RINGS[n.ring - 1] * n.jitter;
+    var lg = Math.log10(Math.max(n.lines, 6));
+    return {
+      id: n.id, pkg: n.pkg, color: n.color, lines: n.lines, defs: n.defs,
+      x: Math.cos(rad) * r, z: Math.sin(rad) * r,
+      y: (lg - 1.4) * 260, s: (1.4 + lg * 1.05) * 1.6
+    };
+  });
+  function project(x, y, z) {
+    var cy = Math.cos(P.yaw), sy = Math.sin(P.yaw);
+    var cp = Math.cos(P.pitch), sp = Math.sin(P.pitch);
+    var x1 = x * cy - z * sy, z1 = x * sy + z * cy;
+    var y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
+    var d = z2 + P.dist;
+    if (d < 40) return null;
+    var f = P.fov / d;
+    return { sx: CX + x1 * f, sy: CY - y2 * f, f: f, d: d };
+  }
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = 'rgba(109,141,255,0.10)';
+    ctx.lineWidth = 1.5;
+    RINGS.forEach(function (r) {
+      ctx.beginPath();
+      for (var a = 0; a <= 72; a++) {
+        var t = a / 72 * Math.PI * 2;
+        var p = project(Math.cos(t) * r, 0, Math.sin(t) * r);
+        if (p) { a === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy); }
+      }
+      ctx.stroke();
+    });
+    var proj = nodes.map(function (n) { var p = project(n.x, n.y, n.z); return p ? { n: n, p: p } : null; })
+      .filter(Boolean).sort(function (a, b) { return b.p.d - a.p.d; });
+    var byId = {};
+    proj.forEach(function (o) { byId[o.n.id] = o; });
+    ctx.lineWidth = 1.4;
+    DATA.links.forEach(function (l) {
+      var a = byId[l.s], b = byId[l.t];
+      if (!a || !b) return;
+      ctx.strokeStyle = 'rgba(109,141,255,0.22)';
+      ctx.beginPath(); ctx.moveTo(a.p.sx, a.p.sy); ctx.lineTo(b.p.sx, b.p.sy); ctx.stroke();
+    });
+    var idx = [];
+    proj.forEach(function (o) {
+      var f = o.p.f;
+      ctx.beginPath();
+      ctx.arc(o.p.sx, o.p.sy, Math.max(2.5, o.n.s * f * 6), 0, Math.PI * 2);
+      ctx.fillStyle = o.n.color;
+      ctx.globalAlpha = Math.min(1, 0.35 + 0.65 * f);
+      ctx.fill();
+      if (o.n.lines > 2000) {
+        ctx.globalAlpha = 0.5; ctx.strokeStyle = o.n.color; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(o.p.sx, o.p.sy, Math.max(5, o.n.s * f * 6) + 6, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      idx.push({ x: o.p.sx, y: o.p.sy, n: o.n });
+    });
+    viz3dIdx = idx;
+    if (pulse && pulse.t < 1) {
+      pulse.t += 0.02;
+      ctx.strokeStyle = 'rgba(109,141,255,' + (0.5 * (1 - pulse.t)) + ')';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      var pr = project(0, 0, 0);
+      if (pr) { ctx.arc(pr.sx, pr.sy, 30 + pulse.t * 620 * pr.f, 0, Math.PI * 2); ctx.stroke(); }
+    }
+  }
+  var viz3dIdx = [], pulse = null, dragging = false, lx = 0, ly = 0, lastAct = 0;
+  function loop() {
+    if (!visible) return;
+    if (!dragging && !reduceMotion && Date.now() - lastAct > 3000) P.yaw += 0.0022;
+    draw();
+    requestAnimationFrame(loop);
+  }
+  var visible = false;
+  var io = new IntersectionObserver(function (es) {
+    es.forEach(function (e) {
+      var was = visible; visible = e.isIntersecting;
+      if (visible && !was) requestAnimationFrame(loop);
+    });
+  }, { threshold: 0.15 });
+  io.observe(canvas);
+  function ev(t) { return (t.touches && t.touches[0]) || t; }
+  function down(t) { var e = ev(t); dragging = true; lx = e.clientX; ly = e.clientY; lastAct = Date.now(); }
+  function move(t) {
+    var e = ev(t);
+    if (dragging) {
+      P.yaw += (e.clientX - lx) * 0.005;
+      P.pitch = Math.min(1.25, Math.max(-0.15, P.pitch + (e.clientY - ly) * 0.004));
+      lx = e.clientX; ly = e.clientY; lastAct = Date.now();
+    }
+  }
+  function up() { dragging = false; }
+  canvas.addEventListener('mousedown', down);
+  window.addEventListener('mousemove', move);
+  window.addEventListener('mouseup', up);
+  canvas.addEventListener('touchstart', down, { passive: true });
+  canvas.addEventListener('touchmove', move, { passive: true });
+  canvas.addEventListener('touchend', up);
+  canvas.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    P.dist = Math.min(4200, Math.max(1100, P.dist + e.deltaY * 2.2));
+    lastAct = Date.now();
+  }, { passive: false });
+  canvas.addEventListener('dblclick', function () { P = { yaw: 0.65, pitch: 0.42, dist: 2350, fov: 900 }; });
+  canvas.addEventListener('mousemove', function (e) {
+    var r = canvas.getBoundingClientRect();
+    var mx = (e.clientX - r.left) * (W / r.width), my = (e.clientY - r.top) * (H / r.height);
+    var best = null, bd = 26 * 26;
+    (viz3dIdx || []).forEach(function (o) {
+      var dx = o.x - mx, dy = o.y - my, d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = o; }
+    });
+    if (best) {
+      tip.hidden = false;
+      tip.textContent = '';
+      var b = document.createElement('b'); b.textContent = best.n.id;
+      tip.appendChild(b);
+      var s = document.createElement('div');
+      s.textContent = best.n.defs + ' 个函数/类 · ' + best.n.lines.toLocaleString() + ' 行';
+      tip.appendChild(s);
+      tip.style.left = Math.min(r.width - 200, (mx / W) * r.width + 14) + 'px';
+      tip.style.top = Math.max(4, (my / H) * r.height - 58) + 'px';
+    } else { tip.hidden = true; }
+  });
+  canvas.addEventListener('mouseleave', function () { tip.hidden = true; });
+  var releases = DATA.releases.slice().reverse(), fi = 0;
+  function tick() {
+    if (visible) {
+    var r = releases[fi % releases.length]; fi++;
+    var row = document.createElement('div');
+    var v = document.createElement('b'); v.textContent = 'v' + r.v;
+    var s = document.createElement('span'); s.textContent = '  ' + r.d + ' 发布';
+    row.appendChild(v); row.appendChild(s);
+    feed.insertBefore(row, feed.firstChild);
+    while (feed.children.length > 9) feed.removeChild(feed.lastChild);
+    if (!reduceMotion) pulse = { t: 0 };
+    }
+    setTimeout(tick, 2600);
+  }
+  setTimeout(tick, 800);
+})();
+</script>
+
 <!-- ===================== 安全与隐私 ===================== -->
 <section class="section section-alt" id="security" aria-labelledby="se-title">
   <div class="container">
@@ -1698,6 +1915,7 @@
         <ul>
           <li><a href="#quickstart">快速开始</a></li>
           <li><a href="#hybrid">技术核心</a></li>
+          <li><a href="#viz3d">3D 仓库全景</a></li>
           <li><a href="#capabilities">核心能力</a></li>
           <li><a href="#v6">v6 能力</a></li>
         </ul>

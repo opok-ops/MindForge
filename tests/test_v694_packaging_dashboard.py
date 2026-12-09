@@ -13,11 +13,22 @@ pip 安装后访问 /dashboard 与 /dashboard/3d 均返回 404。本文件做两
 
 from __future__ import annotations
 
-import tomllib
 import unittest
 from pathlib import Path
 
 import mindforge.core.version as core_version
+
+# tomllib 仅 Python 3.11+；3.10 回退 tomli，两者皆无则跳过 TOML 对账。
+try:
+    import tomllib as _toml  # Python 3.11+
+    _HAS_TOML = True
+except ModuleNotFoundError:  # pragma: no cover
+    try:
+        import tomli as _toml  # Python 3.10 兜底
+        _HAS_TOML = True
+    except ModuleNotFoundError:
+        _toml = None
+        _HAS_TOML = False
 
 _PKG_ROOT = Path(core_version.__file__).resolve().parent.parent  # .../mindforge
 _PYPROJECT = _PKG_ROOT.parent / "pyproject.toml"
@@ -34,6 +45,7 @@ def _discover_subpackages() -> set[str]:
     return found
 
 
+@unittest.skipUnless(_HAS_TOML, "无 tomllib/tomli 可用（Python <3.11 且未装 tomli）")
 class TestPyprojectPackageCoverage(unittest.TestCase):
     """pyproject packages 必须覆盖源码树全部 mindforge 子包。"""
 
@@ -41,12 +53,12 @@ class TestPyprojectPackageCoverage(unittest.TestCase):
         self.assertTrue(_PYPROJECT.is_file(),
                         "pyproject.toml 应位于仓库根目录")
         with _PYPROJECT.open("rb") as fh:
-            data = tomllib.load(fh)
+            data = _toml.load(fh)
         self.assertIn("tool", data)
 
     def test_all_mindforge_subpackages_listed(self):
         with _PYPROJECT.open("rb") as fh:
-            packages = set(tomllib.load(fh)["tool"]["setuptools"]["packages"])
+            packages = set(_toml.load(fh)["tool"]["setuptools"]["packages"])
         missing = _discover_subpackages() - packages
         self.assertEqual(
             missing, set(),
@@ -55,7 +67,7 @@ class TestPyprojectPackageCoverage(unittest.TestCase):
     def test_dashboard_package_is_listed(self):
         # 明确锁定 F1 的直接受害者
         with _PYPROJECT.open("rb") as fh:
-            packages = tomllib.load(fh)["tool"]["setuptools"]["packages"]
+            packages = _toml.load(fh)["tool"]["setuptools"]["packages"]
         self.assertIn("mindforge.dashboard", packages)
 
     def test_dashboard_modules_exist_in_source(self):

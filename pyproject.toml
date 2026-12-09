@@ -58,6 +58,10 @@ packages = [
     "mindforge.mcp",
     "mindforge.adapters",
     "mindforge.daemon",
+    # v6.9.4 F1：dashboard 包自 v6.8.0 起就漏在 packages 列表外，
+    # PyPI wheel 一直不含 /dashboard 壳页（源码安装正常、pip 安装 404）。
+    # 补入并由 tests/test_v694_packaging_dashboard.py 做全量子包对账。
+    "mindforge.dashboard",
     # v6.7.6 F2/R-A4：版本化迁移脚本包，随 wheel 一起发布
     "mindforge.core.migrations",
     # v6.7.6 F8：bench 包此前只声明 console script 未进入 wheel，补入 packages

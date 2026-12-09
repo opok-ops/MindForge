@@ -21,10 +21,10 @@ publish-pypi.yml ：Release 工作流成功（workflow_run，仅 v* 标签触发
 
 ## 当前状态（2026-12-08）
 
-- 目标发布版本：`6.9.3`（标签 `v6.9.3`；打 tag 后由发布 workflow 创建 GitHub Release 并发布 PyPI）。
+- 目标发布版本：`6.9.4`（标签 `v6.9.4`；打 tag 后由发布 workflow 创建 GitHub Release 并发布 PyPI）。
 - 版本真值：`mindforge/core/version.py` 的 `__version__`；`pyproject.toml`
   通过 dynamic version 读取同一处。
-- GitHub Releases Latest 与 PyPI 最新发布版本：由发布 workflow 在 tag 成功后同步到 `6.9.3`。
+- GitHub Releases Latest 与 PyPI 最新发布版本：由发布 workflow 在 tag 成功后同步到 `6.9.4`。
 - PyPI 项目：`mindforge-memory`，已注册并启用 Trusted Publisher；
   Python 模块名 `mindforge.*`、CLI 入口与 `MindForge.py` 兼容层不受影响。
 - 构建工具：`requirements-build.txt` 固定 build、twine、setuptools、wheel；

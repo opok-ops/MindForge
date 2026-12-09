@@ -3,6 +3,21 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.4] - 2026-12-09
+
+打包完整性修复：dashboard 包进入 wheel。默认行为不变。
+
+- **v6.8.0 起 `/dashboard` 在 pip 安装下一律 404**（F1）：`pyproject.toml`
+  的 `[tool.setuptools].packages` 列表漏掉 `mindforge.dashboard`——
+  控制台壳页（含 v6.9.3 的 `/dashboard/3d`）从未进入 PyPI wheel，
+  只有源码/仓库安装可用。补入 packages，并由
+  `tests/test_v694_packaging_dashboard.py` 做两类对账：
+  （1）源码树全部 `mindforge.*` 常规子包必须出现在 packages 列表，
+  以后新增子包漏打包直接 FAIL；（2）真实构建一次 wheel，断言
+  `mindforge/dashboard/__init__.py` 与 `page3d.py` 在产物内。
+- 新增 6 项契约测试，测试数 1814 → **1820**；全量 **1820** 项通过
+  （1817 passed / 3 skipped）。默认行为不变。
+
 ## [6.9.3] - 2026-12-09
 
 三维可视化预览：把"记忆库正在工作"变成一眼可见的画面。

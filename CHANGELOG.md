@@ -3,6 +3,33 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.5] - 2026-12-09
+
+全面 bug 审计版：语义级 fuzz（面级不变量 + 90 个 MCP 工具对抗参数 + REST
+全端点 0×5xx）挖出三类真缺陷并清偿。默认行为（正常输入下的结果）不变。
+
+- **F1 检索召回：单字符 token 不再静默丢弃**。`TFIDFVectorizer._tokenize`
+  旧实现 `len(segment) > 1` 把纯数字/单字母 token（"42 号合同"、"plan B"、
+  "3 个孩子"）丢出索引——TF-IDF 路上永远命中不了，同前缀查询全库同分
+  （0.7071）、top-1 排序失真。修复后单字符 token 进索引，噪声由 IDF 自然
+  降权 + max_df 剪枝兜底。数值型事实查询（"42"、"1200"）实测 top-1 正确。
+- **F2 评测日期归一化**。`bench.dates.to_iso_date` 此前拒绝月份缩写
+  （"8 Sep 2023" → None），且只查 1–31 允许 Feb 30 产出假 ISO
+  （2023-02-30）混进时间锚。修复：接受 ≥3 字符缩写（sep/sept），改用
+  `datetime.date` 做真实日历校验。
+- **F3 时间参数抛栈清偿**。`add/update/supersede` 的 `expires_at` /
+  `valid_from` / `valid_to` 传 ISO 字符串或 datetime 对象时直接
+  `float()` 抛裸 ValueError 栈（Agent 侧高频误传形态）。统一归一化：
+  接受 epoch 秒 / None / datetime / ISO 字符串（含 Z 尾缀），垃圾输入
+  报可读 ValueError。
+- 审计面（本轮 fuzz 全过，蒸馏为守护契约）：面级不变量 fuzz（6 轮 ×
+  150 步随机操作序列：搜索不召回已删除、分页拼接一致、对抗查询不抛）、
+  MCP 90 工具 × 27 组对抗参数 = 0 异常、REST 全端点 0×5xx、加密/rekey
+  往返、backup→restore 往返、双时态窗口（过期隐藏 / 未来事实不提前）、
+  归档/回收站/gdpr 语义。
+- 新增 16 项契约测试（`tests/test_v695_fixes.py`），测试数 1820 →
+  **1836**；全量 **1836** 项通过（1833 passed / 3 skipped）。
+
 ## [6.9.4] - 2026-12-09
 
 打包完整性修复：dashboard 包进入 wheel。默认行为不变。

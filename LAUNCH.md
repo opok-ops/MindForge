@@ -18,21 +18,21 @@
 
 身份反差句（故事钩子，事实见 README「The story」）：
 
-- EN: Built solo by an 18-year-old vocational-school student over eight months. No team, no funding, 1,820 tests.
-- 中文：一个 18 岁的中专生，一个人写了八个多月。没有团队，没有融资，1820 项测试。
+- EN: Built solo by an 18-year-old vocational-school student over eight months. No team, no funding, 1,836 tests.
+- 中文：一个 18 岁的中专生，一个人写了八个多月。没有团队，没有融资，1836 项测试。
 
 ## 2. 三十秒 pitch（视频口播 / 电梯陈述）
 
 > Every time you close your AI agent, it forgets you. Your name, your preferences, your project — gone.
 > MindForge is a memory layer that lives in one local file. Teach it once; close the process; come back tomorrow — it still remembers. Encrypted on your disk, answers in milliseconds, no cloud account.
-> It's open source, MIT, with 1,820 tests and a reproducible benchmark suite. Built by one 18-year-old developer in eight months.
+> It's open source, MIT, with 1,836 tests and a reproducible benchmark suite. Built by one 18-year-old developer in eight months.
 > pip install mindforge-memory. Your agent, but it remembers you.
 
 中文版：
 
 > 你的 AI 每次关掉都会把你忘掉。名字、偏好、项目，全没了。
 > MindForge 是一个装在本地单个文件里的记忆层。教它一次，关掉进程，明天回来——它还记得。数据加密在你磁盘上，毫秒级想起来，不需要云账号。
-> 开源 MIT 协议，1820 项测试，评测套件可复现。一个 18 岁的开发者，一个人写了八个多月。
+> 开源 MIT 协议，1836 项测试，评测套件可复现。一个 18 岁的开发者，一个人写了八个多月。
 > pip install mindforge-memory。让你的 Agent 认得你。
 
 ## 3. Show HN（英文首发主渠道）
@@ -48,10 +48,10 @@
 > The problem: every time you close your agent, it forgets you. MindForge stores memories in a single local SQLite file: four-tier lifecycle (sensory → short-term → long-term → permanent) with Ebbinghaus-based decay, hybrid retrieval, AES-256-GCM at rest, and MCP / CLI / REST interfaces. Close the process, reopen tomorrow — it still remembers.
 >
 > What's real today:
-> - 1,820 tests; CI matrix: Ubuntu Python 3.10–3.13 + Windows 3.12.
+> - 1,836 tests; CI matrix: Ubuntu Python 3.10–3.13 + Windows 3.12.
 > - 100k entries (~10M chars): search p50 3.0 ms on realistic mixed queries, 98 MB db.
 > - LoCoMo full suite (1,986 questions, LLM-judged): 75.8% best reported (calendar-equivalence judge + gated refine + inference-aware refine + refusal rescue; up from 64.6% generation-side and the 58.4% release protocol) vs 24.2% bare-context baseline, same protocol. An open benchmark suite (`mindforge.bench`) lets any memory system compete under one protocol — including beating us.
-> - v6.9.0 assembly layer: weak-bucket retrieval routing (chain / bi-temporal filtering / broad) plus a fixed LoCoMo date-anchor bug. On the 276 wrong-pool questions with gold evidence, deterministic all-evidence recall improves 49.3% → 66.3% (no LLM; 47 gains / 0 regressions). Honest: a plain k=60 base still leads by 3.6pt overall — this is not a free win. Judged score unchanged at 75.8% (no LLM rerun); `mindforge-bench export --format locomo-refined` now emits the official submission JSONL. 6.9.1 is a docs-only honesty patch: the 5 ms "cross-encoder" is a pure-CPU heuristic, not a neural model. 6.9.2 is a full-surface bug audit: SQLite treats negative LIMIT as "unlimited", so several CLI flags used to silently return every row — 126 numeric entry points are now validated, bench export refuses to write an empty submission, and 44 new contract tests pin all of it (1,820 total).
+> - v6.9.0 assembly layer: weak-bucket retrieval routing (chain / bi-temporal filtering / broad) plus a fixed LoCoMo date-anchor bug. On the 276 wrong-pool questions with gold evidence, deterministic all-evidence recall improves 49.3% → 66.3% (no LLM; 47 gains / 0 regressions). Honest: a plain k=60 base still leads by 3.6pt overall — this is not a free win. Judged score unchanged at 75.8% (no LLM rerun); `mindforge-bench export --format locomo-refined` now emits the official submission JSONL. 6.9.1 is a docs-only honesty patch: the 5 ms "cross-encoder" is a pure-CPU heuristic, not a neural model. 6.9.2 is a full-surface bug audit: SQLite treats negative LIMIT as "unlimited", so several CLI flags used to silently return every row — 126 numeric entry points are now validated, bench export refuses to write an empty submission, and 44 new contract tests pin all of it (1,836 total).
 > - Latest measurement story: we audited our own 486 refusals and found 128 non-adversarial ones that were wrong by construction (gold answers never say "not mentioned") — one prompt patch rescued 16 with zero reversals. That's the 75.0% → 75.8% step, and the audit method is in docs/BENCHMARKS.md §2.11.
 > - Zero-dependency mode works with stdlib only (3-path lexical retrieval); `pip install mindforge-memory[embedding]` adds the semantic path.
 >
@@ -66,7 +66,7 @@
 - *Why not mem0?* Different trade-off: local-first single file vs cloud/hosted pipeline. Their published numbers use a different protocol; we invite same-protocol runs via `mindforge.bench`.
 - *Why SQLite?* One file that moves with you, WAL + FTS5, zero ops. Horizontal scaling is explicitly out of scope.
 - *Six-way retrieval?* Only with the embedding extra. Zero-dependency mode is 3-path; we say so everywhere.
-- *Why should I trust a solo project?* 1,820 tests, public CI, reproducible benchmarks, honest limitations list, MIT. Bus factor is real — it's one person.
+- *Why should I trust a solo project?* 1,836 tests, public CI, reproducible benchmarks, honest limitations list, MIT. Bus factor is real — it's one person.
 - *What changed in 6.9.2?* A bug audit, not features: all 126 numeric CLI flags are validated at the argparse boundary (SQLite silently treats negative LIMIT as unlimited — `list --limit -5` used to dump every row), `mindforge-bench` now fails loudly instead of writing a 0% report or an empty submission JSONL, REST/MCP clamp limit/depth params, and LLM/embedding endpoints must be http(s). 44 new contract tests; behavior on valid input unchanged.
 - *What changed in 6.9.1?* 6.9.0 added bucket-routed retrieval assembly in the eval harness plus a real date-parsing bug fix (LoCoMo anchors were unparseable since day one). Deterministic evidence recall on our own wrong pools: 49.3% → 66.3%, zero regressions vs the k=30 base. It does **not** beat a plain k=60 base overall (that still leads by 3.6pt) and we did not rerun the LLM judge — so the advertised 75.8% is unchanged, not upgraded. 6.9.1 itself is docs-only: we corrected the label on our 5 ms reranker — it is a dependency-free heuristic, not a neural cross-encoder.
 - *Is 75.8% comparable to mem0's 92.5?* No. Different judge, different subset, different pipeline. We publish per-question protocol and invite same-protocol runs through `mindforge.bench`; that is the only comparison we will defend.
@@ -79,14 +79,14 @@
 
 Body：用 Show HN body 的前四段 + 本地部署细节（Ollama embedding 后端支持、MCP 接 Claude Code / 任意 MCP client、零依赖模式纯 stdlib）。强调 local / privacy / no-telemetry。
 
-**r/Python** — Title: *MindForge: a pure-stdlib-capable memory library for AI agents (SQLite + FTS5, 1,820 tests, MIT)*
+**r/Python** — Title: *MindForge: a pure-stdlib-capable memory library for AI agents (SQLite + FTS5, 1,836 tests, MIT)*
 
 Body：侧重工程质量——type hints、mypy、bandit、pip-audit、契约测试文化、`--explain` 可解释检索。
 
 ## 5. Product Hunt
 
 - **Tagline** (≤60): *Remembers last month. Won't cite expired facts.*
-- **Description**: Lifelong memory for AI agents in one local file. Encrypted at rest, millisecond recall, MCP/CLI/REST. Open source, MIT, 1,820 tests. Built solo by an 18-year-old developer in eight months.
+- **Description**: Lifelong memory for AI agents in one local file. Encrypted at rest, millisecond recall, MCP/CLI/REST. Open source, MIT, 1,836 tests. Built solo by an 18-year-old developer in eight months.
 - **First comment**: 用三十秒 pitch + 诚实边界段。
 - **Gallery**: demo.gif（仓库 docs/assets/demo.gif）→ 架构图 → BENCHMARKS 表格截图。
 
@@ -94,7 +94,7 @@ Body：侧重工程质量——type hints、mypy、bandit、pip-audit、契约�
 
 1. Your agent should remember what you told it last month — and never feed you facts that expired three months ago. I spent 8 months building that, solo, 18 years old, no funding. MindForge is open source today. 🧵
 2. One local SQLite file. Teach it once → close the process → reopen tomorrow → it still remembers. AES-256-GCM at rest. No cloud account. [附 demo.gif]
-3. Numbers that reproduce: 100k entries, 3.0 ms p50 search. LoCoMo full suite 75.8% best reported (judge ladder on one pipeline: 58.4% release → 64.6% → 71.3% → 71.6% → 73.6% → 74.6% → 75.0% → 75.8%) vs 24.2% bare-context baseline. 1,820 tests.
+3. Numbers that reproduce: 100k entries, 3.0 ms p50 search. LoCoMo full suite 75.8% best reported (judge ladder on one pipeline: 58.4% release → 64.6% → 71.3% → 71.6% → 73.6% → 74.6% → 75.0% → 75.8%) vs 24.2% bare-context baseline. 1,836 tests.
 4. What it can't do (yet): no horizontal scaling; multi-hop recall is weak; zero-dependency mode misses paraphrases. The limits list ships with the README, not buried.
 5. pip install mindforge-memory · github.com/opok-ops/MindForge — an open benchmark suite lets any memory system beat us under one protocol. Come try.
 6. （借势备用，热点期发）4.5M lines of Lean proving the Riemann Hypothesis is trending. Meanwhile your production agent can't recall what you told it last Tuesday. Long-term memory is the unglamorous bottleneck — we shipped the measurement for it.
@@ -117,7 +117,7 @@ Body：侧重工程质量——type hints、mypy、bandit、pip-audit、契约�
 
 1. **「如何评价 Mem0 / MemOS 等 AI 记忆产品？」类问题**——核心论点：各家自报分数用的判分器不同，直接比数字是自欺；南京大学 + 上海 AI Lab 的 LoCoMo-Refined 才是严格尺（MemoraX 82.65%、MemOS 63.60%、Mem0 48.91%）。我们能晒的是全量 1,986 题、逐题判分记录开放可复现：75.8%，短板桶（多跳 49.6%、开放域 43.8%）写在文档里。
 2. **「AI Agent 为什么总是记不住事？」类问题**——核心论点：记不住通常不是模型问题而是检索问题。举 v6.8.8 的真实案例：486 条拒答里 128 条非对抗题拒答全部判错（标准答案永远不会写「未提及」），一条提示词修复 16 条、零回退。根因是「证据在但相对时间没换算」（"last night" + 片段日期 → 具体哪天）。
-3. **「一个人能做出什么开源项目？」类问题**——身份反差叙事：18 岁中专生、八个多月、1,820 项测试、CI 全绿。重点写真实踩坑（索引失明、高频短语剪枝、判分器阶梯 58.4%→75.8% 的每一步为什么涨）。
+3. **「一个人能做出什么开源项目？」类问题**——身份反差叙事：18 岁中专生、八个多月、1,836 项测试、CI 全绿。重点写真实踩坑（索引失明、高频短语剪枝、判分器阶梯 58.4%→75.8% 的每一步为什么涨）。
 
 ### 7.3 V2EX / 掘金正文骨架（直接可写）
 

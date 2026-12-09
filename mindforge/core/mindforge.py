@@ -119,6 +119,38 @@ class _ArchivedEntryView:
         self.source_session = str(row.get("source_session") or "")
 
 
+def _coerce_time(value, name: str) -> float:
+    """v6.9.5 F3：时间参数归一化（epoch 秒）。
+
+    接受 float/int / None（→0）/ datetime / ISO 字符串（含尾缀 Z 与
+    常见 ``YYYY-MM-DD`` 形式）；其余类型与不可解析字符串抛可读
+    ValueError，不再让 ``float()`` 抛裸栈穿透到调用方。
+    """
+    if value is None:
+        return 0.0
+    if isinstance(value, bool):
+        raise ValueError(f"{name} 必须是 epoch 秒 / datetime / ISO 字符串")
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, datetime):
+        return value.timestamp()
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return 0.0
+        if s.endswith(("Z", "z")):
+            s = s[:-1] + "+00:00"
+        try:
+            return datetime.fromisoformat(s).timestamp()
+        except ValueError:
+            raise ValueError(
+                f"{name} 无法解析为时间：{value!r}（接受 epoch 秒 / "
+                "datetime / ISO 字符串，如 '2026-12-09' 或 "
+                "'2026-12-09T10:00:00+08:00'）") from None
+    raise ValueError(f"{name} 必须是 epoch 秒 / datetime / ISO 字符串，"
+                     f"得到 {type(value).__name__}")
+
+
 class MindForge:
     """MindForge 主类 - AI Agent 终身记忆系统"""
 
@@ -895,6 +927,15 @@ class MindForge:
         importance = importance if importance is not None else self.config.default_importance
         layer = layer if layer is not None else self.config.default_layer
         memory_type = memory_type if memory_type is not None else MemoryType.TEXT
+
+        # v6.9.5 F3：expires_at / valid_from / valid_to 时间参数归一化。
+        # 签名声明 epoch 秒（float），但 Agent 侧高频误传 ISO 字符串或
+        # datetime 对象——旧实现直接 float() 抛裸 ValueError 栈。统一
+        # 接受 float/int / datetime / ISO 字符串（含尾缀 Z），垃圾输入
+        # 报可读 ValueError 而非栈。
+        expires_at = _coerce_time(expires_at, "expires_at")
+        valid_from = _coerce_time(valid_from, "valid_from")
+        valid_to = _coerce_time(valid_to, "valid_to")
 
         # v5.6.2 安全修复：content 类型与长度校验
         if not isinstance(content, str):
@@ -1930,6 +1971,12 @@ class MindForge:
         v5.5.6 新增 pinned 参数。
         v5.7.6 新增 valid_from/valid_to 参数（bi-temporal 事实有效窗口）。
         """
+        # v6.9.5 F3：时间参数归一化（接受 datetime / ISO 字符串）。
+        # None = 不修改该字段，保持原语义；仅对显式传入值做归一化。
+        if valid_from is not None:
+            valid_from = _coerce_time(valid_from, "valid_from")
+        if valid_to is not None:
+            valid_to = _coerce_time(valid_to, "valid_to")
         # v5.6.2 安全修复：隐私访问控制
         entry = self._storage.get_memory(memory_id, actor, session_id)
         if entry is None:
@@ -1994,6 +2041,9 @@ class MindForge:
         关闭旧事实的有效窗口并创建新事实（旧版本保留在版本历史中），
         返回新记忆 id；旧记忆不存在或无权限时返回 None。
         """
+        # v6.9.5 F3：时间参数归一化（None = 使用存储层默认语义，不改动）
+        if valid_from is not None:
+            valid_from = _coerce_time(valid_from, "valid_from")
         old = self._storage.get_memory(entry_id, actor, session_id)
         if old is None:
             return None

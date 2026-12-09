@@ -43,7 +43,12 @@ class TFIDFVectorizer:
                 else:
                     for i in range(len(segment) - 1):
                         tokens.append(segment[i:i+2])
-            elif len(segment) > 1:
+            else:
+                # v6.9.5 F1：单字符 token 不再丢弃。旧实现 len(segment) > 1
+                # 把纯数字/单字母静默丢出索引——"42 号合同"、"plan B"、
+                # "3 个孩子" 这类 token 在 TF-IDF 路上永远命中不了，同一
+                # 前缀查询全库同分、top-1 排序失真。单字符的噪声由 IDF
+                # 自然降权（常见字母 df 高 → idf 低），max_df 剪枝再兜一层。
                 tokens.append(segment)
         return tokens
 

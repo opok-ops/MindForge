@@ -10,6 +10,7 @@ LoCoMo 的 session 日期是自然语言形式（``1:56 pm on 8 May, 2023``）�
 解析收敛到一处，不引入第三方依赖。
 """
 import re
+from datetime import date as _date
 from typing import Optional
 
 _MONTHS = {
@@ -25,6 +26,26 @@ _MDY_RE = re.compile(r"([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})")
 _ISO_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 
 
+def _month_num(name: str) -> Optional[int]:
+    """v6.9.5 F2：月份名归一化——接受全名与 ≥3 字符的缩写（sep/sept）。"""
+    n = name.lower()
+    if len(n) < 3:
+        return None
+    for full, num in _MONTHS.items():
+        if full.startswith(n[:len(n)]) and len(n) <= len(full):
+            if full[:len(n)] == n[:len(n)]:
+                return num
+    return None
+
+
+def _safe_iso(y: int, mo: int, d: int) -> Optional[str]:
+    """v6.9.5 F2：真实日历校验——旧实现只查 1-31，Feb 30 会产出假 ISO。"""
+    try:
+        return _date(y, mo, d).strftime("%Y-%m-%d")
+    except ValueError:
+        return None
+
+
 def to_iso_date(value: Optional[str]) -> Optional[str]:
     """把 LoCoMo 日期字符串归一化为 ``YYYY-MM-DD``；无法解析返回 None。
 
@@ -37,16 +58,17 @@ def to_iso_date(value: Optional[str]) -> Optional[str]:
     m = _ISO_RE.match(s[:10])
     if m:
         y, mo, d = (int(x) for x in m.groups())
-        if 1 <= mo <= 12 and 1 <= d <= 31:
-            return f"{y:04d}-{mo:02d}-{d:02d}"
+        return _safe_iso(y, mo, d)
     m = _DMY_RE.search(s)
     if m:
         d, mon, y = m.group(1), m.group(2).lower(), m.group(3)
-        if mon in _MONTHS:
-            return f"{int(y):04d}-{_MONTHS[mon]:02d}-{int(d):02d}"
+        mo = _month_num(mon)
+        if mo is not None:
+            return _safe_iso(int(y), mo, int(d))
     m = _MDY_RE.search(s)
     if m:
         mon, d, y = m.group(1).lower(), m.group(2), m.group(3)
-        if mon in _MONTHS:
-            return f"{int(y):04d}-{_MONTHS[mon]:02d}-{int(d):02d}"
+        mo = _month_num(mon)
+        if mo is not None:
+            return _safe_iso(int(y), mo, int(d))
     return None

@@ -2680,6 +2680,7 @@ def cmd_dashboard(args):
     scheme = "https" if args.ssl_cert else "http"
     print(c("启动 MindForge 本地控制台...", "cyan"))
     print(f"  地址: {scheme}://{args.host}:{args.port}/dashboard")
+    print(f"  3D 预览: {scheme}://{args.host}:{args.port}/dashboard/3d")
     print(f"  数据库: {getattr(args, 'db_path', None) or '(默认路径)'}")
     if _os.environ.get("MINDFORGE_READONLY", "").strip().lower() in ("1", "true", "yes", "on"):
         print(c("  模式: 只读（MINDFORGE_READONLY=1）", "yellow"))

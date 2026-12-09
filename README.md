@@ -4,9 +4,9 @@
 
 **Lifelong memory for AI agents, in one local file.** Close your agent tonight — tomorrow it still knows your name, your preferences, your project. Encrypted at rest, millisecond recall, no cloud account.
 
-**Hard numbers, not download counts:** 1,803 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+**Hard numbers, not download counts:** 1,814 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.9.2: no team, no funding, 1,803 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.9.3: no team, no funding, 1,814 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 
@@ -16,7 +16,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.2-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.3-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -136,6 +136,7 @@ MindForge-bench run --dataset locomo --data locomo10.json \
 
 ## What's New
 
+- **v6.9.3 — 3D live preview: watch your memory store work** (2026-12-09). `MindForge dashboard` now serves `/dashboard/3d`: memories are stars, `memory_links` are lines, audit events are ripple pulses. Deterministic layout — layer = radius ring (sensory inner → permanent outer), category sector + id-hash jitter = angle, importance = height, access count = size; hover shows preview/tags/access; drag to rotate, wheel to zoom, double-click to reset, idle auto-spin. "Working" feel: the page polls the audit trail every 2s (`since`-incremental), so add/search/delete/evolve pulse their memory nodes in real time and searches flash a banner with the query text. Zero-dependency 3D: Canvas 2D with a hand-written perspective projection (no three.js/WebGL), same shell/data separation and `textContent`-only XSS posture as the 2D dashboard, privacy model identical to `/api/dashboard`. 11 new contract tests; full suite **1,814** (1,811 passed / 3 skipped). Defaults unchanged.
 - **v6.9.2 — full-surface bug audit: no more silent wrong results or stack traces** (2026-12-08). SQLite treats a negative LIMIT as "unlimited" and a negative OFFSET as 0 — `list --limit -5` used to silently return every row and print `use --offset -5 for more`; `tags --top -5` silently dropped the stats; `search --limit -3` raised a raw ValueError. All 126 numeric CLI entry points (`--limit/--offset/--top/--count/--days/--port`, …) are now validated at the argparse boundary, and `--port` is bounded to 1–65535. The bench CLI validates `--k/--convs/--expand-context/--assembly-*` and turns missing `--data`, missing judge keys, and missing/corrupt reports into readable exit-code-2 errors; `mindforge-bench export` refuses to write an empty submission (missing `records`, malformed report or `--questions` file used to silently write 0 predictions with exit 0). `import_json` now rejects non-object JSON, missing/non-list `memories`, and malformed JSON instead of silently importing 0 rows or raising AttributeError; the REST layer clamps `limit/depth/min_cluster_size/max_nags/max_tokens` through `_safe_int`, MCP drops its three raw `int(args.get("limit"))` sites, and LLM/embedding endpoints must be http(s) so `file://` cannot be misconfigured. 44 new contract tests; full suite **1,803** (1,800 passed / 3 skipped). Behavior on valid input is unchanged.
 - **v6.9.1 — copy honesty: the reranker is a heuristic, not a neural cross-encoder** (2026-12-08). Documentation-only patch, no behavior change. The 5 ms "Cross-Encoder Rerank" figure always measured a dependency-free multi-feature heuristic (token / phrase / n-gram / proximity priors) — `CrossEncoderReranker` loads no transformer weights. Tables now say "+Heuristic Rerank", with an explicit footnote that a neural reranker belongs to the optional `[embedding]` path and is not in that table; website / CLI / MCP / facade copy aligned. Also folds in the post-6.9.0 audit: `CITATION.cff` synced to 6.9.1, the roadmap covers v6.4–v6.9, `BASELINE.md` is marked as a frozen 2026-12-03 snapshot, and `REPO_EXPOSURE` refreshed to 1,759 tests / 75.83%. Packaging re-verified: the wheel contains only `mindforge/*` plus the `MindForge.py` shim; `import mindforge` takes 129 ms and pulls no heavy optional dependency. Full suite 1,759.
 - **v6.9.0 — assembly layer: bucket-routed retrieval + LoCoMo-Refined export** (2026-12-08). The bench pipeline now routes weak buckets to existing product capabilities instead of reimplementing retrieval in the harness: multi-hop → `search_chain` (zero-LLM entity decomposition), temporal → new `search_temporal` (bi-temporal `_fact_current` + time-anchor iteration), open-domain → `search_broad`; strong buckets keep plain search. Base candidates are preserved in order and assembly results only fill the remaining budget — zero regressions by construction (an earlier global re-rank was measured to evict temporal evidence, 1.0→0.0, and was rejected). Also fixed the root cause that made LoCoMo time anchors dead all along: dates like `"1:56 pm on 8 May, 2023"` were truncated by `[:10]` into an unparseable string, so `_parse_query_window` / `_normalize_temporal` never fired; `mindforge/bench/dates.py` now parses them to strict ISO. New `mindforge-bench export --format locomo-refined` emits the official `{"qa_id": "conv-26#q0000", "predicted_answer": ...}` JSONL. Deterministic evidence recall on the three v6.8.8 wrong pools (276 questions with gold evidence, no LLM): all-evidence 49.3% → **66.3%** (multi-hop 34.5→55.6, temporal 74.4→84.1, open-domain 50.0→67.3; 47 gains / 0 regressions). Honest boundary: a plain k=60 base still leads on multi-hop (62.7%) and by 3.6pt overall — assembly recovers most of the larger-k gain through per-bucket routing, it does not beat k=60 for free. No judged rerun this round (no LLM key in the environment); latest judged score remains **75.83%**. 33 new contracts; full suite 1,759. Defaults unchanged.
@@ -227,7 +228,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 **Integration**
 
-- **Local dashboard (new in v6.8.1)** — `MindForge dashboard` opens a read-only web console: stat cards, distributions, tags, recent memories, search. Self-contained single page, no dependencies, no build step.
+- **Local dashboard (new in v6.8.1)** — `MindForge dashboard` opens a read-only web console: stat cards, distributions, tags, recent memories, search. Self-contained single page, no dependencies, no build step. Since v6.9.3 it also serves `/dashboard/3d` — a zero-dependency 3D live view of your memory store (stars = memories, lines = links, ripples = audit events).
 - **One-command integration (new in v6.8.1)** — `MindForge integrate --target mcp` prints copy-paste snippets for MCP / LangGraph / CrewAI / Python / REST / CLI.
 - **MCP server** — 90 tools, drop into Claude Code, OpenClaw, or any MCP client.
 - **Federated memory** — federated protocol and local queue with trust levels, ACLs, and conflict resolution; transport is provided by the host application.
@@ -241,7 +242,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│           MindForge v6.9.2             │
+│           MindForge v6.9.3             │
 │  Cognitive Layer  Personality · KnowledgeGraph       │
 │                   MemoryEvolution · FederatedMemory  │
 ├──────────────────────────────────────────────────────┤

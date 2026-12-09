@@ -2746,6 +2746,129 @@ class MindForge:
             "recent": [_entry_view(e) for e in recent_entries],
         }
 
+    def dashboard_3d_snapshot(self,
+                              actor: str = "",
+                              session_id: str = "",
+                              node_limit: int = 800,
+                              link_limit: int = 500,
+                              event_limit: int = 40,
+                              event_since: float = 0.0,
+                              preview_chars: int = 60) -> Dict[str, Any]:
+        """三维可视化快照（v6.9.3 新增）。
+
+        供 REST 端点 /api/dashboard3d 与 /dashboard/3d 页面使用：
+        记忆节点（坐标在页面端按时间/重要性/层级确定性计算）+ 记忆关联边
+        + 审计事件流（页面轮询 ``since`` 增量拉取，形成"工作时"的实时脉冲）。
+
+        隐私模型与 dashboard_summary 完全一致：带 actor 时仅返回该 actor
+        可见的记忆；链接只保留两端点均在可见集合内的边；事件经
+        export_audit 的 actor 过滤。
+
+        Args:
+            actor: 调用者身份（空 = 本地单属主全量视图）。
+            session_id: 会话隔离键。
+            node_limit: 节点上限（1–5000，取最近的 node_limit 条）。
+            link_limit: 关联边扫描上限（1–5000）。
+            event_limit: 审计事件条数（1–200）。
+            event_since: 只返回该时间戳之后的事件（增量轮询）。
+            preview_chars: 单条内容预览截断长度（1–200）。
+
+        Returns:
+            {"nodes": [...], "links": [...], "events": [...],
+             "total", "by_layer", "db_size_bytes", "encrypted",
+             "readonly", "generated_at"}
+        """
+        import os as _os
+
+        node_limit = max(1, min(int(node_limit), 5000))
+        link_limit = max(1, min(int(link_limit), 5000))
+        event_limit = max(1, min(int(event_limit), 200))
+        event_since = max(0.0, float(event_since))
+        preview_chars = max(1, min(int(preview_chars), 200))
+
+        _IMPORTANCE_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+
+        if actor:
+            entries = self._authorized_memories(
+                limit=node_limit, actor=actor, session_id=session_id)
+        else:
+            entries = self._storage.list_memories(
+                limit=node_limit, sort_by="created_at", sort_order="desc")
+
+        nodes: List[Dict[str, Any]] = []
+        visible_ids = set()
+        for entry in entries:
+            mid = getattr(entry, "id", "")
+            if not mid:
+                continue
+            visible_ids.add(mid)
+            content = self._storage._plaintext_for_index(entry)
+            if len(content) > preview_chars:
+                content = content[:preview_chars]
+            imp = getattr(entry.importance, "value", str(entry.importance))
+            nodes.append({
+                "id": mid,
+                "layer": getattr(entry.layer, "value", str(entry.layer)),
+                "category": entry.category or "general",
+                "importance": _IMPORTANCE_RANK.get(str(imp).upper(), 2),
+                "privacy": getattr(entry.privacy, "value", str(entry.privacy)),
+                "created_at": getattr(entry, "created_at", 0),
+                "access_count": getattr(entry, "access_count", 0),
+                "starred": bool(getattr(entry, "starred", False)),
+                "preview": content,
+                "tags": list(entry.tags or []),
+            })
+
+        links: List[Dict[str, str]] = []
+        if visible_ids:
+            try:
+                conn = self._storage._get_conn()
+                rows = conn.execute(
+                    "SELECT source_id, target_id FROM memory_links "
+                    "LIMIT ?", (link_limit,)).fetchall()
+                for row in rows:
+                    src = row[0] if isinstance(row[0], str) else row["source_id"]
+                    tgt = row[1] if isinstance(row[1], str) else row["target_id"]
+                    if src in visible_ids and tgt in visible_ids:
+                        links.append({"s": src, "t": tgt})
+            except Exception:
+                links = []
+
+        events: List[Dict[str, Any]] = []
+        try:
+            for ev in self._storage.export_audit(
+                    limit=event_limit, since=event_since, actor=actor):
+                events.append({
+                    "action": str(ev.get("action", "")),
+                    "memory_id": str(ev.get("memory_id", "") or ""),
+                    "ts": float(ev.get("timestamp", 0) or 0),
+                    "query": str((ev.get("details") or {}).get("query", "") or ""),
+                })
+        except Exception:
+            events = []
+
+        by_layer: Dict[str, int] = {}
+        for node in nodes:
+            by_layer[node["layer"]] = by_layer.get(node["layer"], 0) + 1
+
+        try:
+            db_size = Path(str(self.config.db_path)).expanduser().stat().st_size
+        except (OSError, TypeError):
+            db_size = 0
+
+        return {
+            "nodes": nodes,
+            "links": links,
+            "events": events,
+            "total": len(nodes),
+            "by_layer": by_layer,
+            "db_size_bytes": db_size,
+            "encrypted": bool(getattr(self._storage, "encrypted", False)),
+            "readonly": _os.environ.get("MINDFORGE_READONLY", "").strip().lower()
+            in ("1", "true", "yes", "on"),
+            "generated_at": datetime.now(timezone.utc).timestamp(),
+        }
+
     def memory_health_dashboard(self) -> Dict[str, Any]:
         """记忆健康仪表盘（v5.7.0 新增）
 

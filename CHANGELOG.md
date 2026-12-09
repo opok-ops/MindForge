@@ -3,6 +3,28 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.3] - 2026-12-09
+
+三维可视化预览：把"记忆库正在工作"变成一眼可见的画面。
+
+- **`/dashboard/3d` 页面**（`MindForge dashboard` 启动后直接访问）：
+  记忆是星点、`memory_links` 关联是连线、审计事件是涟漪脉冲。三维布局
+  确定性计算——半径环 = 记忆层级（sensory 内环 → permanent 外环）、
+  角度 = category 扇区 + id 哈希抖动、高度 = 重要性、点大小 =
+  访问次数；星标记忆加亮描边，悬停显示预览/标签/访问数。交互：拖拽
+  旋转、滚轮缩放、双击复位、空闲自动旋转。
+- **"工作时"实时感**：页面 2s 轮询审计事件增量（`since` 时间戳），
+  add / search / delete / evolve 等动作触发对应记忆节点的脉冲涟漪，
+  search 事件在顶部横幅显示查询词；右侧为滚动事件流。
+- **零依赖 3D**：不引 three.js / WebGL——Canvas 2D + 手写透视投影
+  （约 60 行），符合仓库零依赖与 CSP `default-src 'none'` 约定；壳与
+  数据端点分离（壳免认证且无数据，快照走认证后
+  `/api/dashboard3d`），动态数据一律 `textContent` 构建。
+- **隐私模型与 /api/dashboard 完全一致**：带 actor 时仅返回该 actor
+  可见的记忆，关联边只保留两端点均在可见集合内的边。
+- 新增 11 项契约测试（`tests/test_v693_dashboard3d.py`）；全量
+  **1814** 项通过（1811 passed / 3 skipped）。默认行为不变。
+
 ## [6.9.2] - 2026-12-08
 
 全面 bug 审计版：消灭「静默错误结果」与「抛栈」两类缺陷，统一输入校验

@@ -16,14 +16,15 @@ MindForge REST API Server
 最小暴露面），数据仍全部位于 _check_auth 之后的 /api/dashboard 与
 /api/search。
 
-**本表是摘选，不是权威清单。** 当前实现的分发点共 **66** 个
-（按方法：GET 40 / POST 24 / PUT 1 / DELETE 1，v6.8.0 起；口径见
+**本表是摘选，不是权威清单。** 当前实现的分发点共 **67** 个
+（按方法：GET 41 / POST 24 / PUT 1 / DELETE 1，v6.9.3 起；口径见
 `scripts/check_docs_consistency.py` 第 [8] 组——它直接解析 `do_*` 方法体，
 数字漂移会被 CI 拦下）。此前这里写着「路由表」却只列了 24 条，
 读代码的人据此估算接口规模，会低估一半以上。v6.5.6 起 65 个
 （GDPR 报告/导出/擦除 + 压缩 2 条）；v6.8.0 起 66 个
 （+ /api/dashboard 控制台聚合数据；/dashboard 控制台壳不含 /api/
-前缀，不计入本口径）。
+前缀，不计入本口径）；v6.9.3 起 67 个（+ /api/dashboard3d 三维
+可视化快照；/dashboard/3d 壳同样不含 /api/ 前缀，不计入）。
 
   Method  Path                   说明                      分发位置
   ------  ----------------------  ------------------------  --------------
@@ -702,7 +703,8 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
         # v6.8.0：/dashboard 控制台壳加入免认证白名单——壳仅含静态
         # HTML/CSS/JS 与版本号，不含记忆数据；数据端点 /api/dashboard
         # 与 /api/search 仍一律 _check_auth（见各自分支前无需再判）。
-        if path not in ("/api/health", "/", "/dashboard") and not self._check_auth():
+        if path not in ("/api/health", "/", "/dashboard", "/dashboard/3d") \
+                and not self._check_auth():
             return
 
         try:
@@ -711,6 +713,17 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 # 不含任何记忆数据；数据由页面经 /api/dashboard 与
                 # /api/search（均在 _check_auth 之后）拉取。
                 self._send_dashboard_shell()
+                return
+
+            if path == "/dashboard/3d":
+                # v6.9.3：三维可视化预览壳。与 /dashboard 同一安全模型：
+                # 静态自包含 HTML（Canvas 2D 手写透视投影，零依赖），
+                # 不含任何记忆数据；数据由页面经 /api/dashboard3d
+                # （在 _check_auth 之后）拉取。
+                from mindforge.dashboard.page3d import (
+                    render_dashboard3d_page, DASHBOARD_CSP)
+                self._send_html(
+                    render_dashboard3d_page(MF_VERSION), csp=DASHBOARD_CSP)
                 return
 
             if path == "/api/health":
@@ -749,6 +762,33 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 summary["version"] = MF_VERSION
                 summary["actor"] = actor
                 self._send_json(summary)
+
+            elif path == "/api/dashboard3d":
+                # v6.9.3：三维可视化快照（需认证）。隐私模型与
+                # /api/dashboard 完全一致；节点上限默认 800，
+                # 事件经 since 增量轮询（页面 2s 一次）。
+                actor = self._extract_actor(qs)
+                session_id = qs.get("session", [""])[0] or ""
+                snap = self.mindforge.dashboard_3d_snapshot(
+                    actor=actor, session_id=session_id,
+                    node_limit=_safe_int(
+                        qs.get("node_limit", ["800"])[0], default=800,
+                        min_val=1, max_val=5000),
+                    link_limit=_safe_int(
+                        qs.get("link_limit", ["500"])[0], default=500,
+                        min_val=1, max_val=5000),
+                    event_limit=_safe_int(
+                        qs.get("event_limit", ["40"])[0], default=40,
+                        min_val=1, max_val=200),
+                    event_since=_safe_float(
+                        qs.get("event_since", ["0"])[0], default=0.0,
+                        min_val=0.0, max_val=4102444800.0),
+                    preview_chars=_safe_int(
+                        qs.get("preview_chars", ["60"])[0], default=60,
+                        min_val=1, max_val=200))
+                snap["version"] = MF_VERSION
+                snap["actor"] = actor
+                self._send_json(snap)
 
             elif path == "/api/stats":
                 if not self._global_admin_allowed():

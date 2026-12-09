@@ -4,9 +4,9 @@
 
 **AI Agent 的终身记忆库，就在本地一个文件里。** 今晚关掉你的 Agent，明天它还记得你的名字、你的偏好、你的项目。正文静态加密、毫秒级召回、不需要任何云账号。
 
-**硬实力数字，不是下载量：** 1803 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+**硬实力数字，不是下载量：** 1814 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
-> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.2：没有团队，没有融资，1803 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.3：没有团队，没有融资，1814 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨** · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -14,7 +14,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.2-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.3-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -132,6 +132,7 @@ MindForge stats
 
 ## 最新动态
 
+- **v6.9.3 — 三维可视化预览：看见记忆库正在工作**（2026-12-09）。`MindForge dashboard` 现在同时服务 `/dashboard/3d`：记忆是星点、`memory_links` 关联是连线、审计事件是涟漪脉冲。三维布局确定性计算——半径环 = 记忆层级（sensory 内环 → permanent 外环）、角度 = category 扇区 + id 哈希抖动、高度 = 重要性、点大小 = 访问次数；悬停显示预览/标签/访问数；拖拽旋转、滚轮缩放、双击复位、空闲自动旋转。"工作时"实时感：页面 2s 轮询审计事件增量，add / search / delete / evolve 实时点亮对应记忆节点，search 事件在顶部横幅显示查询词。零依赖 3D：Canvas 2D + 手写透视投影（不引 three.js/WebGL），与 2D 控制台同一套壳/数据分离与 textContent-only XSS 姿态，隐私模型与 `/api/dashboard` 完全一致。新增 11 项契约测试，全量 **1814** 项（1811 passed / 3 skipped）。默认行为不变。
 - **v6.9.2 — 全面 bug 审计：消灭"静默错误结果"与"抛栈"**（2026-12-08）。SQLite 把负数 LIMIT 当成"不限"、负数 OFFSET 当成 0——`list --limit -5` 曾静默返回全部行并打印 `使用 --offset -5 查看更多`，`tags --top -5` 静默丢掉统计，`search --limit -3` 直接抛 ValueError 栈。126 处数值型 CLI 入口（`--limit/--offset/--top/--count/--days/--port` 等）统一在 argparse 边界校验，`--port` 限 1–65535。bench CLI 校验 `--k/--convs/--expand-context/--assembly-*`，缺 `--data`、缺判官 key、报告缺失/损坏一律改为可读错误 + 退出码 2；`mindforge-bench export` 拒绝写空提交（缺 `records`、报告或 `--questions` 损坏此前会静默写出 0 条预测且退出码 0）。`import_json` 对非对象 JSON、缺/非数组 `memories`、JSON 损坏显式报错（此前静默导入 0 条或抛 AttributeError）；REST 层 `limit/depth/min_cluster_size/max_nags/max_tokens` 统一走 `_safe_int` 夹取，MCP 去掉三处裸 `int(args.get("limit"))`，LLM/嵌入端点限定 http(s) 防 `file://` 误配。新增 44 项契约测试，全量 **1803** 项（1800 passed / 3 skipped）。正常输入下行为不变。
 - **v6.9.1 — 文案诚实性：重排是启发式，不是神经 cross-encoder**（2026-12-08）。纯文档补丁，无行为变更。5 ms 的 "Cross-Encoder Rerank" 一直是零依赖多特征启发式（token / 短语 / n-gram / 词距先验）——`CrossEncoderReranker` 不加载任何 transformer 权重。表格改为 "+启发式重排"，并加脚注说明神经重排属于可选 `[embedding]` 路径、不在该表内；官网 / CLI / MCP / Facade 文案同步。同时合入 6.9.0 后的审计修正：`CITATION.cff` 同步 6.9.1、路线图覆盖 v6.4–v6.9、`BASELINE.md` 标注为 2026-12-03 冻结快照、`REPO_EXPOSURE` 刷新为 1,759 项 / 75.83%。打包复核：wheel 仅含 `mindforge/*` 与 `MindForge.py` 垫片；`import mindforge` 129 ms，不拉任何重型可选依赖。全量 1759 项。
 - **v6.9.0 — 装配层：按桶路由检索 + LoCoMo-Refined 导出**（2026-12-08）。评测管线不再在 harness 里重写检索，而是按类别路由到既有产品能力：多跳 → `search_chain`（零 LLM 实体拆解）、时序 → 新增 `search_temporal`（bi-temporal `_fact_current` + 时间锚迭代）、开放域 → `search_broad`；单跳 / 对抗桶保持普通检索。底座候选原序全量保留，装配结果只填补剩余预算——0 回退是构造性的（初版全局按相关度重排实测会把时序证据挤出 top-K，1.0→0.0，已废弃）。修复 LoCoMo 时间锚长期失效的根因：`"1:56 pm on 8 May, 2023"` 这类日期被 `[:10]` 截断成不可解析字符串，`_parse_query_window` / `_normalize_temporal` 从未生效；`mindforge/bench/dates.py` 现统一解析为严格 ISO。新增 `mindforge-bench export --format locomo-refined`，输出官方 `{"qa_id": "conv-26#q0000", "predicted_answer": ...}` JSONL。三个 v6.8.8 错题池（276 条有金标证据，无 LLM）确定性证据召回：全证据 49.3% → **66.3%**（多跳 34.5→55.6、时序 74.4→84.1、开放域 50.0→67.3；47 增 / 0 退）。诚实边界：纯 k=60 底座在多跳仍更高（62.7%），合计领先 3.6pt——装配层是用按桶路由换回大部分加大 k 的收益，不是免费超过 k=60。本轮未重跑判分（环境无 LLM key），最新判分仍为 **75.83%**。33 项新契约，全量 1759 项。默认行为不变。
@@ -212,7 +213,7 @@ v6.1.3 – v6.4.9 连发（2026-11-01 → 11-11，两日内四发），由 **125
 
 **集成**
 
-- **本地仪表盘（v6.8.1 新增）** — `MindForge dashboard` 打开只读 Web 控制台：统计卡片、分布图、标签、最近记忆与搜索。自包含单页，零依赖，无构建步骤。
+- **本地仪表盘（v6.8.1 新增）** — `MindForge dashboard` 打开只读 Web 控制台：统计卡片、分布图、标签、最近记忆与搜索。自包含单页，零依赖，无构建步骤。v6.9.3 起同时服务 `/dashboard/3d` —— 记忆库的零依赖 3D 实时视图（星点 = 记忆、连线 = 关联、涟漪 = 审计事件）。
 - **一条命令接入（v6.8.1 新增）** — `MindForge integrate --target mcp` 打印 MCP / LangGraph / CrewAI / Python / REST / CLI 可复制接入片段。
 - **MCP Server** — 90 个工具，可直接接入 Claude Code、OpenClaw 或任意 MCP 客户端。
 - **联邦记忆** — 联邦协议与本地队列，含信任等级、ACL 与冲突解决；传输由宿主应用提供。

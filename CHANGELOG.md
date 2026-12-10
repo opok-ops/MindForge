@@ -3,6 +3,35 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.7] - 2026-12-10
+
+检索上限 II：k/预算帕累托扫描落地（v7 路线五小版本序列第 3 步，验收线
+「多跳 ≥ 80% / 时序 ≥ 90% / 开放域 ≥ 75%」全部达成）；多跳检索反馈式
+二跳**实测证伪**，保持默认关闭。产品默认行为不变。
+
+- **帕累托点实测（LoCoMo 全池 1,977 问，ctxwin=3，dense = fastembed
+  BAAI/bge-small-en-v1.5 384 维）**：纯底座 dense **k=90** —— 多跳
+  **84%** / 时序 **97%** / 开放域 **81%** / 单跳 **100%** / 对抗
+  **100%**，整体 **96.1%**（任一命中口径：多跳 100% / 时序 98% /
+  开放域 94%）。逐桶对照 v6.9.6 的 k60 dense+装配基线（74 / 95 / 76 /
+  99 / 100，整体 93.9%）**0 回退**。
+- **反馈式二跳（`chain_feedback`）：证伪**。3 会话子集（494 问）同口径
+  对照：fb0 与 fb1 多跳全证据命中同为 **79%**、整体同为 94.7%——链式
+  结果常占满路由名额，追加候选只能在预算余量内补位，逐题差分仅 2 题
+  证据覆盖率 0.5 → 0.75（`all` 命中口径 0 变化）。给链式结果留名额的
+  变体（截断到预算一半）实测**更差**（多跳 79% → 74%，整体 94.7% →
+  93.9%），整体否决。开关保留（`--chain-feedback N` / 后端
+  `chain_feedback=`），**默认 0**。
+- **量测协议开关**：`benchmarks/locomo_evidence_recall.py` 新增
+  `--base-results K`（装配层底座名额；0 = v6.9.6 协议，>0 = 与
+  `AssemblyMindForgeBackend` 同口径），为 v6.9.8 的装配层对齐量测就位。
+- **修复（真缺陷）**：`AssemblyMindForgeBackend.search()` 依赖 `__init__`
+  写入的 `_chain_feedback`，经 `object.__new__` 构造的后端（既有契约
+  测试形态）直接 `AttributeError`。改为类级默认值 `_chain_feedback = 0`
+  + `getattr` 兜底，并补回归契约。
+- 新增 16 项契约测试（`tests/test_v697_chain_feedback.py`），测试数
+  1846 → **1862**；全量 **1862** 项通过（1859 passed / 3 skipped）。
+
 ## [6.9.6] - 2026-12-10
 
 检索上限 I：bench 接入 `[embedding]` dense 路 + 三路词法混合召回（v7 路线

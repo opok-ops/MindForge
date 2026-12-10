@@ -96,6 +96,9 @@ def cmd_run(argv: List[str]) -> int:
     p.add_argument("--embedding", default=None,
                    help="v6.9.6：dense 路后端（fastembed=本地 ONNX 轻量 /"
                         " fake=确定性伪向量）；缺省 = 纯词法三路 58.4% 口径")
+    p.add_argument("--chain-feedback", type=_int_arg(0), default=0,
+                   dest="chain_feedback",
+                   help="v6.9.7：多跳检索反馈式追加跳数（默认 0 = 关闭）")
     p.add_argument("--json", default=None, help="报告输出路径")
     args = p.parse_args(argv)
 
@@ -131,7 +134,8 @@ def cmd_run(argv: List[str]) -> int:
     if args.backend == "mindforge-assembly":
         backend_kwargs.update(
             budget_multiplier=args.assembly_budget_multiplier,
-            max_budget=args.assembly_max_budget)
+            max_budget=args.assembly_max_budget,
+            chain_feedback=args.chain_feedback)
     try:
         backend = backend_cls(**backend_kwargs)
     except (OSError, ValueError) as e:

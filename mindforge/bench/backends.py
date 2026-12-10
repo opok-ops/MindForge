@@ -177,16 +177,21 @@ class AssemblyMindForgeBackend(MindForgeBackend):
     """
 
     name = "mindforge-assembly"
+    # v6.9.7：类级默认值——search() 不得依赖 __init__ 一定跑过
+    # （object.__new__ 构造的鸭子类型后端 / 子类覆盖场景）。
+    _chain_feedback = 0
 
     def __init__(self, encrypted: bool = False, seed: int = 42,
                  workdir: Optional[str] = None,
                  budget_multiplier: int = 2,
                  max_budget: int = 60,
-                 embedding: Optional[str] = None) -> None:
+                 embedding: Optional[str] = None,
+                 chain_feedback: int = 0) -> None:
         super().__init__(encrypted=encrypted, seed=seed, workdir=workdir,
                          embedding=embedding)
         self._budget_multiplier = max(1, int(budget_multiplier))
         self._max_budget = max(1, int(max_budget))
+        self._chain_feedback = max(0, int(chain_feedback))
         self.last_strategy: str = ""
 
     def search(self, query: str, k: int, expand_context: int = 0,
@@ -202,7 +207,8 @@ class AssemblyMindForgeBackend(MindForgeBackend):
         res = assemble_search(
             self._mf, query, max_results=budget,
             expand_context=expand_context, time_anchor=time_anchor,
-            category=category, base_results=k)
+            category=category, base_results=k,
+            chain_feedback=getattr(self, "_chain_feedback", 0))
         self.last_strategy = getattr(res, "strategy_used", "")
         return [self._to_chunk(h) for h in res.chunks[:budget]]
 

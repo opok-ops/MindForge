@@ -91,6 +91,12 @@ def main():
                     help="v6.9.6：mindforge-assembly 走装配层路由"
                          "（search_chain/search_temporal/search_broad + 底座融合），"
                          "dense 路由 MINDFORGE_EMBEDDING_BACKEND 控制")
+    ap.add_argument("--chain-feedback", type=int, default=0,
+                    help="v6.9.7：多跳检索反馈式追加跳数（装配层 chain_feedback）")
+    ap.add_argument("--base-results", type=int, default=0,
+                    help="v6.9.8：装配层底座名额（0 = 与预算等宽，"
+                         "即 v6.9.6 协议；>0 = 与 AssemblyMindForgeBackend "
+                         "同口径 base_results=k）")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
@@ -154,12 +160,15 @@ def main():
                 if args.backend == "mindforge-assembly":
                     # v6.9.6：装配层路由（类别透传，与 AssemblyMindForgeBackend
                     # 同源；R 作为预算上限传入，底座证据原序保留）
+                    # v6.9.7/6.9.8：chain_feedback 追加跳 + base_results 对齐
                     from mindforge.bench.assembly import assemble_search
                     hits = assemble_search(
                         mf, qa["question"], max_results=R,
                         expand_context=args.ctxwin,
                         time_anchor=anchor or None,
-                        category=str(qa.get("category")))
+                        category=str(qa.get("category")),
+                        base_results=(args.base_results or None),
+                        chain_feedback=args.chain_feedback)
                 else:
                     hits = mf.search(qa["question"], max_results=R,
                                      expand_context=args.ctxwin,
@@ -195,7 +204,8 @@ def main():
     out_f.close()
 
     # 汇总
-    recs = [json.loads(l) for l in open(out_path, encoding="utf-8") if l.strip()]
+    recs = [json.loads(line) for line in open(out_path, encoding="utf-8")
+            if line.strip()]
     from collections import defaultdict
     agg = defaultdict(lambda: defaultdict(list))
     for r in recs:

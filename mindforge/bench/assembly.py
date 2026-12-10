@@ -132,15 +132,50 @@ def _merge_ranked(primary, extra, limit: int):
     return merged
 
 
+def _extract_anchors(mf: Any, chunks, limit: int = 5) -> List[str]:
+    """从检索结果里抽实体锚（KG 规则抽取，零 LLM；失败则尾部词兜底）。
+
+    v6.9.7：search_chain 内部用的是同一套抽取逻辑，这里抽成装配层
+    公共函数，供检索反馈式追加跳复用——追加跳的锚来自「链式检索的
+    产物」，而不是原问句的实体词典。
+    """
+    anchors: List[str] = []
+    try:
+        kg = mf._knowledge_graph
+        texts = " ".join(c.content for c in chunks)
+        for name, _etype in kg.extract_entities(texts):
+            if name and name not in anchors:
+                anchors.append(name)
+            if len(anchors) >= limit:
+                break
+    except Exception:
+        anchors = []
+    if not anchors:
+        for c in chunks[:limit]:
+            tail = " ".join(c.content.split()[-3:])
+            if tail and tail not in anchors:
+                anchors.append(tail)
+            if len(anchors) >= limit:
+                break
+    return anchors
+
+
 def assemble_search(mf: Any, query: str, max_results: int,
                     expand_context: int = 0,
                     time_anchor: Optional[str] = None,
                     category: Optional[str] = None,
-                    base_results: Optional[int] = None):
+                    base_results: Optional[int] = None,
+                    chain_feedback: int = 0):
     """按问题类别路由到产品检索能力，并以普通 search 为安全底座。
 
     ``base_results``：底座检索名额（默认 = ``max_results``）。装配后端
     传入原始 k，让底座证据全量保留，路由结果只填剩余预算。
+
+    ``chain_feedback``（v6.9.7）：多跳路由的检索反馈式追加跳数。>0 时
+    从链式检索产物里再抽实体锚，带着锚追加一次普通检索，新候选排在
+    链式结果之后——底座优先合并不变，追加跳只能在预算余量内补位，
+    构造上不会把底座证据挤掉。实测全证据命中口径 0 增益（见 CHANGELOG
+    v6.9.7 证伪记录），因此**默认 0**，仅作量测实验开关保留。
     """
     from mindforge.core.query import RecallResult
 
@@ -162,6 +197,37 @@ def assemble_search(mf: Any, query: str, max_results: int,
                 expand_context=expand_context,
                 time_anchor=time_anchor)
             strategy = "chain+base"
+            hops = 0
+            for _ in range(max(0, int(chain_feedback))):
+                if not routed or not routed.chunks:
+                    break
+                # v6.9.7 实测：追加候选排在链式结果之后，只能在预算余量内
+                # 补位（链式结果常占满路由名额）——全证据命中口径 0 变化，
+                # 仅 2 题证据覆盖率 0.5 → 0.75。给链式结果留名额的变体
+                # （截断到预算一半）实测更差（多跳 79% → 74%），已否决。
+                seed_chunks = list(routed.chunks)
+                anchors = _extract_anchors(mf, seed_chunks)
+                if not anchors:
+                    break
+                extra = mf.search(f"{query} {' '.join(anchors)}",
+                                  max_results=max_results,
+                                  expand_context=expand_context,
+                                  time_anchor=time_anchor)
+                known = {c.memory_id for c in seed_chunks}
+                new = [c for c in extra.chunks
+                       if c.memory_id not in known]
+                if not new:
+                    break
+                hops += 1
+                routed = RecallResult(
+                    chunks=seed_chunks + new,
+                    total_found=len(seed_chunks) + len(new),
+                    query_time_ms=round((routed.query_time_ms or 0.0)
+                                        + (extra.query_time_ms or 0.0), 2),
+                    strategy_used=routed.strategy_used,
+                    token_estimate=0)
+            if hops:
+                strategy = f"chain+feedback{hops}+base"
     elif kind == "temporal":
         routed = mf.search_temporal(
             query, max_results=max_results,

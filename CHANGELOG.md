@@ -3,6 +3,34 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.9] - 2026-12-10
+
+答案质量预演（v7 路线五小版本序列第 5 步）：无 LLM key 环境下的确定性
+answerer 强化 + 差分口径冻结。产品默认行为不变（answerer 属评测层）。
+
+- **确定性相对时间换算（默认开）**：`resolve_relative_time()` 按片段
+  `[YYYY-MM-DD]` 锚点把 yesterday / last night / the day before
+  yesterday / last week / next week / N days ago / N weeks ago 换算成
+  绝对日期（ISO + 英文长格式），**只追加不替换**原句——原句命中的金标
+  不受影响，0 反转是构造性保证。重叠保护保证长表达式优先
+  （"the day before yesterday" 不再同时产出 −2 与 −1）。
+- **存在性门（对抗桶，默认关）**：仅 adversarial 类别、最佳句与问句
+  零 token 重叠时答 "not mentioned"；非对抗桶不触碰。
+- **A/B 实测（3 会话 497 问，确定性判官，无 LLM）**：换算 **+4 题回收
+  （全部 temporal）/ 0 反转**，确定性判官 acc 6.6% → 7.4%；存在性门
+  **0 题预测变化**——抽取式最佳句与问句的 token 重叠几乎不可能为 0，
+  门在实测中从未触发，故保持默认关（开关保留）。
+  **诚实边界**：确定性判官是严格子串代理指标，不是判官分；最新判分仍是
+  v6.8.8 的 **75.83%**（1,506/1,986，j3）。
+- **runner 类别透传**：`run_benchmark` 把 `category` 传给 answerer，旧
+  签名 answerer 在 TypeError 上自动降级——第三方 answerer 零改动。
+- **CLI**：`--no-resolve-time` / `--existence-gate` 差分开关。
+- **防泄漏契约更新**：answerer 签名新增 `category`（问题类别标签，与
+  backend 路由同源，非金标），`tests/test_bench_v670.py` 的防泄漏断言
+  改为「参数白名单 + 禁 gold 形参」。
+- 新增 26 项契约（`tests/test_v699_answerer.py`），测试数 1862 →
+  **1888**；全量 **1888** 项通过（1885 passed / 3 skipped）。
+
 ## [6.9.8] - 2026-12-10
 
 装配层对齐（v7 路线五小版本序列第 4 步）：对齐协议重扫装配预算，

@@ -109,7 +109,12 @@ def run_benchmark(items: List[Dict[str, Any]], backend: Any,
                 if retrieved and first_rank == 0:
                     first_rank = len(chunks)  # 跨片段聚合命中，记 K
 
-            pred = answerer.answer(it["question"], chunks)
+            # v6.9.9：类别透传给 answerer（桶级存在性门需要），旧签名降级
+            try:
+                pred = answerer.answer(it["question"], chunks,
+                                       category=it.get("category", ""))
+            except TypeError:
+                pred = answerer.answer(it["question"], chunks)
             verdict = judge.score(it, pred, chunks)
             records.append({
                 "qid": it["qid"],

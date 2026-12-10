@@ -99,6 +99,12 @@ def cmd_run(argv: List[str]) -> int:
     p.add_argument("--chain-feedback", type=_int_arg(0), default=0,
                    dest="chain_feedback",
                    help="v6.9.7：多跳检索反馈式追加跳数（默认 0 = 关闭）")
+    p.add_argument("--no-resolve-time", action="store_false",
+                   dest="resolve_time",
+                   help="v6.9.9：关闭抽取式答案的确定性相对时间换算")
+    p.add_argument("--existence-gate", action="store_true",
+                   dest="existence_gate",
+                   help="v6.9.9：对抗桶零重叠时答 not mentioned（默认关）")
     p.add_argument("--json", default=None, help="报告输出路径")
     args = p.parse_args(argv)
 
@@ -122,7 +128,9 @@ def cmd_run(argv: List[str]) -> int:
             args.answerer,
             api_key=_pick_key(args.answerer_api_key),
             base_url=args.answerer_base_url,
-            model=args.answerer_model)
+            model=args.answerer_model,
+            resolve_time=args.resolve_time,
+            existence_gate=args.existence_gate)
     except ValueError as e:
         return _fail(str(e))
 

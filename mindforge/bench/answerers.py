@@ -54,19 +54,113 @@ def _overlap_score(sentence: str, query: str) -> int:
     return len(q_tokens & s_tokens)
 
 
+# ---------- v6.9.9：确定性相对时间换算 ----------
+_DATE_PREFIX_RE = re.compile(r"^\s*\[(\d{4}-\d{2}-\d{2})\]")
+_MONTHS = ["January", "February", "March", "April", "May", "June", "July",
+           "August", "September", "October", "November", "December"]
+
+# 表达式 → 相对锚点日期的天数偏移；("N", k) 表示 N 天 / N 周 × 7
+_RELATIVE_RULES = [
+    (re.compile(r"\bthe day before yesterday\b", re.I), ("d", -2)),
+    (re.compile(r"\byesterday\b", re.I), ("d", -1)),
+    (re.compile(r"\blast night\b", re.I), ("d", -1)),
+    (re.compile(r"\btoday\b", re.I), ("d", 0)),
+    (re.compile(r"\btonight\b", re.I), ("d", 0)),
+    (re.compile(r"\btomorrow\b", re.I), ("d", 1)),
+    (re.compile(r"\blast week\b", re.I), ("d", -7)),
+    (re.compile(r"\bnext week\b", re.I), ("d", 7)),
+    (re.compile(r"\b(\d+)\s+days?\s+ago\b", re.I), ("n", 1)),
+    (re.compile(r"\b(\d+)\s+weeks?\s+ago\b", re.I), ("n", 7)),
+]
+
+
+def resolve_relative_time(sentence: str, anchor_iso: str) -> str:
+    """把片段里的相对时间表述按锚点日期换算成绝对日期（确定性，零 LLM）。
+
+    v6.9.9：v6.8.8 的 --refine-rescue 证明 temporal 错题的主因是表达形
+    ——片段用 "last night / 3 days ago" 陈述事实而答案要绝对日期。本函数
+    只在原句**后面追加**换算结果（不替换原句），因此对既有判分口径是
+    纯增量的：原句命中的金标不受影响，新增的绝对日期形态可被命中。
+
+    返回追加文本（无匹配或锚点缺失时返回空串）。
+    """
+    if not sentence or not anchor_iso:
+        return ""
+    try:
+        y, mo, d = (int(x) for x in anchor_iso.split("-"))
+    except (ValueError, AttributeError):
+        return ""
+    from datetime import date as _date, timedelta as _td
+    try:
+        anchor = _date(y, mo, d)
+    except ValueError:
+        return ""
+    out = []
+    used_spans: List[tuple] = []
+    for rx, (kind, val) in _RELATIVE_RULES:
+        m = rx.search(sentence)
+        if not m:
+            continue
+        span = m.span()
+        # 重叠保护：长表达式优先——"the day before yesterday" 不得再被
+        # "yesterday" 规则重复命中（否则一句话同时产出 -2 与 -1 两个日期）
+        if any(span[0] < e and s < span[1] for s, e in used_spans):
+            continue
+        used_spans.append(span)
+        if kind == "n":
+            try:
+                n = int(m.group(1))
+            except (ValueError, IndexError):
+                continue
+            delta = -n * val
+        else:
+            delta = val
+        target = anchor + _td(days=delta)
+        iso = target.strftime("%Y-%m-%d")
+        human = f"{target.day} {_MONTHS[target.month - 1]} {target.year}"
+        item = f"{iso} ({human})"
+        if item not in out:
+            out.append(item)
+    return "; ".join(out)
+
+
 class ExtractiveAnswerer:
-    """抽取式答案：片段内与问题重叠最高的句子。"""
+    """抽取式答案：片段内与问题重叠最高的句子。
+
+    v6.9.9 确定性强化（默认开启，可分别关闭以便差分对照）：
+    - ``resolve_time``：命中句含相对时间表述且片段带 [YYYY-MM-DD] 锚点
+      时，在句后追加换算出的绝对日期（ISO + 英文长格式）。只追加不替换，
+      原句命中的金标不受影响——0 反转是构造性保证。
+    - ``existence_gate``：仅对 adversarial 类别生效——最佳句与问题零
+      token 重叠时回答 "not mentioned"（金标语义就是拒答）。非对抗桶
+      不触碰，安全属性由类别限定保证。
+    """
 
     name = "extractive"
 
-    def answer(self, question: str, chunks: List[Dict[str, Any]]) -> str:
-        best, best_score = "", -1
+    def __init__(self, resolve_time: bool = True,
+                 existence_gate: bool = False) -> None:
+        self._resolve_time = bool(resolve_time)
+        self._existence_gate = bool(existence_gate)
+
+    def answer(self, question: str, chunks: List[Dict[str, Any]],
+               category: str = "") -> str:
+        best, best_score, best_chunk = "", -1, None
         for c in chunks:
             for s in _sentences(c.get("content", "")):
                 sc = _overlap_score(s, question)
                 if sc > best_score:
-                    best, best_score = s, sc
-        return best
+                    best, best_score, best_chunk = s, sc, c
+        if self._existence_gate and str(category).strip().lower() in (
+                "adversarial", "5") and best_score <= 0:
+            return "not mentioned"
+        if not self._resolve_time or not best or best_chunk is None:
+            return best
+        m = _DATE_PREFIX_RE.match(best_chunk.get("content", "") or "")
+        if not m:
+            return best
+        extra = resolve_relative_time(best, m.group(1))
+        return f"{best} → {extra}" if extra else best
 
     def close(self) -> None:
         pass
@@ -116,7 +210,10 @@ class OpenAICompatAnswerer:
 
 def build_answerer(kind: str, **kwargs: Any) -> Any:
     if kind == "extractive":
-        return ExtractiveAnswerer()
+        # v6.9.9：确定性强化开关（差分对照用）
+        return ExtractiveAnswerer(
+            resolve_time=kwargs.get("resolve_time", True),
+            existence_gate=kwargs.get("existence_gate", False))
     if kind == "llm":
         if not kwargs.get("api_key"):
             raise ValueError("answerer=llm 需要 api_key")

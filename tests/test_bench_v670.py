@@ -177,7 +177,15 @@ class TestLeakGuard(unittest.TestCase):
     def test_answerer_signature_has_no_gold(self):
         import inspect
         sig = inspect.signature(ExtractiveAnswerer.answer)
-        self.assertEqual(list(sig.parameters), ["self", "question", "chunks"])
+        # v6.9.9：新增 category（问题类别标签，与 backend 路由同源，
+        # 不是金标答案）——防泄漏断言改为「参数白名单 + 无 gold 形参」。
+        self.assertEqual(list(sig.parameters),
+                         ["self", "question", "chunks", "category"])
+        banned = {"gold", "answer", "answers", "expected", "label",
+                  "ground_truth", "reference"}
+        self.assertFalse(
+            {p.lower() for p in sig.parameters} & banned,
+            "answerer 签名出现金标形参")
 
 
 class TestReportAndCLI(unittest.TestCase):

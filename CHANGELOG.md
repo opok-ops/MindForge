@@ -3,6 +3,37 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.6] - 2026-12-10
+
+检索上限 I：bench 接入 `[embedding]` dense 路 + 三路词法混合召回（v7 路线
+五小版本序列第 2 步，验收线「多跳全证据召回 ≥ 70%」达成）。产品默认行为
+不变——dense 路只在评测后端显式传入 `embedding` 参数时启用。
+
+- **bench dense 接入**：`MindForgeBackend` / `AssemblyMindForgeBackend`
+  新增 `embedding` 参数（fastembed = 本地 ONNX 轻量后端，零 torch 依赖；
+  fake = 确定性伪向量），`mindforge-bench run --embedding fastembed`。
+  缺省仍是纯词法三路（58.4% 口径原样保留，0 回退约束的对照基线）。
+- **证据召回量测协议扩展**：`benchmarks/locomo_evidence_recall.py` 新增
+  `--backend mindforge-assembly`（装配层路由：search_chain /
+  search_temporal / search_broad + 底座融合，类别透传）。
+- **实测（LoCoMo 全部 1,977 道有金标证据题，ctxwin=3，bge-small-en-v1.5
+  384 维）**，多跳（category=1）全证据命中率：
+
+  | 配置 | k=30 | k=60 |
+  |---|---|---|
+  | 词法三路（对照） | 28% | 36%（+装配层） |
+  | + dense | 52% | — |
+  | + dense + 装配层 | 52% | **74%**（任一命中 100%，覆盖率 0.90） |
+
+  同协议逐桶对照词法+装配基线 **0 回退**：时序 91→95、开放域 54→76、
+  单跳 95→99、对抗 98→100（k60 口径）。增量归因如实记录：装配层对多跳
+  28→36（+8），dense 是主要杠杆（36→74）。v6.9.0 装配层的 55.6% 是
+  276 道错题子集口径，与本表全池口径不可直比。
+- **EmbeddingEngine 单例语义如实记录**：进程级单例，一个评测进程只能
+  绑定一个 dense 后端；契约测试用单例重置夹具隔离。
+- 新增 10 项契约测试（`tests/test_v696_embedding_bench.py`），测试数
+  1836 → **1846**；全量 **1846** 项通过（1843 passed / 3 skipped）。
+
 ## [6.9.5] - 2026-12-09
 
 全面 bug 审计版：语义级 fuzz（面级不变量 + 90 个 MCP 工具对抗参数 + REST

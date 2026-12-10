@@ -93,6 +93,9 @@ def cmd_run(argv: List[str]) -> int:
     p.add_argument("--assembly-max-budget", type=_int_arg(1), default=60,
                    dest="assembly_max_budget",
                    help="装配层单问检索预算上限（默认 60）")
+    p.add_argument("--embedding", default=None,
+                   help="v6.9.6：dense 路后端（fastembed=本地 ONNX 轻量 /"
+                        " fake=确定性伪向量）；缺省 = 纯词法三路 58.4% 口径")
     p.add_argument("--json", default=None, help="报告输出路径")
     args = p.parse_args(argv)
 
@@ -122,6 +125,9 @@ def cmd_run(argv: List[str]) -> int:
 
     backend_cls = BACKEND_REGISTRY[args.backend]
     backend_kwargs = {"encrypted": args.encrypted}
+    if args.backend.startswith("mindforge"):
+        if args.embedding:
+            backend_kwargs["embedding"] = args.embedding
     if args.backend == "mindforge-assembly":
         backend_kwargs.update(
             budget_multiplier=args.assembly_budget_multiplier,

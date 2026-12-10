@@ -54,12 +54,22 @@ class BaseBackend(Protocol):
 
 
 class MindForgeBackend:
-    """MindForge 本体。每个评测对象一个临时库，评测后即弃。"""
+    """MindForge 本体。每个评测对象一个临时库，评测后即弃。
+
+    ``embedding``（v6.9.6）：dense 路后端名（fastembed /
+    sentence_transformers / ollama / fake …），None = 纯词法三路
+    （沿用 58.4% 口径）。设置的是进程级环境变量
+    ``MINDFORGE_EMBEDDING_BACKEND``——EmbeddingEngine 由 storage
+    惰性创建并读取该变量，评测进程是独立进程，无副作用。
+    """
 
     name = "mindforge"
 
     def __init__(self, encrypted: bool = False, seed: int = 42,
-                 workdir: Optional[str] = None) -> None:
+                 workdir: Optional[str] = None,
+                 embedding: Optional[str] = None) -> None:
+        if embedding:
+            os.environ["MINDFORGE_EMBEDDING_BACKEND"] = embedding
         from mindforge.core.mindforge import MindForge
         from mindforge.core.types import MemoryConfig
         self._dir = workdir or tempfile.mkdtemp(prefix="mf_bench_")
@@ -171,8 +181,10 @@ class AssemblyMindForgeBackend(MindForgeBackend):
     def __init__(self, encrypted: bool = False, seed: int = 42,
                  workdir: Optional[str] = None,
                  budget_multiplier: int = 2,
-                 max_budget: int = 60) -> None:
-        super().__init__(encrypted=encrypted, seed=seed, workdir=workdir)
+                 max_budget: int = 60,
+                 embedding: Optional[str] = None) -> None:
+        super().__init__(encrypted=encrypted, seed=seed, workdir=workdir,
+                         embedding=embedding)
         self._budget_multiplier = max(1, int(budget_multiplier))
         self._max_budget = max(1, int(max_budget))
         self.last_strategy: str = ""

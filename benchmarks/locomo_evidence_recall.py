@@ -86,6 +86,11 @@ def main():
     ap.add_argument("--strategy", choices=["topk", "groupdiv", "hybrid"],
                     default="topk",
                     help="上下文选择策略（topk=58.4%% 口径）")
+    ap.add_argument("--backend", choices=["mindforge", "mindforge-assembly"],
+                    default="mindforge",
+                    help="v6.9.6：mindforge-assembly 走装配层路由"
+                         "（search_chain/search_temporal/search_broad + 底座融合），"
+                         "dense 路由 MINDFORGE_EMBEDDING_BACKEND 控制")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
@@ -146,9 +151,19 @@ def main():
             rec = {"qid": qid, "cat": qa.get("category"), "k_hit": {}}
             for k in ks:
                 R = k if args.strategy == "topk" else k * 4
-                hits = mf.search(qa["question"], max_results=R,
-                                 expand_context=args.ctxwin,
-                                 time_anchor=anchor or None)
+                if args.backend == "mindforge-assembly":
+                    # v6.9.6：装配层路由（类别透传，与 AssemblyMindForgeBackend
+                    # 同源；R 作为预算上限传入，底座证据原序保留）
+                    from mindforge.bench.assembly import assemble_search
+                    hits = assemble_search(
+                        mf, qa["question"], max_results=R,
+                        expand_context=args.ctxwin,
+                        time_anchor=anchor or None,
+                        category=str(qa.get("category")))
+                else:
+                    hits = mf.search(qa["question"], max_results=R,
+                                     expand_context=args.ctxwin,
+                                     time_anchor=anchor or None)
                 sel = sel_fn(hits.chunks, k)
                 # ctx 组装与 locomo_ctxwin_eval.py 逐行同源
                 ctx_parts = []

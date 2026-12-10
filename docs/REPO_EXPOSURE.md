@@ -79,7 +79,7 @@
 ## 4. 内容复用（一鱼多吃）
 
 - [ ] **Show HN**：LAUNCH.md 第 3 节已备好标题与正文，发帖时间选
-      美东周二–周四上午；发布前把文中数字核对到当版（v6.9.7 起为 1,862）。
+      美东周二–周四上午；发布前把文中数字核对到当版（v6.9.8 起为 1,862）。
 - [ ] **Reddit**：r/LocalLLaMA 与 r/Python 各一帖（LAUNCH.md 第 4 节文案）。
 - [ ] **知乎/掘金**：把 docs/BENCHMARKS.md 改写成《我给 AI Agent 写了个
       记忆系统：从 0 到 1862 项测试》长文——中文搜索流量主要在知乎。
@@ -104,7 +104,7 @@
 | 搜索命中 | Insights → Traffic → GitHub search | topics 挂满后观察 2 周 |
 | Community Standards | Insights → Community | 全绿 |
 
-## 7. 当前版本资产（v6.9.7，2026-12-10）
+## 7. 当前版本资产（v6.9.8，2026-12-10）
 
 - 头号卖点：`MindForge dashboard`（浏览器里看见记忆）+ `MindForge demo`（60 秒正反馈）
 - 硬数字：**1,862 tests** · 100k 条 p50 3.0 ms · 单文件 98 MB · LoCoMo **75.83%**（1,506/1,986，j3 口径）

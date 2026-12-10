@@ -6,7 +6,7 @@
 
 **硬实力数字，不是下载量：** 1862 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
-> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.7：没有团队，没有融资，1862 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.8：没有团队，没有融资，1862 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨** · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -14,7 +14,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.7-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.8-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)

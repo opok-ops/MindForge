@@ -81,7 +81,9 @@ print(f"{'cat':>4} {'n':>5} {'裸cos>=0.5':>11} {'词袋>=0.5':>10}")
 tn = tc = tl = 0
 for c in sorted(res):
     r = res[c]
-    tn += r["n"]; tc += r["cos"]; tl += r["lex"]
+    tn += r["n"]
+    tc += r["cos"]
+    tl += r["lex"]
     print(f"{c:>4} {r['n']:>5} {r['cos']/r['n']*100:>10.1f}% "
           f"{r['lex']/r['n']*100:>9.1f}%")
 print(f"{'ALL':>4} {tn:>5} {tc/tn*100:>10.1f}% {tl/tn*100:>9.1f}%")

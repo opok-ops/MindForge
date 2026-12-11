@@ -85,7 +85,8 @@ class TestRefineInferWiring(unittest.TestCase):
 
     def test_prompt_slot_parity(self):
         # 与 REFINE_PROMPT 同 format 槽位（ctx/q/draft），缺槽显形。
-        fields = lambda t: set(re.findall(r"\{(\w+)\}", t))
+        def fields(t):
+            return set(re.findall(r"\{(\w+)\}", t))
         self.assertEqual(fields(E.REFINE_PROMPT), {"ctx", "q", "draft"})
         self.assertEqual(fields(E.REFINE_INFER_PROMPT), {"ctx", "q", "draft"})
         self.assertIn("推断", E.REFINE_INFER_PROMPT)

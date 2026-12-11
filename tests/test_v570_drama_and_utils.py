@@ -200,8 +200,8 @@ class TestLineSystem(_StoreCase):
             self.did, text, scene_id=self.sid, character_id=self.cid, **kw)
 
     def test_line_crud(self):
-        l = self._line("第一句台词", is_classic=True)
-        lid = l.id
+        ln = self._line("第一句台词", is_classic=True)
+        lid = ln.id
         self.assertEqual(self.storage.get_line(lid).line_text, "第一句台词")
         self.storage.update_line(lid, line_text="改后的台词")
         self.assertEqual(self.storage.get_line(lid).line_text, "改后的台词")

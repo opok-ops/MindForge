@@ -1383,7 +1383,7 @@ class TestShareConflict(unittest.TestCase):
         self.assertEqual(storage.get_memory(entry.id).content, "本地版本")
         # 建立了关联
         links = storage.list_links(entry.id)
-        self.assertTrue(any(l.get("link_type") == "conflict_branch" for l in links))
+        self.assertTrue(any(ln.get("link_type") == "conflict_branch" for ln in links))
 
     def test_dismiss_and_double_resolve(self):
         storage, resolver = self._make()

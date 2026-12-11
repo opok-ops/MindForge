@@ -224,10 +224,10 @@ class TestSupersede(unittest.TestCase):
         new_id = self.mf.supersede(old.id, "取代的事实")
         self.assertTrue(new_id)
         links = self.mf.list_links(new_id)
-        self.assertTrue(any(l["link_type"] == "supersedes" and l["linked_id"] == old.id
-                            for l in links))
+        self.assertTrue(any(ln["link_type"] == "supersedes" and ln["linked_id"] == old.id
+                            for ln in links))
         logs = self.mf.audit_log(memory_id=new_id)
-        self.assertTrue(any(l.action == "supersede" for l in logs))
+        self.assertTrue(any(ln.action == "supersede" for ln in logs))
 
     def test_supersede_encrypted_store(self):
         mf, tmp = _make_mf(encrypted=True)

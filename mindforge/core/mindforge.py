@@ -5003,8 +5003,8 @@ class MindForge:
                                      for s in self._storage.list_scenes(drama_id=drama.id, limit=1000)]
             drama_data["characters"] = [vars(c) if not hasattr(c, "to_dict") else c.to_dict()
                                          for c in self._storage.list_characters(drama_id=drama.id, limit=1000)]
-            drama_data["lines"] = [vars(l) if not hasattr(l, "to_dict") else l.to_dict()
-                                    for l in self._storage.list_lines(drama_id=drama.id, limit=10000)]
+            drama_data["lines"] = [vars(ln) if not hasattr(ln, "to_dict") else ln.to_dict()
+                                    for ln in self._storage.list_lines(drama_id=drama.id, limit=10000)]
             export_data["dramas"].append(drama_data)
 
         # v5.2.9 安全加固：路径校验

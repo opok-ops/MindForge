@@ -6788,8 +6788,8 @@ def cmd_memory_reflection(args):
     lessons = result.get("key_lessons", [])
     if lessons:
         print(c(f"\n💡 关键经验 Top {len(lessons)}", "cyan"))
-        for l in lessons:
-            print(f"  [{l['importance']}] {l['content_preview']}")
+        for ln in lessons:
+            print(f"  [{ln['importance']}] {ln['content_preview']}")
 
     for s in result.get("suggestions", []):
         print(c(f"  ✦ {s}", "yellow"))
@@ -10733,9 +10733,9 @@ def cmd_drama_get(args):
     lines = cm.classic_lines(drama_id=drama.id, limit=3)
     if lines:
         print("\n经典台词:")
-        for l in lines[:3]:
-            char = l.character_name or "未知"
-            print(f'   "{l.line_text[:80]}" — {char}')
+        for ln in lines[:3]:
+            char = ln.character_name or "未知"
+            print(f'   "{ln.line_text[:80]}" — {char}')
 
     cm.close()
     return 0
@@ -10992,11 +10992,11 @@ def cmd_scene_list_lines(args):
         return 0
 
     print(f"\n共 {c(str(len(lines)), 'cyan')} 条：")
-    for i, l in enumerate(lines, 1):
-        char = (l.character_name or "未知")[:12]
-        classic = "⭐" if l.is_classic else "  "
-        ep = f"EP{l.episode}" if l.episode else ""
-        text = l.line_text.replace("\n", " ")[:90]
+    for i, ln in enumerate(lines, 1):
+        char = (ln.character_name or "未知")[:12]
+        classic = "⭐" if ln.is_classic else "  "
+        ep = f"EP{ln.episode}" if ln.episode else ""
+        text = ln.line_text.replace("\n", " ")[:90]
         print(f"  {i:>3}. {classic} {ep:<5} {char:<12}: {text}")
 
     cm.close()
@@ -11026,12 +11026,12 @@ def cmd_char_list_lines(args):
         return 0
 
     print(f"\n共 {c(str(len(lines)), 'cyan')} 条：")
-    for i, l in enumerate(lines, 1):
-        char = (l.character_name or "未知")[:12]
-        classic = "⭐" if l.is_classic else "  "
-        ep = f"EP{l.episode}" if l.episode else ""
-        drm = (l.drama_id or "")[:8]
-        text = l.line_text.replace("\n", " ")[:80]
+    for i, ln in enumerate(lines, 1):
+        char = (ln.character_name or "未知")[:12]
+        classic = "⭐" if ln.is_classic else "  "
+        ep = f"EP{ln.episode}" if ln.episode else ""
+        drm = (ln.drama_id or "")[:8]
+        text = ln.line_text.replace("\n", " ")[:80]
         print(f"  {i:>3}. {classic} {drm:<8} {ep:<5} {char:<12}: {text}")
 
     cm.close()
@@ -11108,12 +11108,12 @@ def cmd_line_random(args):
         return 0
 
     print(f"\n抽取到 {c(str(len(lines)), 'cyan')} 条：")
-    for i, l in enumerate(lines, 1):
-        char = l.character_name or "未知"
-        classic = "⭐" if l.is_classic else "  "
-        ep = f"EP{l.episode}" if l.episode else ""
+    for i, ln in enumerate(lines, 1):
+        char = ln.character_name or "未知"
+        classic = "⭐" if ln.is_classic else "  "
+        ep = f"EP{ln.episode}" if ln.episode else ""
         print(f"\n  {i}. {classic} {ep} {c(char, 'cyan')}:")
-        print(f'     "{l.line_text}"')
+        print(f'     "{ln.line_text}"')
 
     cm.close()
     return 0
@@ -11198,14 +11198,14 @@ def cmd_line_list(args):
     )
     label = "经典台词" if args.classic else "台词"
     print(f"\n找到 {c(str(len(lines)), 'cyan')} 条{label}")
-    for i, l in enumerate(lines, 1):
-        char = l.character_name or "未知"
-        classic = "⭐" if l.is_classic else "  "
-        ep = f"EP{l.episode}" if l.episode else ""
+    for i, ln in enumerate(lines, 1):
+        char = ln.character_name or "未知"
+        classic = "⭐" if ln.is_classic else "  "
+        ep = f"EP{ln.episode}" if ln.episode else ""
         print(f"\n{i}. {classic} {ep} {char}:")
-        print(f'   "{l.line_text}"')
-        if l.context:
-            print(f"   背景: {l.context[:60]}")
+        print(f'   "{ln.line_text}"')
+        if ln.context:
+            print(f"   背景: {ln.context[:60]}")
     cm.close()
     return 0
 
@@ -11220,10 +11220,10 @@ def cmd_line_search(args):
         limit=args.limit,
     )
     print(f"\n找到 {c(str(len(lines)), 'cyan')} 条匹配台词")
-    for i, l in enumerate(lines, 1):
-        char = l.character_name or "未知"
-        classic = "⭐" if l.is_classic else "  "
-        highlighted = cm.highlight(l.line_text, args.query)
+    for i, ln in enumerate(lines, 1):
+        char = ln.character_name or "未知"
+        classic = "⭐" if ln.is_classic else "  "
+        highlighted = cm.highlight(ln.line_text, args.query)
         print(f"\n{i}. {classic} {char}:")
         print(f'   "{highlighted}"')
     cm.close()
@@ -11238,9 +11238,9 @@ def cmd_line_classic(args):
         limit=args.limit,
     )
     print(c(f"\n⭐ 经典台词（共 {len(lines)} 条）", "yellow"))
-    for i, l in enumerate(lines, 1):
-        char = l.character_name or "未知"
-        print(f'\n{i}. "{l.line_text}"')
+    for i, ln in enumerate(lines, 1):
+        char = ln.character_name or "未知"
+        print(f'\n{i}. "{ln.line_text}"')
         print(f"   —— {char}")
     cm.close()
     return 0
@@ -11364,8 +11364,8 @@ def cmd_char_get(args):
     lines = cm.list_lines(character_id=char.id, limit=5)
     if lines:
         print("\n代表台词（最近5条）:")
-        for l in lines[:5]:
-            print(f'   "{l.line_text[:60]}"')
+        for ln in lines[:5]:
+            print(f'   "{ln.line_text[:60]}"')
 
     cm.close()
     return 0
@@ -11485,9 +11485,9 @@ def cmd_scene_get(args):
     lines = cm.list_lines(scene_id=scene.id, limit=10)
     if lines:
         print(f"\n本场台词（{len(lines)} 条）:")
-        for l in lines:
-            char = l.character_name or "未知"
-            print(f'   {char}: "{l.line_text[:60]}"')
+        for ln in lines:
+            char = ln.character_name or "未知"
+            print(f'   {char}: "{ln.line_text[:60]}"')
 
     cm.close()
     return 0

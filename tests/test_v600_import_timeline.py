@@ -111,7 +111,7 @@ class TestImportChatHistory(unittest.TestCase):
     def test_audit_written(self):
         self.mf.import_chat_history(_CHATGPT_SAMPLE)
         logs = self.mf._storage.get_audit_log(limit=20)
-        self.assertTrue(any(getattr(l, "action", None) == "import_chat" for l in logs),
+        self.assertTrue(any(getattr(ln, "action", None) == "import_chat" for ln in logs),
                         "应记录 import_chat 审计")
 
 

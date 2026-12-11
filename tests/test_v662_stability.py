@@ -205,7 +205,10 @@ class TestRecordSearchImmediateCommit(unittest.TestCase):
 
         t1 = threading.Thread(target=slow_search)
         t2 = threading.Thread(target=concurrent_write)
-        t1.start(); t2.start(); t1.join(); t2.join()
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
         self.assertEqual(res["b"][0], "ok", "并发写失败：%r" % (res["b"],))
         self.assertLess(res["b"][1], 5, "并发写被写锁阻塞超过 busy_timeout")
 
@@ -407,8 +410,10 @@ class TestContextWindowCapContract(unittest.TestCase):
             wins.append(self.eng.get_or_create_window("shared"))
 
         ts = [threading.Thread(target=worker) for _ in range(8)]
-        for t in ts: t.start()
-        for t in ts: t.join()
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
         self.assertEqual(len(self.eng._windows), 1, "竞态产生重复窗口")
         self.assertTrue(all(w is wins[0] for w in wins), "窗口实例被互相覆盖")
 
@@ -430,8 +435,10 @@ class TestKnowledgeGraphLockContract(unittest.TestCase):
         results = []
         ts = [threading.Thread(target=lambda: results.append(worker()))
               for _ in range(16)]
-        for t in ts: t.start()
-        for t in ts: t.join()
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
         named = [e for e in self.kg.entities.values() if e.name == "Alice"]
         self.assertEqual(len(named), 1, "同名实体被并发重复创建")
         self.assertTrue(all(e is named[0] for e in results), "调用方拿到不同实例")
@@ -445,8 +452,10 @@ class TestKnowledgeGraphLockContract(unittest.TestCase):
             self.kg.add_relation("A", "B", "knows", memory_id="m-%d" % i)
 
         ts = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
-        for t in ts: t.start()
-        for t in ts: t.join()
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
         self.assertEqual(len(self.kg.relations), 8, "并发写丢失关系")
         total_edges = sum(len(v) for v in self.kg._adjacency.values())
         self.assertEqual(total_edges, 16, "邻接表丢失边（8 关系 × 双向）")

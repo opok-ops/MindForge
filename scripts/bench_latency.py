@@ -72,7 +72,8 @@ for i in range(60):
 
 # ---- 验证召回非空（保证测的是真实检索而非空转）----
 hits = mf.search("Python", max_results=5, agent_id="bench")
-n_hits = getattr(hits, "total_found", -1); engine_ms = getattr(hits, "query_time_ms", None)
+n_hits = getattr(hits, "total_found", -1)
+engine_ms = getattr(hits, "query_time_ms", None)
 
 results = {
     "environment": "in-process, TF-IDF+FTS5+Fuzzy (no vector engine installed)",

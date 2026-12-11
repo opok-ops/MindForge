@@ -6968,7 +6968,8 @@ class StorageEngine:
                 insights.append("活跃度保持平稳 ➡️")
 
         # 记忆层洞察
-        pct = lambda n: (n / total * 100) if total > 0 else 0.0
+        def pct(n):
+            return (n / total * 100) if total > 0 else 0.0
         long_pct = pct(layers.get("LONG_TERM", 0) + layers.get("PERMANENT", 0))
         if long_pct >= 60:
             insights.append(f"长期记忆占比偏高（{long_pct:.0f}%），知识沉淀良好")
@@ -14651,7 +14652,7 @@ class StorageEngine:
                 continue
 
             # 场景内出现的角色集合
-            chars_in_scene = list(dict.fromkeys(l[0] for l in lines if l[0]))
+            chars_in_scene = list(dict.fromkeys(ln[0] for ln in lines if ln[0]))
             # 两两共现计数
             for i in range(len(chars_in_scene)):
                 for j in range(i + 1, len(chars_in_scene)):
@@ -14668,8 +14669,8 @@ class StorageEngine:
 
             # 台词交替（相邻不同角色）+ 冲突词
             prev_char = None
-            for l in lines:
-                cid, text = l[0], (l[1] or "").lower()
+            for ln in lines:
+                cid, text = ln[0], (ln[1] or "").lower()
                 if cid and prev_char and cid != prev_char:
                     key = (cid, prev_char) if cid <= prev_char else (prev_char, cid)
                     if key in pair_stats:
@@ -15297,8 +15298,8 @@ class StorageEngine:
 
             conflict_hits = 0
             intensity_hits = 0
-            for l in lines:
-                text = (l[0] or "").lower()
+            for ln in lines:
+                text = (ln[0] or "").lower()
                 conflict_hits += sum(1 for w in conflict_words if w in text)
                 intensity_hits += sum(1 for w in intensity_words if w in text)
 
@@ -15499,8 +15500,8 @@ class StorageEngine:
             lines = _limited_fetch(cur_l, limit=500)
 
             # 检查是否两个角色都在该场景中
-            char1_lines = [l for l in lines if l[0] == c1]
-            char2_lines = [l for l in lines if l[0] == c2]
+            char1_lines = [ln for ln in lines if ln[0] == c1]
+            char2_lines = [ln for ln in lines if ln[0] == c2]
 
             if not char1_lines and not char2_lines:
                 continue
@@ -15510,8 +15511,8 @@ class StorageEngine:
             # 统计交替次数
             alternations = 0
             prev_char = None
-            for l in lines:
-                cid = l[0]
+            for ln in lines:
+                cid = ln[0]
                 if cid in (c1, c2):
                     if prev_char and prev_char != cid:
                         alternations += 1
@@ -15522,8 +15523,8 @@ class StorageEngine:
             scene_conflict = 0
             scene_positive = 0
             scene_negative = 0
-            for l in char1_lines + char2_lines:
-                text = (l[1] or "").lower()
+            for ln in char1_lines + char2_lines:
+                text = (ln[1] or "").lower()
                 scene_conflict += sum(1 for w in conflict_words if w in text)
                 scene_positive += sum(1 for w in positive_words if w in text)
                 scene_negative += sum(1 for w in negative_words if w in text)
@@ -16138,11 +16139,11 @@ class StorageEngine:
             (did,)
         )
         scene_lines: Dict[str, List[str]] = {}
-        for l in _limited_fetch(lrows, limit=10000):
-            sid = l[0] or ""
-            scene_lines.setdefault(sid, []).append(l[1] or "")
-            if l[2]:
-                scene_lines[sid].append(l[2])
+        for ln in _limited_fetch(lrows, limit=10000):
+            sid = ln[0] or ""
+            scene_lines.setdefault(sid, []).append(ln[1] or "")
+            if ln[2]:
+                scene_lines[sid].append(ln[2])
 
         def _match_words(text: str, words) -> List[str]:
             t = text.lower()
@@ -16268,14 +16269,14 @@ class StorageEngine:
             "SELECT episode, line_text, character_id FROM drama_lines WHERE drama_id = ?",
             (did,)
         )
-        for l in _limited_fetch(lrows, limit=10000):
-            ep = l[0] if isinstance(l[0], int) and l[0] > 0 else 0
-            text = (l[1] or "").lower()
+        for ln in _limited_fetch(lrows, limit=10000):
+            ep = ln[0] if isinstance(ln[0], int) and ln[0] > 0 else 0
+            text = (ln[1] or "").lower()
             ep_lines[ep] = ep_lines.get(ep, 0) + 1
             ep_conflict[ep] = ep_conflict.get(ep, 0) + sum(1 for w in conflict_words if w in text)
             ep_intensity[ep] = ep_intensity.get(ep, 0) + sum(1 for w in intensity_words if w in text)
-            if l[2]:
-                ep_chars.setdefault(ep, set()).add(l[2])
+            if ln[2]:
+                ep_chars.setdefault(ep, set()).add(ln[2])
 
         all_eps = sorted(set(ep_scenes.keys()) | set(ep_lines.keys()))
         if not all_eps:
@@ -16326,7 +16327,8 @@ class StorageEngine:
         shape = "steady"
         if len(tensions) >= 3:
             third = max(1, len(tensions) // 3)
-            seg = lambda part: sum(part) / len(part) if part else 0.0
+            def seg(part):
+                return sum(part) / len(part) if part else 0.0
             s1 = seg(tensions[:third])
             s2 = seg(tensions[third:2 * third])
             s3 = seg(tensions[2 * third:])
@@ -17174,7 +17176,7 @@ class StorageEngine:
 
         for ep in sorted(ep_data.keys()):
             lines = ep_data[ep]
-            texts = [l["text"] for l in lines]
+            texts = [ln["text"] for ln in lines]
 
             all_text = " ".join(texts).lower()
             pos_hits = sum(1 for w in positive_words if w in all_text)

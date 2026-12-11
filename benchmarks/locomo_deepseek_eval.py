@@ -264,7 +264,9 @@ def main():
                    "search_ms": round(dt_ms, 2)}
             with open(out_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            scores.append(sc); lat.append(dt_ms); correct += ok
+            scores.append(sc)
+            lat.append(dt_ms)
+            correct += ok
             n_new += 1
             if n_new % 20 == 0:
                 print(f"  {n_new} 问 | 均分 {sum(scores)/len(scores):.2f}"

@@ -2706,17 +2706,23 @@ def _parse_args(argv: List[str]) -> Dict[str, Any]:
     while i < len(argv):
         a = argv[i]
         if a == "--db-path" and i + 1 < len(argv):
-            cfg["db_path"] = argv[i + 1]; i += 2
+            cfg["db_path"] = argv[i + 1]
+            i += 2
         elif a.startswith("--db-path="):
-            cfg["db_path"] = a.split("=", 1)[1]; i += 1
+            cfg["db_path"] = a.split("=", 1)[1]
+            i += 1
         elif a == "--key-file" and i + 1 < len(argv):
-            cfg["key_file"] = argv[i + 1]; i += 2
+            cfg["key_file"] = argv[i + 1]
+            i += 2
         elif a.startswith("--key-file="):
-            cfg["key_file"] = a.split("=", 1)[1]; i += 1
+            cfg["key_file"] = a.split("=", 1)[1]
+            i += 1
         elif a == "--auth-secret" and i + 1 < len(argv):
-            cfg["auth_secret"] = argv[i + 1]; i += 2
+            cfg["auth_secret"] = argv[i + 1]
+            i += 2
         elif a.startswith("--auth-secret="):
-            cfg["auth_secret"] = a.split("=", 1)[1]; i += 1
+            cfg["auth_secret"] = a.split("=", 1)[1]
+            i += 1
         else:
             i += 1
     return cfg

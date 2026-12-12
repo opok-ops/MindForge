@@ -800,7 +800,98 @@
 
     <p class="v6-note">
       <svg class="icon icon-sm" aria-hidden="true"><use href="#i-alert"/></svg>
-      <span>v6.0.0 已发布：两项能力状态 AVAILABLE，详见 <a href="CHANGELOG.md" class="cl-link">CHANGELOG</a> 与仓库 <a href="https://github.com/opok-ops/MindForge" target="_blank" rel="noopener noreferrer" class="cl-link">MindForge</a>。规划中的下一步：任务编排全链路与跨 Agent 记忆溯源。</span>
+      <span>v6.0.0 已发布：两项能力状态 AVAILABLE，详见 <a href="CHANGELOG.md" class="cl-link">CHANGELOG</a> 与仓库 <a href="https://github.com/opok-ops/MindForge" target="_blank" rel="noopener noreferrer" class="cl-link">MindForge</a>。v7 / v8（2027）规划见下一节。</span>
+    </p>
+  </div>
+</section>
+
+<!-- ===================== v7 / v8 路线图（2027 · 规划中） ===================== -->
+<section class="section section-alt" id="roadmap" aria-labelledby="roadmap-title">
+  <div class="container">
+    <div class="section-head reveal">
+      <span class="tag"><span class="tag-dot" aria-hidden="true"></span>2027 路线图 · 规划中</span>
+      <h2 id="roadmap-title">v7 与 v8：2027 年的上下半场</h2>
+      <p>v7（上半年）把答案质量和多 Agent 协作做完做深，v8（下半年）把记忆网络铺到多设备。全部为规划中能力——上线与否以仓库 CHANGELOG 为准，不画不存在的饼。</p>
+    </div>
+
+    <h3 class="reveal" style="font-size:15px;font-weight:700;letter-spacing:.06em;color:var(--text);margin:0 0 14px">v7 · 2027 上半年</h3>
+    <div class="v6-grid">
+      <article class="v6-card glass reveal">
+        <header class="v6-head">
+          <span class="v6-ico" aria-hidden="true"><svg class="icon"><use href="#i-spark"/></svg></span>
+          <span class="chip-badge"><i class="badge-dot" aria-hidden="true"></i>规划中</span>
+        </header>
+        <h3 class="v6-name">答案质量冲刺</h3>
+        <p class="v6-en">Answer Quality Sprint</p>
+        <p class="v6-desc">v7.0 的核心目标只有一个数字：LLM 判官正确率 75.78% → 85%（LoCoMo 全量 1,986 问口径）。检索全证据召回已达 96.1%，剩下的失分在生成与组装层——已知在哪，就去哪修。</p>
+        <ul class="v6-list">
+          <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-focus"/></svg><span>单跳 / 时序两弱桶专项：生成与组装层修复（占缺口 83%）</span></li>
+          <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-shield"/></svg><span>对抗题核验层（--verify）转默认，幻觉陷阱有独立防线</span></li>
+          <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-rerank"/></svg><span>神经重排进入可选 [embedding] 路径：本地 ONNX、默认关闭，启发式重排仍是缺省</span></li>
+          <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-external"/></svg><span>Show HN 首发：让第一个陌生人成为生产用户</span></li>
+        </ul>
+        <div class="v6-tags"><span class="chip">85% 冲刺</span><span class="chip">弱桶专项</span><span class="chip">Show HN</span></div>
+        <footer class="v6-foot"><span class="v6-status"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"/></svg>规划中</span><span class="v6-eta">2027 H1</span></footer>
+      </article>
+
+      <article class="v6-card glass reveal">
+        <header class="v6-head">
+          <span class="v6-ico" aria-hidden="true"><svg class="icon"><use href="#i-flow"/></svg></span>
+          <span class="chip-badge"><i class="badge-dot" aria-hidden="true"></i>规划中</span>
+        </header>
+        <h3 class="v6-name">任务编排全链路</h3>
+        <p class="v6-en">Task Orchestration End-to-End</p>
+        <p class="v6-desc">v6.0 的多 Agent 协作解决了「一起记」，v7 解决「一起做」：任务从计划、执行到复盘全程沉淀为可检索、可审计的记忆闭环，并且每条记忆都能溯源。</p>
+        <ul class="v6-list">
+          <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg><span>计划 → 执行 → 复盘的任务记忆闭环（MultiAgentAdapterPort 之上）</span></li>
+          <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg><span>跨 Agent 记忆溯源：谁写入、谁改写、被谁引用，全程审计足迹</span></li>
+          <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg><span>写前冲突预防：在 v6 last-write-wins 仲裁之上加提示与锁语义</span></li>
+        </ul>
+        <div class="v6-tags"><span class="chip">任务闭环</span><span class="chip">记忆溯源</span></div>
+        <footer class="v6-foot"><span class="v6-status"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"/></svg>规划中</span><span class="v6-eta">2027 H1</span></footer>
+      </article>
+    </div>
+
+    <h3 class="reveal" style="font-size:15px;font-weight:700;letter-spacing:.06em;color:var(--text);margin:26px 0 14px">v8 · 2027 下半年</h3>
+    <div class="v6-grid">
+      <article class="v6-card glass reveal">
+        <header class="v6-head">
+          <span class="v6-ico" aria-hidden="true"><svg class="icon"><use href="#i-federated"/></svg></span>
+          <span class="chip-badge"><i class="badge-dot" aria-hidden="true"></i>规划中</span>
+        </header>
+        <h3 class="v6-name">联邦记忆网络</h3>
+        <p class="v6-en">Federated Memory Network</p>
+        <p class="v6-desc">2026 年铺好的联邦协议与本地队列在 v8 转正：记忆在多台设备间 P2P 同步，端到端加密，数据不上云。一个 Agent 的记忆，第一次长在你的所有机器上。</p>
+        <ul class="v6-list">
+          <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg><span>跨设备 P2P 同步：联邦协议 + 本地队列出仓库转正</span></li>
+          <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg><span>设备间冲突仲裁升级：last-write-wins → 因果序仲裁</span></li>
+          <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg><span>可选云端中继只转发密文，明文永不出设备</span></li>
+        </ul>
+        <div class="v6-tags"><span class="chip">P2P 同步</span><span class="chip">端到端加密</span><span class="chip">不上云</span></div>
+        <footer class="v6-foot"><span class="v6-status"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"/></svg>规划中</span><span class="v6-eta">2027 H2</span></footer>
+      </article>
+
+      <article class="v6-card glass reveal">
+        <header class="v6-head">
+          <span class="v6-ico" aria-hidden="true"><svg class="icon"><use href="#i-eye"/></svg></span>
+          <span class="chip-badge"><i class="badge-dot" aria-hidden="true"></i>规划中</span>
+        </header>
+        <h3 class="v6-name">网页端正式版</h3>
+        <p class="v6-en">Web App, Official</p>
+        <p class="v6-desc">规划中的网页端产品形态正式化：本地 REST 驱动、不内置任何示例数据——页面展示的就是你的真实记忆库。2D 控制台、3D 记忆星图与审计时间线合成一个入口。</p>
+        <ul class="v6-list">
+          <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg><span>/dashboard 壳页 → 正式产品形态，100% 本地、数据不上云不变</span></li>
+          <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg><span>2D 控制台 / 3D 记忆星图 / 审计时间线统一入口</span></li>
+          <li><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg><span>v8 若联邦同步上线：多设备记忆状态可视化管理</span></li>
+        </ul>
+        <div class="v6-tags"><span class="chip">本地优先</span><span class="chip">无示例数据</span></div>
+        <footer class="v6-foot"><span class="v6-status"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"/></svg>规划中</span><span class="v6-eta">2027 H2</span></footer>
+      </article>
+    </div>
+
+    <p class="v6-note">
+      <svg class="icon icon-sm" aria-hidden="true"><use href="#i-alert"/></svg>
+      <span>v7 / v8 均为规划中能力，交付节奏以仓库 <a href="CHANGELOG.md" class="cl-link">CHANGELOG</a> 与 <a href="https://github.com/opok-ops/MindForge/milestones" target="_blank" rel="noopener noreferrer" class="cl-link">Milestones</a> 为准。</span>
     </p>
   </div>
 </section>

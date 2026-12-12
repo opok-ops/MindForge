@@ -3,6 +3,31 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.10] - 2026-12-12
+
+Bug 修复版：仓库从零安装（venv + 可编辑），以 ruff 严格规则 / mypy /
+bandit -lll / pip-audit、全量测试、三个端到端脚本（CLI / daemon / drama）
+与语义级代码审查全面清查。三处修复：
+
+- **CLI `forget-run --days 0` 误拒**：v6.9.2 把 `--days` 换成
+  `_positive_int`（≥1），但 0 = 关闭冷却是核心
+  （`principled_forgetting.py` 的 `max(0, min_age_days)`）与 MCP 层
+  （`_safe_int(..., lo=0)`）都支持的合法值，CLI 成为唯一传不进 0 的
+  入口。改用 `_non_negative_int`，负数仍拒绝（exit 2）。
+- **`dashboard_3d_snapshot` 连线截断错位**：`link_limit` 此前用
+  SQL LIMIT 截全表前 N 行（rowid 序 ≈ 最早插入的连线），而可见节点是
+  `created_at desc` 的最新 `node_limit` 条——两个集合天然错位，links
+  表超过 N 后大量本应可见的连线被静默丢弃（构造 999 条连线实测只返回
+  386 条）。改为游标分批扫描、先按可见集过滤、凑满 `link_limit` 即停，
+  保留 50k 行扫描护栏避免超大连线表拖垮快照。
+- **`knowledge_graph.find_path` 脆弱导入**：删除局部的
+  `from queue import deque`——queue 模块并未文档化导出 deque（能
+  import 纯属其内部 `from collections import deque` 的转手副作用，
+  mypy/typeshed 也不承认），且会遮蔽顶部的同名导入；复用顶部导入。
+- 新增 7 项契约（`tests/test_v6910_fixes.py`），测试数 1888 →
+  **1895**；全量 **1895** 项通过（1884 passed / 11 skipped，Windows
+  3.12 本地）。
+
 ## [6.9.9] - 2026-12-10
 
 答案质量预演（v7 路线五小版本序列第 5 步）：无 LLM key 环境下的确定性

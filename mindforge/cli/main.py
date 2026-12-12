@@ -5648,7 +5648,9 @@ def main(argv=None):
     p_forget_run.add_argument("--dry-run", action="store_true", help="试运行不归档")
     # v6.1.2：核心一直有 days 参数，但 CLI/MCP 都没暴露，且实现里根本没用它；
     # 本版把 days 做成真正的冷却窗口并接通三层接口。
-    p_forget_run.add_argument("--days", type=_positive_int, default=30,
+    # v6.9.10：_positive_int（>=1）会误拒 0，而 0 = 关闭冷却是核心与 MCP
+    # 层（lo=0）都支持的合法值 —— 改用 _non_negative_int 对齐两层语义。
+    p_forget_run.add_argument("--days", type=_non_negative_int, default=30,
                               help="冷却窗口：创建不足 N 天的记忆不归档，0 = 关闭冷却（默认 30）")
 
     p_follow_up_create = sub.add_parser("follow-up-create", help="登记跟进（v6.0.0）")

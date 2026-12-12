@@ -4,9 +4,9 @@
 
 **AI Agent 的终身记忆库，就在本地一个文件里。** 今晚关掉你的 Agent，明天它还记得你的名字、你的偏好、你的项目。正文静态加密、毫秒级召回、不需要任何云账号。
 
-**硬实力数字，不是下载量：** 1888 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+**硬实力数字，不是下载量：** 1895 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
-> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.9：没有团队，没有融资，1888 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.10：没有团队，没有融资，1895 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨** · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -14,7 +14,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.9-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.10-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -132,6 +132,7 @@ MindForge stats
 
 ## 最新动态
 
+- **v6.9.10 — bug 修复版：安装 + 静态分析 + 语义审查**（2026-12-12）。仓库从零安装（venv + 可编辑），以 ruff 严格规则 / mypy / bandit -lll / pip-audit、全量测试、三个端到端脚本与语义级代码审查全面清查。三处修复：(1) CLI `forget-run --days 0` 自 v6.9.2 起被 `_positive_int`（≥1）误拒，而 0 = 关闭冷却在核心与 MCP 层（`lo=0`）都合法 → 改用 `_non_negative_int`，负数仍拒绝；(2) `dashboard_3d_snapshot` 的 `link_limit` 用 SQL LIMIT 截全表前 N 行（rowid 序 ≈ 最早插入），而可见节点是最新 `node_limit` 条——超过上限后可见连线被静默丢弃 → 改为游标扫描、先按可见集过滤、凑满 `link_limit` 即停，保留 50k 行扫描护栏；(3) 删除 `knowledge_graph.find_path` 里脆弱的 `from queue import deque`（未文档化转手导出，遮蔽顶部 `collections.deque`）。新增 7 项契约，全量 **1895** 项（1884 passed / 11 skipped）。
 - **v6.9.9 — 答案质量预演：确定性相对时间换算**（2026-12-10）。`resolve_relative_time()` 按片段 `[YYYY-MM-DD]` 锚点把 yesterday / last night / the day before yesterday / N days ago 换算成绝对日期（ISO + 英文长格式），**只追加不替换**原句——0 反转是构造性保证；重叠保护确保长表达式优先。497 问 A/B（确定性判官、无 LLM）：**+4 temporal 回收 / 0 反转**，代理 acc 6.6% → 7.4%——严格子串代理指标，**不是判官分**（最新判分仍为 75.83%）。存在性门实测 **0 触发**（抽取式最佳句与问句重叠不可能为 0）→ 保持默认关。runner 把 `category` 透传给 answerer（旧签名 TypeError 自动降级）；防泄漏契约改为「参数白名单 + 禁 gold 形参」。新增 26 项契约，全量 **1888** 项（1885 passed / 3 skipped）。产品默认行为不变。
 - **v6.9.8 — 装配层对齐 + v6.9.6 归因修正**（2026-12-10）。纯文档/口径版，无代码变更。v6.9.6 的「装配层 28→36、dense 36→74」是在 `base_results=None` 协议下测得——底座占满预算、路由贡献 ≈0，74% 应归因 **dense + k60 底座**。对齐协议全池（1,977 问）：装配层 92.3% vs 纯底座 93.9%（整体 **−1.6pt**、多跳 −4pt）；k=90 打平。评测口径冻结为**纯底座 dense k=90**（整体 96.1%，逐桶 0 回退）；`mindforge-assembly` 保留为实验后端。教训入档：3 会话子集曾显示装配层 +4pt，全池复测符号反转——子集只用于选参，结论一律以全池为准。
 - **v6.9.7 — 检索上限 II：k=90 帕累托点，反馈式二跳证伪**（2026-12-10）。全池（1,977 问，ctxwin=3，dense = fastembed bge-small-en-v1.5）：纯底座 **k=90** 达到 多跳 **84%** / 时序 97% / 开放域 81% / 单跳 100% / 对抗 100%——整体 **96.1%**，对照 v6.9.6 基线逐桶 0 回退；验收线（多跳 ≥80% / 时序 ≥90% / 开放域 ≥75%）全部达成。检索反馈式二跳**证伪**：fb0 == fb1（追加候选只能在预算余量内补位；留名额变体更差 79% → 74%）→ 开关保留、默认 0。修复真缺陷：`object.__new__` 构造的后端调 `search()` 曾抛 AttributeError。新增 16 项契约，全量 **1862** 项。

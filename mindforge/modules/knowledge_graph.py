@@ -444,7 +444,9 @@ class KnowledgeGraph:
         if not from_entity or not to_entity:
             return None
 
-        from queue import deque
+        # v6.9.10：删除本地的 `from queue import deque` —— queue 模块并未
+        # 文档化导出 deque（能 import 纯属其内部 `from collections import deque`
+        # 的转手副作用，mypy/typeshed 也不承认），且会遮蔽顶部的同名导入。
         queue = deque([(from_entity.id, [from_entity.id], [])])
         visited = {from_entity.id}
 

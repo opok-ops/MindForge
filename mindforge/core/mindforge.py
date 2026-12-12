@@ -2871,16 +2871,30 @@ class MindForge:
 
         links: List[Dict[str, str]] = []
         if visible_ids:
+            # v6.9.10 修复：link_limit 此前用 SQL LIMIT 直接截断全表前
+            # link_limit 行（rowid 序 ≈ 最早插入的连线），而可见节点是
+            # created_at desc 的最新 node_limit 条 —— 两个集合天然错位，
+            # links 表超过 link_limit 后大量本应可见的连线被静默丢弃。
+            # 改为游标分批扫描、先按可见集过滤、凑满 link_limit 即停；
+            # 保留扫描上限护栏（50k 行）避免超大连线表拖垮快照。
+            _LINK_SCAN_CAP = 50000
             try:
                 conn = self._storage._get_conn()
-                rows = conn.execute(
-                    "SELECT source_id, target_id FROM memory_links "
-                    "LIMIT ?", (link_limit,)).fetchall()
-                for row in rows:
-                    src = row[0] if isinstance(row[0], str) else row["source_id"]
-                    tgt = row[1] if isinstance(row[1], str) else row["target_id"]
-                    if src in visible_ids and tgt in visible_ids:
-                        links.append({"s": src, "t": tgt})
+                cur = conn.execute(
+                    "SELECT source_id, target_id FROM memory_links")
+                scanned = 0
+                while len(links) < link_limit and scanned < _LINK_SCAN_CAP:
+                    batch = cur.fetchmany(1000)
+                    if not batch:
+                        break
+                    scanned += len(batch)
+                    for row in batch:
+                        src = row[0] if isinstance(row[0], str) else row["source_id"]
+                        tgt = row[1] if isinstance(row[1], str) else row["target_id"]
+                        if src in visible_ids and tgt in visible_ids:
+                            links.append({"s": src, "t": tgt})
+                            if len(links) >= link_limit:
+                                break
             except Exception:
                 links = []
 

@@ -4,9 +4,9 @@
 
 **Lifelong memory for AI agents, in one local file.** Close your agent tonight — tomorrow it still knows your name, your preferences, your project. Encrypted at rest, millisecond recall, no cloud account.
 
-**Hard numbers, not download counts:** 1,888 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+**Hard numbers, not download counts:** 1,895 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.9.9: no team, no funding, 1,888 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.9.10: no team, no funding, 1,895 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 
@@ -16,7 +16,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.9-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.10-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -136,6 +136,7 @@ MindForge-bench run --dataset locomo --data locomo10.json \
 
 ## What's New
 
+- **v6.9.10 — bug-fix release: install + static-analysis + review audit** (2026-12-12). Repo installed from scratch (venv + editable), swept with ruff strict rules / mypy / bandit -lll / pip-audit, the full suite, three E2E scripts, and a semantic code review. Three fixes: (1) CLI `forget-run --days 0` rejected since v6.9.2 (`_positive_int` ≥1) although 0 = cooldown-off is valid in core and MCP (`lo=0`) → now `_non_negative_int`, negatives still rejected; (2) `dashboard_3d_snapshot` applied `link_limit` as a SQL LIMIT over the whole table (oldest-first rowid order) while visible nodes are the newest `node_limit` — visible links beyond the cap were silently dropped → cursor scan, filter by visibility first, cap at `link_limit`, 50k-row scan guard; (3) fragile `from queue import deque` in `knowledge_graph.find_path` removed (undocumented re-export shadowing the top-level `collections.deque`). 7 new contracts; full suite **1,895** (1,884 passed / 11 skipped).
 - **v6.9.9 — answer-quality rehearsal: deterministic relative-time resolution** (2026-12-10). `resolve_relative_time()` converts "yesterday / last night / the day before yesterday / N days ago" into absolute dates (ISO + long-form) anchored to each fragment's `[YYYY-MM-DD]` prefix — **append-only** (the original sentence is never replaced), so zero reversals by construction; overlap guard makes the longest expression win. A/B on 497 questions (deterministic judge, no LLM): **+4 temporal rescues / 0 reversals**, proxy accuracy 6.6% → 7.4% — a strict substring proxy, **not** a judged score (latest judged score remains 75.83%). Existence gate measured **0 triggers** in practice (best-overlap is never 0 for extractive answers) → stays default-off. Runner passes `category` to answerers (legacy signatures degrade on TypeError); leak-guard contract now asserts a parameter whitelist with no gold-shaped parameter. 26 new contracts; full suite **1,888** (1,885 passed / 3 skipped). Product defaults unchanged.
 - **v6.9.8 — assembly alignment + v6.9.6 attribution correction** (2026-12-10). Docs/protocol release, no code change. v6.9.6's "assembly 28→36, dense 36→74" attribution was measured under `base_results=None` — the base fills the whole budget and routing contributes ≈0, so the 74% belongs to **dense + the k60 base**, not assembly. Aligned protocol on the full pool (1,977 questions): assembly 92.3% vs pure base 93.9% (**−1.6pt** overall, −4pt multi-hop); parity at k=90. Frozen eval protocol: **pure-base dense k=90** (96.1% overall, 0 bucket regressions); `mindforge-assembly` stays as an experimental backend. Lesson recorded: the 3-conversation subset showed +4pt for assembly, the full pool reversed the sign — subsets select parameters, only the full pool concludes.
 - **v6.9.7 — retrieval ceiling II: k=90 Pareto point, feedback hop refuted** (2026-12-10). Full pool (1,977 questions, ctxwin=3, dense = fastembed bge-small-en-v1.5): plain base **k=90** reaches multi-hop **84%** / temporal 97% / open-domain 81% / single-hop 100% / adversarial 100% — overall **96.1%**, 0 bucket regressions vs the v6.9.6 baseline; acceptance line (multi-hop ≥80% / temporal ≥90% / open-domain ≥75%) fully met. The chain-retrieval feedback hop is **refuted**: fb0 == fb1 on all-evidence hit (append candidates only fill budget slack; the slot-reserving variant is worse, 79% → 74%) → flag kept, default 0. Fixed a real bug: `AssemblyMindForgeBackend.search()` raised `AttributeError` for backends built via `object.__new__`. 16 new contracts; full suite **1,862**.
@@ -248,7 +249,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│           MindForge v6.9.9             │
+│           MindForge v6.9.10            │
 │  Cognitive Layer  Personality · KnowledgeGraph       │
 │                   MemoryEvolution · FederatedMemory  │
 ├──────────────────────────────────────────────────────┤

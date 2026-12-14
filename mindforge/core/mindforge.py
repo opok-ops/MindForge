@@ -3222,6 +3222,11 @@ class MindForge:
         _MAX_TAG = 128
         _MAX_TAGS = 64
 
+        # v6.9.11（Bug 004）：跨库幂等判重。导入时 ID 由存储层重新生成，
+        # 仅按原始 ID 判重挡不住「同一文件导入另一个库两次」。导入时把源 ID
+        # 记入 metadata["_source_id"]，再次导入先按源 ID 命中即跳过。
+        _source_ids = self._existing_source_ids() if skip_duplicates else None
+
         for mem_data in memories:
             try:
                 # v5.2.9 安全加固：字段长度限制
@@ -3249,6 +3254,10 @@ class MindForge:
                     existing_id = ""
                 existing = self._storage.get_memory(existing_id[:64]) if existing_id else None
                 if existing and skip_duplicates:
+                    stats["skipped"] += 1
+                    continue
+                # v6.9.11（Bug 004）：按源 ID 判重（跨库场景，见上方说明）
+                if skip_duplicates and existing_id and existing_id[:64] in _source_ids:
                     stats["skipped"] += 1
                     continue
 
@@ -3317,6 +3326,15 @@ class MindForge:
                 session_id = str(session_raw)[:128] if isinstance(session_raw, (str, int)) else ""
                 agent_id = str(agent_raw)[:128] if isinstance(agent_raw, (str, int)) else ""
 
+                # v6.9.11（Bug 002）：恢复导出文件中的自定义 metadata——此前写死
+                # metadata={}，用户自定义属性在 JSON 迁移中静默丢失。
+                # v6.9.11（Bug 004）：同时把源 ID 记入 _source_id 供跨库判重。
+                meta_raw = mem_data.get("metadata")
+                metadata = dict(meta_raw) if isinstance(meta_raw, dict) else {}
+                metadata.pop("_source_id", None)
+                if existing_id:
+                    metadata["_source_id"] = existing_id[:64]
+
                 entry = self._storage.add_memory(
                     content=content,
                     category=category,
@@ -3330,7 +3348,11 @@ class MindForge:
                     pinned=bool(mem_data.get("pinned", False)),
                     starred=bool(mem_data.get("starred", False)),
                     expires_at=float(mem_data.get("expires_at", 0.0) or 0.0),
-                    metadata={},
+                    # v6.9.11（Bug 001）：补传 bi-temporal 有效窗口——此前导出
+                    # 保存了 valid_from/valid_to，导入却丢弃，迁移后时间约束失效。
+                    valid_from=float(mem_data.get("valid_from", 0.0) or 0.0),
+                    valid_to=float(mem_data.get("valid_to", 0.0) or 0.0),
+                    metadata=metadata,
                 )
 
                 self._index.index_memory(
@@ -3343,19 +3365,42 @@ class MindForge:
                 # v5.4.6 智能去重：将新导入的内容加入比较池
                 if _existing_contents is not None:
                     _existing_contents.append((entry.id, content))
+                # v6.9.11（Bug 004）：新导入的源 ID 加入判重集合
+                if _source_ids is not None and existing_id:
+                    _source_ids.add(existing_id[:64])
             except (ValueError, TypeError, KeyError, AttributeError):
                 stats["failed"] += 1
-
-            # v5.7.0：批量导入进度回调（每 N 条一次；回调异常不阻断导入）
-            _done = sum(stats.values())
-            if progress_callback is not None and (
-                    _done % max(1, int(progress_interval)) == 0 or _done == len(memories)):
-                try:
-                    progress_callback(_done, len(memories))
-                except Exception as _cb_err:
-                    logger.warning("import_json 进度回调失败: %s", _cb_err)
+            finally:
+                # v5.7.0：批量导入进度回调（每 N 条一次；回调异常不阻断导入）
+                # v6.9.11（Bug 007）：回调移入 finally——此前 skip/dedup/failed
+                # 路径经 continue 直接跳过回调，进度条可能永远到不了 100%。
+                _done = sum(stats.values())
+                if progress_callback is not None and (
+                        _done % max(1, int(progress_interval)) == 0 or _done == len(memories)):
+                    try:
+                        progress_callback(_done, len(memories))
+                    except Exception as _cb_err:
+                        logger.warning("import_json 进度回调失败: %s", _cb_err)
 
         return stats
+
+    def _existing_source_ids(self) -> set:
+        """v6.9.11（Bug 004）：收集现有记忆 metadata 中的 _source_id 集合。
+
+        供 import_json / import_csv 跨库幂等判重：源 ID 在导入时会由存储层
+        重新生成，只有 metadata 里的 _source_id 能稳定对应同一份导出文件。
+        收集失败返回空集合（宁可多导入，不可误跳过）。
+        """
+        ids = set()
+        try:
+            for e in self._storage.list_memories(limit=100000):
+                if isinstance(e.metadata, dict):
+                    sid = e.metadata.get("_source_id")
+                    if sid:
+                        ids.add(sid)
+        except Exception:
+            pass
+        return ids
 
     def import_csv(self, input_path: str,
                    skip_duplicates: bool = True,
@@ -3379,17 +3424,38 @@ class MindForge:
         import csv as _csv
         with open(path, "r", encoding="utf-8-sig", newline="") as f:
             reader = _csv.DictReader(f)
+
+            # v6.9.11：导入侧剥掉导出 _csv_safe 加的 Tab 前缀（= + - @ 开头单元格）
+            def _csv_unsafe(v):
+                if isinstance(v, str) and v.startswith("\t"):
+                    return v[1:]
+                return v
+
             # 转为统一的 memories 格式
             memories = []
             for row in reader:
-                tags_str = row.get("tags", "")
-                tags = [t.strip() for t in tags_str.split(",") if t.strip()] if tags_str else []
+                tags_str = _csv_unsafe(row.get("tags", "") or "")
+                tags = None
+                if tags_str.startswith("["):
+                    # v6.9.11（Bug 006）：新版导出把标签序列化为 JSON 数组，
+                    # 含英文逗号的标签不再被错误拆分；解析失败回退旧格式。
+                    try:
+                        parsed = json.loads(tags_str)
+                        if isinstance(parsed, list):
+                            tags = [str(t) for t in parsed]
+                    except (ValueError, TypeError):
+                        tags = None
+                if tags is None:
+                    # 兼容旧版 CSV（逗号拼接）
+                    tags = [t.strip() for t in tags_str.split(",") if t.strip()]
                 memories.append({
-                    "content": row.get("content", ""),
+                    "id": _csv_unsafe(row.get("id", "") or ""),
+                    "content": _csv_unsafe(row.get("content", "") or ""),
                     "category": row.get("category", "general"),
                     "tags": tags,
                     "privacy": row.get("privacy", "INTERNAL"),
                     "importance": row.get("importance", "MEDIUM"),
+                    "memory_type": row.get("memory_type", ""),
                     "layer": row.get("layer", ""),
                     "source_session": row.get("source_session", ""),
                     "source_agent": row.get("source_agent", ""),
@@ -3427,6 +3493,9 @@ class MindForge:
 
         _MAX_CONTENT = 1000000
 
+        # v6.9.11（Bug 004）：与 import_json 一致的跨库源 ID 判重
+        _source_ids = self._existing_source_ids() if skip_duplicates else None
+
         for mem_data in memories:
             try:
                 content = str(mem_data.get("content", ""))[:_MAX_CONTENT]
@@ -3436,6 +3505,18 @@ class MindForge:
 
                 category = str(mem_data.get("category", "general"))[:256]
                 tags = [str(t)[:128] for t in mem_data.get("tags", [])[:64] if t]
+
+                # v6.9.11（Bug 003）：skip_duplicates 此前完全未生效——既不读
+                # CSV 的 id 列，也不判重，反复导入同一文件会无限堆积重复记忆。
+                existing_id = str(mem_data.get("id", "") or "")[:64]
+                if skip_duplicates and existing_id:
+                    existing = self._storage.get_memory(existing_id)
+                    if existing:
+                        stats["skipped"] += 1
+                        continue
+                    if existing_id in _source_ids:
+                        stats["skipped"] += 1
+                        continue
 
                 # 智能去重（v5.5.1: 使用预计算向量缓存）
                 if dedup_threshold > 0 and _existing_contents:
@@ -3479,13 +3560,27 @@ class MindForge:
                     except ValueError:
                         pass
 
+                # v6.9.11（Bug 005）：恢复导出时的 memory_type——此前一律落回
+                # TEXT，代码/其他类型记忆经 CSV 迁移后被静默改型。
+                memory_type = MemoryType.TEXT
+                if mem_data.get("memory_type"):
+                    try:
+                        memory_type = MemoryType(str(mem_data["memory_type"]))
+                    except ValueError:
+                        pass
+
+                # v6.9.11（Bug 004）：记录源 ID 供下次跨库导入判重
+                metadata = {"_source_id": existing_id} if existing_id else {}
+
                 entry = self._storage.add_memory(
                     content=content,
                     category=category,
                     tags=tags,
                     privacy=privacy,
                     importance=importance,
+                    memory_type=memory_type,
                     layer=layer or self.config.default_layer,
+                    metadata=metadata,
                 )
 
                 self._index.index_memory(
@@ -3497,6 +3592,8 @@ class MindForge:
                 stats["imported"] += 1
                 if _existing_contents is not None:
                     _existing_contents.append((entry.id, content))
+                if _source_ids is not None and existing_id:
+                    _source_ids.add(existing_id)
             except (ValueError, TypeError, KeyError, AttributeError):
                 stats["failed"] += 1
 
@@ -3531,6 +3628,12 @@ class MindForge:
                 return "\t" + s
             return s
 
+        # v6.9.11（Bug 006）：标签改用 JSON 数组序列化——此前 ",".join 会把
+        # 含英文逗号的标签在导入时拆成多个。导入侧 json.loads 失败时回退
+        # 逗号分割，仍兼容旧版 CSV。
+        def _json_tags(tags):
+            return json.dumps(list(tags or []), ensure_ascii=False)
+
         with open(path, "w", encoding="utf-8-sig", newline="") as f:
             writer = csv.writer(f)
             writer.writerow([
@@ -3544,7 +3647,7 @@ class MindForge:
                     _csv_safe(e.id),
                     _csv_safe(e.content),
                     _csv_safe(e.category),
-                    _csv_safe(",".join(e.tags)),
+                    _csv_safe(_json_tags(e.tags)),
                     _csv_safe(e.privacy.value),
                     _csv_safe(e.importance.value),
                     _csv_safe(e.memory_type.value),

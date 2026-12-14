@@ -139,9 +139,30 @@ class TestSmartDedup:
         assert isinstance(st1, dict)
         assert "deduped" in st1
 
-        # 再导一次相同内容 -> 应全部被去重
+        # 再导一次相同内容 -> v6.9.11 起源 ID 精确判重先行接管（更省）：
+        # 全部计入 skipped，不再走到语义去重
         st2 = mf.import_json(str(jpath), dedup_threshold=0.8)
-        assert st2.get("deduped", 0) >= 1
+        assert st2.get("skipped", 0) == 2
+        assert st2.get("deduped", 0) == 0
+
+    def test_import_json_semantic_dedup_still_counts(self, tmp_path):
+        """v6.9.11 回归：内容相同但源 ID 不同的文件仍走语义去重路径。"""
+        mf = self._make_mf(tmp_path)
+        base = [{"id": f"a{i}", "content": c} for i, c in enumerate([
+            "用户喜欢美式咖啡，每天一杯",
+            "完全不同的新记忆：用户养了一只橘猫",
+        ])]
+        p1 = tmp_path / "a.json"
+        p1.write_text(json.dumps({"memories": base}, ensure_ascii=False),
+                      encoding="utf-8")
+        assert mf.import_json(str(p1), dedup_threshold=0.8)["imported"] == 2
+        # 换一批源 ID、内容不变 -> 源 ID 判重不命中，语义去重接管
+        renamed = [dict(m, id=f"b{i}") for i, m in enumerate(base)]
+        p2 = tmp_path / "b.json"
+        p2.write_text(json.dumps({"memories": renamed}, ensure_ascii=False),
+                      encoding="utf-8")
+        st = mf.import_json(str(p2), dedup_threshold=0.8)
+        assert st.get("deduped", 0) == 2
 
     def test_import_csv(self, tmp_path):
         mf = self._make_mf(tmp_path)

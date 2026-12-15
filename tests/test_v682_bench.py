@@ -128,8 +128,9 @@ class TestCtxwinEvalContract(unittest.TestCase):
     def test_argparse_gen_prompt_choices_and_flags(self):
         src = open(os.path.join(BENCH, "locomo_ctxwin_eval.py"),
                    encoding="utf-8").read()
-        self.assertIn('choices=["v1", "v2", "v3", "v5"]', src)
+        self.assertIn('choices=["v1", "v2", "v3", "v5", "v6"]', src)
         self.assertIn('"--verify"', src)
+        self.assertIn('"--refuse-retry"', src)
         self.assertIn("'_k' + str(args.k) if args.k != 10", src)
         tree = ast.parse(src)
         self.assertTrue(any(isinstance(n, ast.FunctionDef)

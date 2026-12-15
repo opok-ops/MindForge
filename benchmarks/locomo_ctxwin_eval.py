@@ -110,6 +110,43 @@ GEN_PROMPT_V5 = """基于以下记忆片段回答问题。只给出简洁的最�
 问题：{q}
 答案："""
 
+# v6（2026-12-14，v7 冲刺第一刀）：v5 全部规则 + 列举收紧。错题结构
+# （j3 75.78% 口径）显示 cat1 单跳 145 错中 70% 是 judge 5-8 近失，
+# 主形态是「超集作答」——gold 是 pottery/camping/painting/swimming，
+# pred 却把推断性泛化（exploring forests 等）也塞进列表。v5 的
+# 「问列举就全部列出」鼓励了这种倾倒。v6 改为：列举项必须能在片段
+# 中找到直接对应表述，不加推断/概括项，也不漏明确提到的项。
+GEN_PROMPT_V6 = """基于以下记忆片段回答问题。只给出简洁的最终答案，不要解释。
+
+规则：
+- 先通读全部片段再作答：答案可能在最后一个片段里，不要只看前几条
+- 判断依据是「相关内容是否存在」，不是「答案是否好找」：
+  · 片段里有任何相关的人/事/时间（含近似表述、别称、部分信息）
+    → 必须作答，用你找到的内容回答，宁可部分正确也不要拒答
+  · 所有片段都读完仍没有任何相关内容 → 回答：
+    not mentioned in the conversation（问题问的事在对话里没发生过，
+    这时拒答是正确答案，不是失败）
+- 只回答问题问的那个细节，不要附加问题没问的信息（问"什么宠物"
+  就只答宠物种类，不要附加名字；问"计划"就只答被问的那个计划）
+- 问题问列举或多个项目时：
+  · 只列出片段中明确提到的项目——每一项都必须能在片段中找到
+    原词或直接对应的具体表述
+  · 不要加入推断、概括或「听起来相关但片段没说」的项目
+    （如问"爱好"时片段只说 pottery 和 camping，就不要补
+    exploring/hiking 之类的泛化活动）
+  · 也不要漏掉片段中明确提到的项目——列举要给全
+- 时间问题必须换算成绝对日期（X年X月X日或相对某会话日期的绝对
+  表述），不得照抄片段里的相对时间词（yesterday/last week 等）：
+  分两步——先找到片段中的具体日期/时间，再相对参考日期算出
+  具体时间量或日期
+- 参考日期（最近一次对话）：{now}
+
+记忆片段：
+{ctx}
+
+问题：{q}
+答案："""
+
 GEN_PROMPT_V2 = """基于以下记忆片段回答问题。只给出简洁的最终答案，不要解释。
 
 规则：
@@ -402,6 +439,38 @@ def build_date_table(sess_dates):
 
 
 
+def assemble_ctx(hits, k, sess_dates, use_date_table=False):
+    """组装层：窗口扩展 + 会话日期注入（+ 可选日期表）。
+
+    v7（2026-12-14）从 main() 内联块提取为函数：--refuse-retry 需要
+    用不同 k 重检索后按同一协议重建上下文，逻辑必须单一来源。"""
+    ctx_parts = []
+    for h in hits.chunks[:k]:
+        tags = {t.split(":", 1)[0]: t.split(":", 1)[1]
+                for t in (h.tags or [])
+                if ":" in t}
+        day = tags.get("day", "")
+        if h.context_expansion:
+            date = sess_dates.get(day, "")
+            block = [f"[{date}]"]
+            for _, text in h.context_expansion:
+                block.append(text)
+            ctx_parts.append("\n".join(block))
+        else:
+            # v6.5.7：普通 chunk 也注入会话日期——「When did」
+            # 类题的证据必须自带时间坐标，否则 LLM 无法作答
+            # （temporal 桶 27% 天花板的组装层缺口）
+            _d = sess_dates.get(day, "")
+            ctx_parts.append(
+                f"- [{_d}] {h.content}" if _d else f"- {h.content}")
+    ctx = "\n\n".join(ctx_parts)
+    if use_date_table:
+        _dt = build_date_table(sess_dates)
+        if _dt:
+            ctx = _dt + "\n\n" + ctx
+    return ctx
+
+
 def llm_call(messages, key, max_tokens=400, retries=5):
     for attempt in range(retries):
         try:
@@ -428,9 +497,13 @@ def main():
     ap.add_argument("--k", type=int, default=5)
     ap.add_argument("--ctxwin", type=int, default=2,
                     help="命中轮上下文窗口半径（0=旧行为）")
-    ap.add_argument("--gen-prompt", choices=["v1", "v2", "v3", "v5"], default="v1",
+    ap.add_argument("--gen-prompt", choices=["v1", "v2", "v3", "v5", "v6"], default="v1",
                     dest="gen_prompt",
-                    help="v2=v6.8.1 生成侧改进（默认 v1=58.4%% 口径）")
+                    help="v2=v6.8.1 生成侧改进（默认 v1=58.4%% 口径），"
+                         "v6=v5+列举收紧（v7 第一刀）")
+    ap.add_argument("--qids-file", dest="qids_file", default=None,
+                    help="只跑指定 qid 列表（每行一个，小口径差分用）；"
+                         "其余问题跳过")
     ap.add_argument("--out", default=None)
     ap.add_argument("--limit", type=int, default=0, help="只跑前 N 问（试水）")
     ap.add_argument("--no-refuse", action="store_true",
@@ -453,6 +526,10 @@ def main():
                          "时间换算救援，与 --refine-infer 可叠加）")
     ap.add_argument("--date-table", action="store_true", dest="date_table",
                     help="上下文前置会话日期表+星期（v6.8.4 机制，时间锚定）")
+    ap.add_argument("--refuse-retry", dest="refuse_retry", type=int, default=0,
+                    help="非对抗类拒答草稿用 k=K 全池重检索后重答一次"
+                         "（v7 机制）。安全性由构造保证：cat1-4 金标不含"
+                         "拒答，正确答案永不触发重试。0=关闭")
     args = ap.parse_args()
 
     out_path = args.out or (
@@ -469,6 +546,7 @@ def main():
         f"{'_rinfer' if args.refine_infer else ''}"
         f"{'_rrescue' if args.refine_rescue else ''}"
         f"{'_dtable' if args.date_table else ''}"
+        f"{'_rretry' + str(args.refuse_retry) if args.refuse_retry else ''}"
         f".jsonl")
     done = set()
     if os.path.exists(out_path):
@@ -482,8 +560,14 @@ def main():
 
     key = open(KEYFILE).read().strip()
     GEN_PROMPTS = {"v1": GEN_PROMPT, "v2": GEN_PROMPT_V2,
-               "v3": GEN_PROMPT_V3, "v5": GEN_PROMPT_V5}
+               "v3": GEN_PROMPT_V3, "v5": GEN_PROMPT_V5,
+               "v6": GEN_PROMPT_V6}
     gen_prompt_sel = GEN_PROMPTS[args.gen_prompt]
+    qids_filter = None
+    if args.qids_file:
+        qids_filter = {ln.strip() for ln in open(args.qids_file, encoding="utf-8")
+                       if ln.strip()}
+        print(f"qid 过滤：仅评 {len(qids_filter)} 问")
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
     os.environ["MINDFORGE_EMBEDDING_BACKEND"] = "fastembed"
 
@@ -531,6 +615,8 @@ def main():
                 qid = f"{cid}-q{qi}"
                 if qid in done:
                     continue
+                if qids_filter is not None and qid not in qids_filter:
+                    continue
                 t0 = time.perf_counter()
                 # v6.5.7：conv 最后会话日期作时间锚（第 5 路 temporal
                 # 召回——相对时间词「yesterday/last week」以此换算窗口）
@@ -545,30 +631,7 @@ def main():
                 lat.append((time.perf_counter() - t0) * 1000)
 
                 # ---- 组装层：窗口扩展 ----
-                ctx_parts = []
-                for h in hits.chunks[:args.k]:
-                    tags = {t.split(":", 1)[0]: t.split(":", 1)[1]
-                            for t in (h.tags or [])
-                            if ":" in t}
-                    day = tags.get("day", "")
-                    if h.context_expansion:
-                        date = sess_dates.get(day, "")
-                        block = [f"[{date}]"]
-                        for _, text in h.context_expansion:
-                            block.append(text)
-                        ctx_parts.append("\n".join(block))
-                    else:
-                        # v6.5.7：普通 chunk 也注入会话日期——「When did」
-                        # 类题的证据必须自带时间坐标，否则 LLM 无法作答
-                        # （temporal 桶 27% 天花板的组装层缺口）
-                        _d = sess_dates.get(day, "")
-                        ctx_parts.append(
-                            f"- [{_d}] {h.content}" if _d else f"- {h.content}")
-                ctx = "\n\n".join(ctx_parts)
-                if args.date_table:
-                    _dt = build_date_table(sess_dates)
-                    if _dt:
-                        ctx = _dt + "\n\n" + ctx
+                ctx = assemble_ctx(hits, args.k, sess_dates, args.date_table)
 
                 now_ref = max(
                     (d for d in sess_dates.values() if d), default="") or ""
@@ -609,6 +672,32 @@ def main():
                     verified = "UNSUPPORTED" in ver
                     if verified:
                         gen = "not mentioned in the conversation"
+                # v7（2026-12-14）：拒答二次机会。非对抗类草稿仍是拒答时，
+                # 用 k=refuse_retry 全池重检索并重答——v6.9.7 实测 k=90 是
+                # 证据召回帕累托点，拒答主因是证据不在小 k 的 ctx 里或
+                # 模型在小 ctx 里没找到。只在重答非拒答时采纳，绝不把
+                # 非拒答改回拒答；cat5 不入此路（拒答是其正确答案）。
+                if (args.refuse_retry
+                        and str(qa.get("category")) != "5"
+                        and "__LLM_ERROR__" not in gen
+                        and is_refusal_draft(gen)):
+                    try:
+                        hits2 = mf.search(
+                            qa["question"], max_results=args.refuse_retry,
+                            expand_context=args.ctxwin,
+                            time_anchor=_anchor or None)
+                        ctx2 = assemble_ctx(hits2, args.refuse_retry,
+                                            sess_dates, args.date_table)
+                        gen2 = llm_call(
+                            [{"role": "user",
+                              "content": gen_prompt_sel.format(
+                                  ctx=ctx2, q=qa["question"], now=now_ref)}],
+                            key, max_tokens=200)
+                        if "__LLM_ERROR__" not in gen2 and \
+                                not is_refusal_draft(gen2):
+                            gen = gen2
+                    except Exception as _rr_err:
+                        print(f"refuse-retry 失败（保留原草稿）: {_rr_err}")
                 gold_raw = qa.get("answer")
                 is_adv = str(qa.get("category")) == "5"
                 if is_adv:

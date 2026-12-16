@@ -132,7 +132,7 @@ class TestCtxwinEvalContract(unittest.TestCase):
         self.assertIn('"--verify"', src)
         self.assertIn('"--refuse-retry"', src)
         self.assertIn("'_k' + str(args.k) if args.k != 10", src)
-        # v7.1：API 失败不落盘——__LLM_ERROR__ 记录不得写入结果文件
+        # v6.9.12：API 失败不落盘——__LLM_ERROR__ 记录不得写入结果文件
         # （否则欠费/限流会把题目永久污染为 judge=0 且续跑跳过）
         self.assertIn('if "__LLM_ERROR__" in gen or "__LLM_ERROR__" in score_s:',
                       src)

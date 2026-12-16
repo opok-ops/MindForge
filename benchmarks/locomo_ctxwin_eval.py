@@ -716,7 +716,7 @@ def main():
                         q=qa["question"],
                         gold=gold_for_judge,
                         pred=gen)}], key, max_tokens=8)
-                # v7.1（2026-12-16）：API 失败不落盘。此前 gen/judge 返回
+                # v6.9.12（2026-12-16）：API 失败不落盘。此前 gen/judge 返回
                 # __LLM_ERROR__ 时会把垃圾 pred 连同 judge=0 写进结果文件，
                 # 且断点续跑视其为「已完成」永久跳过——欠费/限流一发生，
                 # 该题就被永久污染为 0 分且不可恢复。改为：任一环节出错

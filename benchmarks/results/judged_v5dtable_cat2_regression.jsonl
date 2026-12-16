@@ -1,0 +1,12 @@
+{"qid": "conv-26-q1", "cat": 2, "q": "When did Melanie paint a sunrise?", "gold": 2022, "pred": "2022年（去年，相对于2023年5月8日）", "judge": 10, "correct": true, "ctxwin": 2}
+{"qid": "conv-26-q12", "cat": 2, "q": "How long ago was Caroline's 18th birthday?", "gold": "10 years ago", "pred": "10 years ago", "judge": 10, "correct": true, "ctxwin": 2}
+{"qid": "conv-26-q16", "cat": 2, "q": "When did Melanie sign up for a pottery class?", "gold": "2 July 2023", "pred": "2023年7月2日", "judge": 10, "correct": true, "ctxwin": 2}
+{"qid": "conv-26-q17", "cat": 2, "q": "When is Caroline going to the transgender conference?", "gold": "July 2023", "pred": "2023年7月", "judge": 10, "correct": true, "ctxwin": 2}
+{"qid": "conv-26-q25", "cat": 2, "q": "When did Caroline go to the LGBTQ conference?", "gold": "10 July 2023", "pred": "2023年7月10日", "judge": 10, "correct": true, "ctxwin": 2}
+{"qid": "conv-26-q54", "cat": 2, "q": "When did Caroline draw a self-portrait?", "gold": "The week before 23 August 2023", "pred": "2023年8月16日前后（她在2023年8月23日说这是“上周”画的）", "judge": 10, "correct": true, "ctxwin": 2}
+{"qid": "conv-26-q58", "cat": 2, "q": "When did Melanie make a plate in pottery class?", "gold": "24 August 2023", "pred": "2023年8月24日", "judge": 10, "correct": true, "ctxwin": 2}
+{"qid": "conv-26-q62", "cat": 2, "q": "When did Melanie go to the park?", "gold": "27 August 2023", "pred": "27 August 2023", "judge": 10, "correct": true, "ctxwin": 2}
+{"qid": "conv-26-q63", "cat": 2, "q": "When is Caroline's youth center putting on a talent show?", "gold": "September 2023", "pred": "September 2023", "judge": 10, "correct": true, "ctxwin": 2}
+{"qid": "conv-26-q68", "cat": 2, "q": "How long has Melanie been practicing art?", "gold": "Since 2016", "pred": "Seven years", "judge": 9, "correct": true, "ctxwin": 2}
+{"qid": "conv-26-q73", "cat": 2, "q": "When did Melanie get hurt?", "gold": "September 2023", "pred": "2023年9月", "judge": 10, "correct": true, "ctxwin": 2}
+{"qid": "conv-26-q80", "cat": 2, "q": "When did Melanie buy the figurines?", "gold": "21 October 2023", "pred": "21 October 2023", "judge": 10, "correct": true, "ctxwin": 2}

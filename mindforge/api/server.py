@@ -262,7 +262,7 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
             # v5.7.1：请求线程结束时显式关闭本线程的 SQLite 连接，
             # 避免 ThreadingHTTPServer 每请求新建线程导致连接对象堆积。
             try:
-                mf = MindForgeAPIHandler.mindforge
+                mf = self.RequestHandlerClass.mindforge
                 if mf is not None and hasattr(mf, "storage"):
                     mf.storage.close_thread_conn()
             except Exception:
@@ -1832,7 +1832,9 @@ def start_api_server(
     v5.6.1 安全修复：新增 TLS 支持，通过 ssl_certfile / ssl_keyfile 启用 HTTPS，
     避免 Bearer Token 和记忆数据明文传输。
     """
-    MindForgeAPIHandler.mindforge = mindforge_instance
+    # 每个监听器独立持有数据和 TLS 配置，启动失败也不能改变已有服务。
+    class ServerHandler(MindForgeAPIHandler):
+        mindforge = mindforge_instance
 
     # v5.6.1 安全修复：非 localhost 绑定且未设置 API Key 时拒绝启动
     api_key = os.environ.get("MINDFORGE_API_KEY", "")
@@ -1851,15 +1853,15 @@ def start_api_server(
         )
 
     # P0-003: 使用带并发限制的多线程服务器
-    server = BoundedThreadingHTTPServer((host, port), MindForgeAPIHandler)
+    server = BoundedThreadingHTTPServer((host, port), ServerHandler)
 
     # v5.6.1: TLS 支持
     use_https = bool(ssl_certfile)
     # v5.7.2 安全加固：TLS 启用时下发 HSTS；纯 HTTP 本地部署不下发（避免误伤）
-    MindForgeAPIHandler._tls_enabled = use_https
+    ServerHandler._tls_enabled = use_https
     # HTTPS 反向代理场景：MINDFORGE_TRUST_PROXY=1 显式信任代理后，
     # 请求带 X-Forwarded-Proto: https 时同样下发 HSTS（见 _send_json）。
-    MindForgeAPIHandler._trust_proxy = os.environ.get(
+    ServerHandler._trust_proxy = os.environ.get(
         "MINDFORGE_TRUST_PROXY", "0"
     ).strip().lower() in ("1", "true", "yes", "on")
     if use_https:
@@ -1886,4 +1888,5 @@ def start_api_server(
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nAPI server stopped.")
+    finally:
         server.server_close()

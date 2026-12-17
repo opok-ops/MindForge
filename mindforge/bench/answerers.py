@@ -189,8 +189,8 @@ class OpenAICompatAnswerer:
         for attempt in range(self._retries):
             try:
                 req = urllib.request.Request(self._url, data=body, headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self._key}"})
+                    "Content-Type": "application/json"})
+                req.add_unredirected_header("Authorization", f"Bearer {self._key}")
                 with urllib.request.urlopen(req, timeout=90) as r:
                     out = json.loads(r.read())
                 return out["choices"][0]["message"]["content"].strip()

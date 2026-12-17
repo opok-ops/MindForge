@@ -34,6 +34,12 @@ JUDGE_PROMPT = """你是评测判官。根据金标准答案给系统生成的�
 LLM_ERROR = "__LLM_ERROR__"
 
 
+def parse_score(raw: str) -> int:
+    """只接受协议规定的单个整数，0 标记无效响应。"""
+    value = raw.strip()
+    return int(value) if re.fullmatch(r"(?:[1-9]|10)", value) else 0
+
+
 def _require_http_url(url: str) -> str:
     """只接受 http(s) 端点，避免 urllib 支持的 file:// 等协议被误用。"""
     if not url.startswith(("http://", "https://")):
@@ -130,8 +136,8 @@ class LLMJudge:
         for attempt in range(self._retries):
             try:
                 req = urllib.request.Request(self._url, data=body, headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self._key}"})
+                    "Content-Type": "application/json"})
+                req.add_unredirected_header("Authorization", f"Bearer {self._key}")
                 with urllib.request.urlopen(req, timeout=90) as r:
                     out = json.loads(r.read())
                 return out["choices"][0]["message"]["content"].strip()
@@ -143,16 +149,15 @@ class LLMJudge:
 
     def score(self, item: Dict[str, Any], pred: str,
               chunks: List[Dict[str, Any]]) -> Dict[str, Any]:
-        gold = item.get("gold_answer") or ""
+        gold = item.get("gold_answer")
+        if gold is None:
+            gold = ""
         raw = self._chat(JUDGE_PROMPT.format(
             q=item["question"], gold=gold,
             pred=(pred or "").strip() or "（未回答）"))
-        if raw == LLM_ERROR or not raw:
-            sc = 0  # 判官失败显式记 0，不静默漂白
-        else:
-            digits = "".join(c for c in raw if c.isdigit())
-            sc = int(digits[:4] or 0)
-            sc = max(0, min(10, sc))
+        sc = parse_score(raw or "")
+        if not sc:
+            raw = LLM_ERROR
         return {"score": sc, "correct": sc >= 9,
                 "retrieved": None, "first_hit_rank": 0,
                 "judge_raw": raw}

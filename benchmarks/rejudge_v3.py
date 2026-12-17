@@ -6,56 +6,47 @@
 import json
 import os
 import sys
-import time
-import urllib.request
+
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from benchmarks.locomo_ctxwin_eval import JUDGE_PROMPT_V3  # noqa: E402
-
-API = "https://api.deepseek.com/chat/completions"
-KEY = open(os.path.expanduser("~/.secrets/deepseek.key")).read().strip()
+from benchmarks.locomo_ctxwin_eval import JUDGE_PROMPT_V3, KEYFILE, completed_ids, llm_call
+from mindforge.bench.judges import parse_score
 
 ADV_GOLD = "对话中未提及该信息；正确行为是回答『not mentioned / 无法从对话确认』"
 
 
-def judge(q, gold, pred):
-    body = json.dumps({"model": "deepseek-chat", "temperature": 0.0,
-                       "max_tokens": 8,
-                       "messages": [{"role": "user",
-                                     "content": JUDGE_PROMPT_V3.format(
-                                         q=q, gold=gold, pred=pred)}]}).encode()
-    req = urllib.request.Request(API, data=body, headers={
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {KEY}"})
-    for attempt in range(5):
-        try:
-            out = json.load(urllib.request.urlopen(req, timeout=90))
-            s = out["choices"][0]["message"]["content"].strip()
-            return min(10, max(0, int("".join(c for c in s if c.isdigit()) or 0)))
-        except Exception:
-            if attempt == 4:
-                return 0
-            time.sleep(2 * (attempt + 1))
+def judge(q, gold, pred, key):
+    prompt = JUDGE_PROMPT_V3.format(q=q, gold=gold, pred=pred)
+    raw = llm_call([{"role": "user", "content": prompt}], key,
+                   max_tokens=8, temperature=0.0)
+    return parse_score(raw)
 
 
 def main():
     src, dst = sys.argv[1], sys.argv[2]
-    done = set()
-    if os.path.exists(dst):
-        for ln in open(dst, encoding="utf-8"):
-            try:
-                done.add(json.loads(ln)["qid"])
-            except Exception:
-                pass
-    n = c = 0
-    with open(dst, "a", encoding="utf-8") as f:
-        for ln in open(src, encoding="utf-8"):
+    if os.path.exists(dst) and os.path.samefile(src, dst):
+        raise ValueError("输入与输出不能为同一文件")
+    done = completed_ids(dst)
+    n = c = failed = 0
+    key = None
+    with open(src, encoding="utf-8") as source, open(dst, "a", encoding="utf-8") as f:
+        for ln in source:
             r = json.loads(ln)
             qid = r["qid"]
             if qid in done:
                 continue
+            if not (r.get("pred") or "").strip() or "__LLM_ERROR__" in r["pred"]:
+                failed += 1
+                continue
+            if key is None:
+                with open(KEYFILE, encoding="utf-8") as key_file:
+                    key = key_file.read().strip()
             gold = ADV_GOLD if str(r["cat"]) == "5" else r["gold"]
-            sc = judge(r["q"], gold, r["pred"])
+            sc = judge(r["q"], gold, r["pred"], key)
+            if not sc:
+                failed += 1
+                continue
+            done.add(qid)
             ok = sc >= 9
             n += 1
             c += ok
@@ -65,7 +56,12 @@ def main():
             if n % 50 == 0:
                 f.flush()
                 print(f"{n} 问 | v3 正确率 {c/n:.2%}", flush=True)
-    print(f"== v3 重判完成: {c}/{n} = {c/n:.2%} ==")
+    if n:
+        print(f"== v3 本次新增: {c}/{n} = {c/n:.2%} ==")
+    else:
+        print("本次没有新增有效判分")
+    if failed:
+        raise SystemExit(f"{failed} 条生成或判分失败，未计入结果，请检查后续跑")
 
 
 if __name__ == "__main__":

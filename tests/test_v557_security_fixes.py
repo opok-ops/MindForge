@@ -277,7 +277,9 @@ class TestP1003WebhookTimeout(unittest.TestCase):
         from mindforge.modules.event_bus import EventBus
 
         bus = EventBus()
-        wh = bus.register_webhook("https://example.com/hook")
+        from unittest.mock import patch
+        with patch.object(EventBus, "_resolve_host_ips", return_value=["93.184.216.34"]):
+            wh = bus.register_webhook("https://example.com/hook")
         self.assertEqual(wh.url, "https://example.com/hook")
         self.assertEqual(wh.timeout, 10.0)
         self.assertTrue(wh.enabled)

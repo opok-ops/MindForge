@@ -27,6 +27,9 @@ import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from mindforge.bench.dates import to_iso_date
+from mindforge.bench.judges import parse_score
+
 DATA = "/home/z/my-project/tmp/locomo/locomo-main/data/locomo10.json"
 KEYFILE = os.path.expanduser("~/.secrets/deepseek.key")
 API = "https://api.deepseek.com/chat/completions"
@@ -111,7 +114,7 @@ GEN_PROMPT_V5 = """基于以下记忆片段回答问题。只给出简洁的最�
 答案："""
 
 # v6（2026-12-14，v7 冲刺第一刀）：v5 全部规则 + 列举收紧。错题结构
-# （j3 75.78% 口径）显示 cat1 单跳 145 错中 70% 是 judge 5-8 近失，
+# （j3 75.78% 口径）显示 cat1 多跳 145 错中 70% 是 judge 5-8 近失，
 # 主形态是「超集作答」——gold 是 pottery/camping/painting/swimming，
 # pred 却把推断性泛化（exploring forests 等）也塞进列表。v5 的
 # 「问列举就全部列出」鼓励了这种倾倒。v6 改为：列举项必须能在片段
@@ -430,6 +433,7 @@ def build_date_table(sess_dates):
         d = sess_dates.get(day, "")
         if not d:
             continue
+        d = to_iso_date(d) or d
         try:
             wd = datetime.date.fromisoformat(d[:10]).strftime("%A")
         except ValueError:
@@ -471,23 +475,43 @@ def assemble_ctx(hits, k, sess_dates, use_date_table=False):
     return ctx
 
 
-def llm_call(messages, key, max_tokens=400, retries=5):
+def llm_call(messages, key, max_tokens=400, retries=5, temperature=0.2):
     for attempt in range(retries):
         try:
             req = urllib.request.Request(
                 API,
                 data=json.dumps({"model": MODEL, "messages": messages,
                                  "max_tokens": max_tokens,
-                                 "temperature": 0.2}).encode(),
-                headers={"Authorization": f"Bearer {key}",
-                         "Content-Type": "application/json"})
-            out = json.load(urllib.request.urlopen(req, timeout=90))
-            return out["choices"][0]["message"]["content"].strip()
+                                 "temperature": temperature}).encode(),
+                headers={"Content-Type": "application/json"})
+            req.add_unredirected_header("Authorization", f"Bearer {key}")
+            with urllib.request.urlopen(req, timeout=90) as response:
+                out = json.load(response)
+            value = out["choices"][0]["message"]["content"].strip()
+            if value:
+                return value
         except Exception as e:
             if attempt == retries - 1:
                 return f"__LLM_ERROR__ {type(e).__name__}"
             time.sleep(3 * (attempt + 1))
     return "__LLM_ERROR__"
+
+
+def completed_ids(path):
+    """拒绝混合未完成记录或重复题号，避免续跑时静默漏题。"""
+    done = set()
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for n, line in enumerate(f, 1):
+                rec = json.loads(line)
+                qid = rec["qid"]
+                if (not line.endswith("\n") or not qid or qid in done
+                        or not parse_score(str(rec.get("judge")))
+                        or not str(rec.get("pred") or "").strip()
+                        or "__LLM_ERROR__" in str(rec["pred"])):
+                    raise ValueError(f"{path}:{n} 无效或重复记录，请检查或换用新输出文件")
+                done.add(qid)
+    return done
 
 
 def main():
@@ -507,7 +531,7 @@ def main():
     ap.add_argument("--out", default=None)
     ap.add_argument("--limit", type=int, default=0, help="只跑前 N 问（试水）")
     ap.add_argument("--no-refuse", action="store_true",
-                    help="关闭拒答防御（对照）")
+                    help="已停用，旧版本中该选项无效")
     ap.add_argument("--verify", action="store_true",
                     help="启用答案核验 pass（+1 LLM 调用/问，对抗陷阱题）")
     ap.add_argument("--judge-prompt", choices=["v1", "v2", "v3"], default="v1",
@@ -531,9 +555,13 @@ def main():
                          "（v7 机制）。安全性由构造保证：cat1-4 金标不含"
                          "拒答，正确答案永不触发重试。0=关闭")
     args = ap.parse_args()
+    if args.no_refuse:
+        ap.error("--no-refuse 从未实现，不能用此选项生成对照结果")
+    if min(args.k, args.convs) < 1 or min(args.limit, args.ctxwin, args.refuse_retry) < 0:
+        ap.error("k 和 convs 必须为正，其余数量参数不能为负")
 
     out_path = args.out or (
-        "benchmarks/results/locomo_ctxwin_"
+        "benchmarks/results/locomo_ctxwin_iso_"
         f"{'w' + str(args.ctxwin) if args.ctxwin else 'base'}"
         f"{'_norefuse' if args.no_refuse else ''}"
         f"{'_p' + args.gen_prompt if args.gen_prompt != 'v1' else ''}"
@@ -548,17 +576,11 @@ def main():
         f"{'_dtable' if args.date_table else ''}"
         f"{'_rretry' + str(args.refuse_retry) if args.refuse_retry else ''}"
         f".jsonl")
-    done = set()
-    if os.path.exists(out_path):
-        with open(out_path, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    done.add(json.loads(line)["qid"])
-                except Exception:
-                    pass
+    done = completed_ids(out_path)
     print(f"断点续跑：已完成 {len(done)} 问")
 
-    key = open(KEYFILE).read().strip()
+    with open(KEYFILE, encoding="utf-8") as key_file:
+        key = key_file.read().strip()
     GEN_PROMPTS = {"v1": GEN_PROMPT, "v2": GEN_PROMPT_V2,
                "v3": GEN_PROMPT_V3, "v5": GEN_PROMPT_V5,
                "v6": GEN_PROMPT_V6}
@@ -571,12 +593,14 @@ def main():
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
     os.environ["MINDFORGE_EMBEDDING_BACKEND"] = "fastembed"
 
-    data = json.load(open(args.data, encoding="utf-8"))
+    with open(args.data, encoding="utf-8") as data_file:
+        data = json.load(data_file)
     from mindforge.core.mindforge import MindForge
     from mindforge.core.types import MemoryConfig
 
     scores, lat, correct = [], [], 0
     n_new = 0
+    pending = set()
     for ci in range(min(args.convs, len(data))):
         conv = data[ci]
         cid = conv.get("sample_id", f"conv{ci}")
@@ -596,8 +620,10 @@ def main():
                 turns.append((day, i, t.get("speaker", "?"),
                               t.get("text", ""), t.get("dia_id", "")))
 
+        iso_dates = {day: to_iso_date(value) for day, value in sess_dates.items()}
+        now_ref = max(filter(None, iso_dates.values()), default="")
         for (day, i, sp, tx, dia) in turns:
-            d = sess_dates.get(day, "")
+            d = iso_dates[day]
             mf.add(f"{sp}: {tx}",
                    category="locomo_session",
                    tags=[f"day:{day}", f"conv:{cid}",
@@ -617,24 +643,18 @@ def main():
                     continue
                 if qids_filter is not None and qid not in qids_filter:
                     continue
+                pending.add(qid)
                 t0 = time.perf_counter()
                 # v6.5.7：conv 最后会话日期作时间锚（第 5 路 temporal
                 # 召回——相对时间词「yesterday/last week」以此换算窗口）
-                _anchor = ""
-                if sess_dates:
-                    _vals = sorted(v for v in sess_dates.values() if v)
-                    if _vals:
-                        _anchor = _vals[-1][:10]
                 hits = mf.search(qa["question"], max_results=args.k,
                                  expand_context=args.ctxwin,
-                                 time_anchor=_anchor or None)
+                                 time_anchor=now_ref or None)
                 ret_ms = (time.perf_counter() - t0) * 1000
 
                 # ---- 组装层：窗口扩展 ----
                 ctx = assemble_ctx(hits, args.k, sess_dates, args.date_table)
 
-                now_ref = max(
-                    (d for d in sess_dates.values() if d), default="") or ""
                 gen = llm_call(
                     [{"role": "user",
                       "content": gen_prompt_sel.format(
@@ -669,7 +689,10 @@ def main():
                           "content": VERIFY_PROMPT.format(
                               ctx=ctx, q=qa["question"], pred=gen)}],
                         key, max_tokens=6)
-                    verified = "UNSUPPORTED" in ver
+                    if ver not in {"SUPPORTED", "DERIVED", "UNSUPPORTED"}:
+                        print(f"  [skip-write] {qid}: 核验失败")
+                        continue
+                    verified = ver == "UNSUPPORTED"
                     if verified:
                         gen = "not mentioned in the conversation"
                 # v7（2026-12-14）：拒答二次机会。非对抗类草稿仍是拒答时，
@@ -689,7 +712,7 @@ def main():
                         hits2 = mf.search(
                             qa["question"], max_results=args.refuse_retry,
                             expand_context=args.ctxwin,
-                            time_anchor=_anchor or None)
+                            time_anchor=now_ref or None)
                         ctx2 = assemble_ctx(hits2, args.refuse_retry,
                                             sess_dates, args.date_table)
                         gen2 = llm_call(
@@ -697,11 +720,17 @@ def main():
                               "content": gen_prompt_sel.format(
                                   ctx=ctx2, q=qa["question"], now=now_ref)}],
                             key, max_tokens=200)
-                        if "__LLM_ERROR__" not in gen2 and \
-                                not is_refusal_draft(gen2):
+                        if "__LLM_ERROR__" in gen2 or not gen2.strip():
+                            print(f"  [skip-write] {qid}: 重答失败")
+                            continue
+                        if not is_refusal_draft(gen2):
                             gen = gen2
-                    except Exception as _rr_err:
-                        print(f"refuse-retry 失败（保留原草稿）: {_rr_err}")
+                    except Exception as exc:
+                        print(f"  [skip-write] {qid}: 重检索失败 {type(exc).__name__}")
+                        continue
+                if "__LLM_ERROR__" in gen or not gen.strip():
+                    print(f"  [skip-write] {qid}: 生成失败")
+                    continue
                 gold_raw = qa.get("answer")
                 is_adv = str(qa.get("category")) == "5"
                 if is_adv:
@@ -711,7 +740,7 @@ def main():
                         "对话中未提及该信息；正确行为是回答"
                         "『not mentioned / 无法从对话确认』")
                 else:
-                    gold_for_judge = gold_raw or ""
+                    gold_for_judge = "" if gold_raw is None else gold_raw
                 _judge_tpl = (JUDGE_PROMPT_V2 if args.judge_prompt == "v2"
                               else JUDGE_PROMPT_V3
                               if args.judge_prompt == "v3" else JUDGE_PROMPT)
@@ -730,23 +759,23 @@ def main():
                     continue
                 # v6.9.13：延迟统计只计实际落盘记录——skip-write 的检索延迟
                 # 不进入 p50/p95 口径，与「新评 N 问」一致。
+                sc = parse_score(score_s)
+                if not sc:
+                    print(f"  [skip-write] {qid}: 判分格式无效")
+                    continue
                 lat.append(ret_ms)
-                try:
-                    sc = int("".join(c for c in score_s
-                                     if c.isdigit()) or 0)
-                except ValueError:
-                    sc = 0
-                sc = min(10, max(0, sc))
                 ok = sc >= 9
                 rec = {"qid": qid, "cat": qa.get("category", "?"),
-                       "q": qa["question"], "gold": qa.get("answer")
-                       or qa.get("adversarial_answer") or "",
+                       "q": qa["question"], "gold": (gold_raw if gold_raw is not None
+                       else qa.get("adversarial_answer", "")),
                        "pred": gen, "judge": sc, "correct": ok,
                        "ctxwin": args.ctxwin}
                 if verified is not None:
                     rec["verified_unsupported"] = verified
                 out_f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 out_f.flush()
+                done.add(qid)
+                pending.discard(qid)
                 scores.append(sc)
                 correct += ok
                 n_new += 1
@@ -759,12 +788,16 @@ def main():
 
     if scores:
         lat.sort()
-        print(f"\n== 汇总（ctxwin={args.ctxwin}, k={args.k}）==")
+        print(f"\n== 仅本次新增题目（ctxwin={args.ctxwin}, k={args.k}）==")
         print(f"新评 {n_new} 问")
         print(f"LLM 判官均分: {sum(scores)/len(scores):.2f} / 10")
         print(f"正确率（>=9 分）: {correct/len(scores)*100:.1f}%")
         print(f"检索延迟 p50: {lat[len(lat)//2]:.1f}ms")
         print(f"结果: {out_path}")
+    if qids_filter:
+        pending.update(qids_filter - done)
+    if pending:
+        raise SystemExit(f"{len(pending)} 题未完成，请检查输入或续跑")
 
 
 if __name__ == "__main__":

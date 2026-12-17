@@ -54,7 +54,9 @@ class TestP1WebhookSignatureConsistency(unittest.TestCase):
 
         bus = EventBus()
         secret = "test_secret"
-        bus.register_webhook("https://example.com/hook", secret=secret)
+        from unittest.mock import patch
+        with patch.object(EventBus, "_resolve_host_ips", return_value=["93.184.216.34"]):
+            bus.register_webhook("https://example.com/hook", secret=secret)
 
         payload = {"event": "memory_created", "data": {"id": "123", "content": "测试中文"}}
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")

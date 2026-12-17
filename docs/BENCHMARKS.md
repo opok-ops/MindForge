@@ -482,3 +482,42 @@ mem0 官方公布的 LoCoMo 成绩为 **92.5**（2026-04 发布的 token-efficie
 - **75% feasibility (v6.8.1)**: deterministic evidence-recall harness (no LLM) shows the all-evidence containment ceiling reaches **85.7% at k=30** (real categories 91-98%); judged-score conversion is now the bottleneck (0.62-0.77). Six prompt iterations, two diversity-selection strategies, and two verification-pass designs were tested: prompt-only tuning plateaus (points move between categories — anti-refusal gains cancel against adversarial-trap collapse), same-k diversity selection is net-zero, and fragment-level verification cannot separate traps from derived answers. The semantic-equivalence judge recovered the near-miss pool (+6.7pt); the calendar-equivalence judge recovered the relational-date pool (+2.3pt, 46 rescues / 0 reversals). Question-shape-gated self-refine (v6.8.3) keeps the multi-hop gain with the temporal damage zone gated to zero on smoke; its full-suite effect is confirmed at **+1.0pt** (74.57% vs 73.57% on identical preds, 60 rescues / 1 reversal — exactly matching smoke); structured date-table refuted (answer-shape drift on fuzzy relational gold — the temporal gap is judge-protocol, not generation-side). The inference-aware refine (v6.8.6) crossed 75% by re-licensing inference on would/might/could-shaped questions (open-domain false refusals were the largest fixable cluster; adversarial untouched at 80.5%). The refusal-rescue pass (v6.8.8) resolves the expression-shape disease: fragments state facts in relative time ("last night", "for 3 years now") while carrying [session date] prefixes — the rescue prompt resolves relative time against fragment dates (a two-step structured variant scored worse, +10 vs +16, and was rejected wholesale). Remaining levers: multi-hop assembly over ~70 blocks (142 wrongs), single-hop evidence-present answer errors (114), non-inference open-domain questions (54), and the adversarial protocol tension (87, unsolved system-side).
 - **vs mem0**: mem0's published 92.5 uses a different protocol (~300-question subset, full product pipeline, hosted optimizations). We do not claim a like-for-like win or loss. `mindforge.bench` accepts any `BaseBackend` implementation — run everything under one protocol and publish the result, including ours losing.
 - **Known weaknesses stay listed**: 3-path retrieval in zero-dependency mode, single-machine bounds, multi-hop 49.3% / open-domain 41.7% on LoCoMo (calendar-judge + gated-refine + inference-aware protocol; release protocol: 12.1% / 13.5%), no public enterprise customers yet.
+
+## v6.9.14 历史判分复盘（2026-12-17）
+
+按 qid 对齐 `benchmarks/results/` 下的
+`locomo_ctxwin_w2_pv5_k30_j3_rgate_rinfer_rrescue.jsonl` 与
+`judged_v699c_j3.jsonl`，以 9 分为通过线。两边各 1,986 个唯一题号，集合相同。
+前一轮的题面和预测取自同名 j2 文件，题面逐条一致。
+
+| 类别 | 总题数 | 前轮正确 | 复跑正确 | 对转错 | 错转对 | 复跑错误 |
+|---|---:|---:|---:|---:|---:|---:|
+| 多跳 | 282 | 140 | 137 | 14 | 11 | 145 |
+| 时间 | 321 | 238 | 240 | 7 | 9 | 81 |
+| 开放域 | 96 | 42 | 45 | 1 | 4 | 51 |
+| 单跳 | 841 | 727 | 727 | 9 | 9 | 114 |
+| 对抗 | 446 | 359 | 356 | 9 | 6 | 90 |
+| 总计 | 1986 | 1506 | 1505 | 40 | 39 | 481 |
+
+全量从 75.83% 到 75.78%。79 道翻转中有 6 道预测文本完全一致，需单独检查判分波动。
+`judged_v5_rretry90_refusals.jsonl` 的 101 题在复跑中全部答错，重答救回 27 题
+（26.73%，多跳 4、时间 10、开放域 3、单跳 10）。这个数仅衡量错题回收率。
+仓库未提供可对应 30% 的近期全量 j3 记录。
+
+达到 90% 至少需要 1788 题正确，较复跑净增 283 题。优先检查多跳题中
+101 道得分 5–8 的答案是否缺少证据或漏列要点。v6 列举提示词在多跳错题中救回
+17/145，但在抽取的正确题中损失 14/100，保留实验开关。时间题日期表试验
+救回 18/81，回归文件只有 12 条。应先补齐其余正确题，避免只测错题高估效果。
+
+下次运行请使用空输出文件，保留同一判官和原始 1,986 个题号。示例命令使用
+仓库历史评测的生成与复核开关，需准备 LoCoMo 数据、fastembed 和本机 API 凭据。
+
+```sh
+python benchmarks/locomo_ctxwin_eval.py --data locomo10.json --convs 10 \
+  --k 30 --ctxwin 2 --gen-prompt v5 --judge-prompt v3 \
+  --refine-gate --refine-infer --refine-rescue --out run-6914.jsonl
+```
+
+续跑终端仅报告新增题目。全量分数须在文件内题号唯一、与基线完全一致且所有
+评分有效时计算。单独试验日期表和拒答重检索，记录新增正确数和新增错误数。
+本版日期与评分修复的净收益尚未实测。

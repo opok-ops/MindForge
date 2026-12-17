@@ -88,15 +88,23 @@ class TestFacadeSnapshot:
 
 class TestRestSurface:
     @pytest.fixture()
-    def server(self, mf, tmp_path):
-        import os
-        os.environ["MINDFORGE_ALLOW_NOAUTH"] = "1"
-        from mindforge.api.server import start_api_server
+    def server(self, mf, monkeypatch):
+        from mindforge.api.server import BoundedThreadingHTTPServer, MindForgeAPIHandler
+        monkeypatch.setenv("MINDFORGE_ALLOW_NOAUTH", "1")
+        monkeypatch.delenv("MINDFORGE_API_KEY", raising=False)
         _seed(mf)
-        threading.Thread(target=start_api_server,
-                         args=(mf, "127.0.0.1", 8797), daemon=True).start()
-        time.sleep(1.2)
-        yield "http://127.0.0.1:8797"
+
+        class Handler(MindForgeAPIHandler):
+            mindforge = mf
+
+        with BoundedThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                yield f"http://127.0.0.1:{httpd.server_port}"
+            finally:
+                httpd.shutdown()
+                thread.join()
 
     def test_shell_served_without_data(self, server):
         with urllib.request.urlopen(server + "/dashboard/3d", timeout=10) as r:

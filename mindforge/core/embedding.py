@@ -229,10 +229,11 @@ class OpenAIBackend(EmbeddingBackend):
                 data=payload,
                 headers={
                     "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self._api_key}",
                 },
                 method="POST",
             )
+            if self._api_key:
+                req.add_unredirected_header("Authorization", f"Bearer {self._api_key}")
             with urllib.request.urlopen(req, timeout=30) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             embeddings = [item["embedding"] for item in data["data"]]
@@ -465,8 +466,6 @@ class HTTPBackend(EmbeddingBackend):
 
             payload = json.dumps({"texts": texts}).encode("utf-8")
             headers = {"Content-Type": "application/json"}
-            if self._api_key:
-                headers["Authorization"] = f"Bearer {self._api_key}"
 
             req = urllib.request.Request(
                 _require_http_url(self._api_url),
@@ -474,6 +473,8 @@ class HTTPBackend(EmbeddingBackend):
                 headers=headers,
                 method="POST",
             )
+            if self._api_key:
+                req.add_unredirected_header("Authorization", f"Bearer {self._api_key}")
             with urllib.request.urlopen(req, timeout=30) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             if isinstance(data, list):

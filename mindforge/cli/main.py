@@ -6315,6 +6315,39 @@ def main(argv=None):
         "embedding-status", help="查看嵌入向量状态（v5.4.5 新增）"
     )
 
+    # v6.9.15「记忆就是文件」：文件工作区（mirror/sync/rebuild/search/expand）
+    p_ws = sub.add_parser(
+        "workspace",
+        help="文件工作区：记忆是普通 Markdown，躺在工作区里（v6.9.15 新增）",
+    )
+    p_ws.add_argument(
+        "action",
+        choices=["mirror", "sync", "rebuild", "search", "expand"],
+        help="mirror=库→文件 | sync=文件→库 | rebuild=从文件重建派生索引"
+             " | search=带坐标检索 | expand=沿路径展开",
+    )
+    p_ws.add_argument("--dir", "-d", required=True, help="工作区根目录")
+    p_ws.add_argument("query", nargs="?", default="",
+                      help="search 的查询文本（仅 search）")
+    p_ws.add_argument("--path", default="",
+                      help="expand 的文件相对路径（仅 expand）")
+    p_ws.add_argument("--line", type=_positive_int, default=0,
+                      help="expand 的锚行号（绝对行号，仅 expand）")
+    p_ws.add_argument("--k", type=_positive_int, default=10,
+                      help="search 返回条数（默认 10）")
+    p_ws.add_argument("--lines", type=_positive_int, default=5,
+                      help="search 片段行数（默认 5）")
+    p_ws.add_argument("--before", type=_positive_int, default=5,
+                      help="expand 向前行数（默认 5）")
+    p_ws.add_argument("--after", type=_positive_int, default=25,
+                      help="expand 向后行数（默认 25）")
+    p_ws.add_argument(
+        "--force", action="store_true",
+        help="rebuild 时先清空库再从文件重建（破坏性，文件不受影响）")
+    p_ws.add_argument(
+        "--json", action="store_true",
+        help="以 JSON 输出（契约稳定，供脚本消费）")
+
     args = parser.parse_args(argv)
 
     # v5.6.5 P2 #18：统一入口默认数据库路径（CLI/MCP 一致）
@@ -7476,6 +7509,76 @@ def cmd_skill_extract(args):
     return 0
 
 
+def cmd_workspace(args):
+    """v6.9.15「记忆就是文件」：文件工作区。
+
+    记忆是普通 Markdown，躺在工作区里——想看就看、想改就改，
+    备份迁移全随你。检索返回片段（带文件路径和行号），证据不够
+    沿路径展开接着读；索引只是派生状态，坏了从文件重建。
+    """
+    cm = _get_memory(args)
+    try:
+        from mindforge.core.file_workspace import FileWorkspace
+        ws = FileWorkspace(args.dir, cm)
+        action = args.action
+        if action == "mirror":
+            r = ws.mirror()
+        elif action == "sync":
+            r = ws.sync()
+        elif action == "rebuild":
+            r = ws.rebuild(force=bool(args.force))
+        elif action == "search":
+            if not args.query:
+                print(c("❌ search 需要查询文本", "red"))
+                return 2
+            sr = ws.search(args.query, k=args.k, snippet_lines=args.lines)
+            if args.json:
+                print(json.dumps({
+                    "refs": [x.as_dict() for x in sr.refs],
+                    "total_found": sr.total_found,
+                    "query_time_ms": sr.query_time_ms,
+                }, ensure_ascii=False, indent=2))
+                return 0
+            for i, x in enumerate(sr.refs, 1):
+                print(c(f"\n[{i}] {x.path}:{x.start_line}-{x.end_line}"
+                        f"  ({x.category}, score={x.score:.3f})", "bold"))
+                for ln, text in zip(
+                        range(x.start_line, x.end_line + 1),
+                        x.snippet.split("\n"), strict=False):
+                    print(f"  {ln:>6} │ {text}")
+            return 0
+        elif action == "expand":
+            if not args.path or not args.line:
+                print(c("❌ expand 需要文件路径和锚行号", "red"))
+                return 2
+            r = ws.expand(args.path, args.line,
+                          before=args.before, after=args.after)
+            if "error" in r:
+                print(c(f"❌ {r['error']}", "red"))
+                return 1
+            if args.json:
+                print(json.dumps(r, ensure_ascii=False, indent=2))
+                return 0
+            print(c(f"\n{r['path']}"
+                    f"（正文共 {r['body_total_lines']} 行）", "bold"))
+            for w in r["window"]:
+                print(f"  {w['n']:>6} │ {w['text']}")
+            return 0
+        else:
+            print(c(f"❌ 未知 action: {action}", "red"))
+            return 2
+        # mirror / sync / rebuild 到达此处
+        if args.json:
+            print(json.dumps(r, ensure_ascii=False, indent=2))
+        else:
+            print(c(f"\n✅ workspace {action} 完成", "green"))
+            for k2, v2 in r.items():
+                print(f"   {k2}: {v2}")
+        return 0
+    finally:
+        cm.close()
+
+
 def cmd_rerank_search(args):
     """混合检索增强（查询扩展 + Cross-Encoder 风格重排）CLI 入口"""
     cm = _get_memory(args)
@@ -7876,6 +7979,7 @@ def _main_dispatch(args, parser=None):
         "skill-extract": cmd_skill_extract,
     "experience": cmd_experience,
         "rerank-search": cmd_rerank_search,
+        "workspace": cmd_workspace,
         "session-focus": cmd_session_focus,
         # v5.4.5 新增向量检索
         "rebuild-embeddings": cmd_rebuild_embeddings,

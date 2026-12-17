@@ -3,7 +3,11 @@ MindForge 主入口类
 统一的 API 接口，集成所有核心功能
 """
 
-from typing import Optional, List, Dict, Any, Callable, Tuple
+from typing import (TYPE_CHECKING, Optional, List, Dict, Any, Callable,
+                    Tuple)
+
+if TYPE_CHECKING:  # v6.9.15：仅类型标注用，运行时懒加载避免环导入
+    from mindforge.core.file_workspace import FileWorkspace
 from pathlib import Path
 from datetime import datetime, timezone
 import json
@@ -3690,6 +3694,23 @@ class MindForge:
     @property
     def query(self) -> QueryEngine:
         return self._query
+
+    def open_file_workspace(self, root: str) -> "FileWorkspace":
+        """v6.9.15「记忆就是文件」：打开/创建一个文件工作区。
+
+        工作区里的记忆是普通 Markdown（YAML frontmatter + 正文）：
+        想看就看、想改就改，备份迁移全随文件工具链。检索返回片段
+        （带文件路径与行号），证据不够沿路径展开接着读；索引只是
+        派生状态，坏了从文件重建。
+
+        Args:
+            root: 工作区根目录（不存在则创建；内部状态存 .mindforge/）
+
+        Returns:
+            FileWorkspace：mirror / sync / rebuild / search / expand
+        """
+        from mindforge.core.file_workspace import FileWorkspace
+        return FileWorkspace(root, self)
 
     @property
     def privacy_engine(self):

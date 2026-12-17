@@ -3,6 +3,37 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.15] - 2026-12-17
+
+「记忆就是文件」（file-as-memory）：普通 Markdown，躺在工作区里。
+
+- **新模块 `mindforge/core/file_workspace.py`（零第三方依赖）**：
+  `MindForge.open_file_workspace(root)` 打开文件工作区——每条记忆是
+  一个带 YAML frontmatter 的 .md（id/category/tags/importance/layer/
+  privacy/双时态窗口等结构化字段 + 正文本体），按 category 分目录。
+- **`mirror()`**：库 → 文件全量镜像（幂等：内容未变不重写；库中
+  已删除记忆的文件随之移除）。
+- **`sync()`**：外部编辑收编——vim/VS Code 改了正文/标签 →
+  update_memory + FTS 索引刷新；**纯 Markdown 新文件（没有
+  frontmatter 也能进来）**导入后自动回写 id 绑定，二次 sync 幂等。
+- **带坐标检索 `search()`**：底座召回 + 片段（文件路径 + 绝对行号，
+  与编辑器行号语义一致）；**`expand()`** 沿路径展开接着读
+  （before/after 窗口，路径穿越防护）。
+- **派生重建 `rebuild(force=True)`**：DB/FTS/向量索引坏了从文件
+  全量还原（文件是事实源，破坏性清库后重建）。
+- **CLI `workspace` 子命令**：`mindforge workspace
+  mirror|sync|rebuild|search|expand --dir D`（search/expand 支持
+  `--json` 稳定契约）。
+- 22 项契约（tests/test_v6915_file_memory.py）：frontmatter 往返
+  （引号转义/标签列表/无 frontmatter/未闭合围栏）、镜像幂等、
+  外部编辑收编、新文件导入幂等、清库重建还原、绝对行号坐标对齐、
+  路径穿越拒绝。
+- 诚实边界：本版功能新增未重跑 LoCoMo 判分（LLM API 欠费），
+  最新判分仍为 v6.9.11 的 75.78%（refuse-retry 折算 77.14%）；
+  90% 冲刺待 API 恢复后执行（date-table 回归池重跑 + 全量判分）。
+- 新增 22 项契约 + 3 skipped 环境条件，测试数 1938 → **1960**；
+  全量 **1960** 项通过（1957 passed / 3 skipped）。
+
 ## [6.9.14] - 2026-12-17
 
 - 嵌入后端、评测生成器与判官仅向初始请求发送 Bearer 认证头，避免自动重定向转发密钥。

@@ -565,8 +565,8 @@ def main():
     gen_prompt_sel = GEN_PROMPTS[args.gen_prompt]
     qids_filter = None
     if args.qids_file:
-        qids_filter = {ln.strip() for ln in open(args.qids_file, encoding="utf-8")
-                       if ln.strip()}
+        with open(args.qids_file, encoding="utf-8") as _qf:
+            qids_filter = {ln.strip() for ln in _qf if ln.strip()}
         print(f"qid 过滤：仅评 {len(qids_filter)} 问")
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
     os.environ["MINDFORGE_EMBEDDING_BACKEND"] = "fastembed"
@@ -628,7 +628,7 @@ def main():
                 hits = mf.search(qa["question"], max_results=args.k,
                                  expand_context=args.ctxwin,
                                  time_anchor=_anchor or None)
-                lat.append((time.perf_counter() - t0) * 1000)
+                ret_ms = (time.perf_counter() - t0) * 1000
 
                 # ---- 组装层：窗口扩展 ----
                 ctx = assemble_ctx(hits, args.k, sess_dates, args.date_table)
@@ -677,8 +677,12 @@ def main():
                 # 证据召回帕累托点，拒答主因是证据不在小 k 的 ctx 里或
                 # 模型在小 ctx 里没找到。只在重答非拒答时采纳，绝不把
                 # 非拒答改回拒答；cat5 不入此路（拒答是其正确答案）。
+                # v6.9.13：--verify 已把草稿改写为拒答（verified=True）时不再
+                # 触发 refuse-retry——复核结论不该被二次机会覆盖；verified=False
+                # 且草稿拒答仍可重试。verified 为 None（未启用 verify）不受影响。
                 if (args.refuse_retry
                         and str(qa.get("category")) != "5"
+                        and not verified
                         and "__LLM_ERROR__" not in gen
                         and is_refusal_draft(gen)):
                     try:
@@ -724,6 +728,9 @@ def main():
                 if "__LLM_ERROR__" in gen or "__LLM_ERROR__" in score_s:
                     print(f"  [skip-write] {qid}: API 错误，续跑时将重试")
                     continue
+                # v6.9.13：延迟统计只计实际落盘记录——skip-write 的检索延迟
+                # 不进入 p50/p95 口径，与「新评 N 问」一致。
+                lat.append(ret_ms)
                 try:
                     sc = int("".join(c for c in score_s
                                      if c.isdigit()) or 0)

@@ -3426,9 +3426,14 @@ class MindForge:
             reader = _csv.DictReader(f)
 
             # v6.9.11：导入侧剥掉导出 _csv_safe 加的 Tab 前缀（= + - @ 开头单元格）
+            # v6.9.13：条件剥离——「Tab 后跟 = + - @」或「双 Tab 转义」才剥，
+            # 内容真实以 Tab 开头（Tab 后非特殊字符）时原样保留，不再误剥。
+            # 旧版导出文件（= + - @ 防护前缀）行为不变。
             def _csv_unsafe(v):
                 if isinstance(v, str) and v.startswith("\t"):
-                    return v[1:]
+                    if v.startswith("\t\t") or (
+                            len(v) > 1 and v[1] in ("=", "+", "-", "@")):
+                        return v[1:]
                 return v
 
             # 转为统一的 memories 格式
@@ -3620,11 +3625,17 @@ class MindForge:
         path.parent.mkdir(parents=True, exist_ok=True)
 
         # v5.2.9 安全加固：CSV 公式注入防护 - 以 = + - @ 开头的单元格加 Tab 前缀
+        # v6.9.13：真实前导 Tab 内容同步转义（再加一个 Tab）——否则导入侧
+        # 无法区分「公式防护前缀」与「内容自带的 Tab」，内容首字符为 Tab
+        # （或 Tab 后跟 = + - @）的经 CSV 往返会被误剥。双 Tab 约定下
+        # 导入剥离一个 Tab 即还原，对旧版导出文件向后兼容。
         def _csv_safe(v):
             if v is None:
                 return ""
             s = str(v)
             if s and s[0] in ("=", "+", "-", "@"):
+                return "\t" + s
+            if s and s[0] == "\t":
                 return "\t" + s
             return s
 

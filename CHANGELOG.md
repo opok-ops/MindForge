@@ -3,6 +3,28 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.13] - 2026-12-17
+
+全面 bug 检查修复版（1 个产品缺陷 + 3 处评测脚本口径收紧）：
+
+- **CSV Tab 往返无损（v6.9.11 引入的回归面）**：`import_csv` 的
+  `_csv_unsafe` 此前无条件剥一个前导 Tab——内容真实以 Tab 开头
+  （或 Tab 后跟 `= + - @`）的记忆经 CSV 迁移被静默变形（实测
+  `\tleading-tab content` → `leading-tab content`）。改为：导出
+  `_csv_safe` 对真实前导 Tab 转义（双 Tab），导入按「Tab 后跟
+  特殊字符 / 双 Tab」条件剥离；全 case 往返无损，且对 v6.9.11
+  及更早导出文件的公式防护前缀行为完全不变（向后兼容）。
+  3 项契约钉住（tests/test_v6913_csv_tab_roundtrip.py）。
+- **评测脚本 `--verify` × `--refuse-retry` 冲突消除**
+  （benchmarks/locomo_ctxwin_eval.py）：verify 把草稿改写为拒答
+  （verified=True）时不再触发二次机会——复核结论不该被覆盖；
+  verified=False 且草稿拒答仍可重试，未启用 verify 时行为不变。
+- **延迟统计口径**：skip-write（API 错误不落盘）记录的检索延迟
+  不再进入 p50/p95，与「新评 N 问」一致。
+- **`--qids-file` 句柄**：改 with-open 显式关闭。
+- 新增 3 项契约，测试数 1909 → **1912**；全量 **1912** 项通过
+  （1910 passed / 2 skipped）。
+
 ## [6.9.12] - 2026-12-16
 
 评测工具强化版（`mindforge.bench`，产品默认行为零变更）：

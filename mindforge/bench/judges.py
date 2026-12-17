@@ -63,8 +63,7 @@ class DeterministicJudge:
 
     - must_have 非空（smoke 检索式）：关键词全命中记 10 分；
     - must_have 为空（LoCoMo QA 式）：金标准答案子串匹配——
-      gold（去空格小写）出现在 pred 中记 10 分，短答案反向命中
-      （pred ⊆ gold 且 len(gold)<=12）也记 10 分。
+      gold（去空格小写）出现在 pred 中记 10 分。
     """
 
     name = "deterministic"
@@ -74,10 +73,7 @@ class DeterministicJudge:
         g = re.sub(r"\s+", "", (gold or "")).lower()
         if not g:
             return False
-        if g in pred_l.replace(" ", ""):
-            return True
-        # 短金标答案反向命中（生成答案略长于金标时）
-        return len(g) <= 12 and g in pred_l.replace(" ", "")
+        return g in re.sub(r"\s+", "", pred_l)
 
     def score(self, item: Dict[str, Any], pred: str,
               chunks: List[Dict[str, Any]]) -> Dict[str, Any]:

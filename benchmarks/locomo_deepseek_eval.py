@@ -26,8 +26,11 @@ import urllib.request
 import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from benchmarks.locomo_ctxwin_eval import completed_ids
+from mindforge.bench.judges import parse_score
 
-DATA = "/home/z/my-project/tmp/locomo/locomo-main/data/locomo10.json"
+
+DATA = os.environ.get("LOCOMO_DATA") or "locomo10.json"
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
 API_URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-chat"
@@ -40,8 +43,8 @@ def llm_call(messages, key, max_tokens=400, retries=5):
         try:
             req = urllib.request.Request(
                 API_URL, data=body,
-                headers={"Content-Type": "application/json",
-                         "Authorization": f"Bearer {key}"})
+                headers={"Content-Type": "application/json"})
+            req.add_unredirected_header("Authorization", f"Bearer {key}")
             with urllib.request.urlopen(req, timeout=90) as r:
                 out = json.loads(r.read())
             return out["choices"][0]["message"]["content"].strip()
@@ -141,7 +144,12 @@ def main():
     ap.add_argument("--seats", action="store_true",
                     help="分席融合：top-K 强制保留原始轮席位（默认同权混排，"
                          "conv-26 实验证明混排更优）")
+    ap.add_argument("--data", default=DATA)
     args = ap.parse_args()
+    if args.k <= 0 or args.convs <= 0:
+        ap.error("k 和 convs 必须为正")
+    if "/" in args.embedding or "\\" in args.embedding:
+        ap.error("向量后端名称不能含路径分隔符")
 
     # v6.5.0：向量口径。须在 MindForge 导入前设置环境变量
     if args.embedding:
@@ -159,18 +167,13 @@ def main():
     if args.extract:
         suffix += "_ext"
     out_path = args.out or os.path.join(
-        OUT_DIR, f"locomo_deepseek_c{args.convs}_k{args.k}{suffix}.jsonl")
-    done = set()
-    if os.path.exists(out_path):
-        with open(out_path, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    done.add(json.loads(line)["qid"])
-                except Exception:
-                    pass
+        OUT_DIR, f"locomo_deepseek_refusal_s{int(args.seats)}_c{args.convs}_k{args.k}{suffix}.jsonl")
+    done = completed_ids(out_path)
+    failed = 0
     print(f"断点续跑：已完成 {len(done)} 问")
 
-    data = json.load(open(DATA, encoding="utf-8"))
+    with open(args.data, encoding="utf-8") as source:
+        data = json.load(source)
     from mindforge.core.mindforge import MindForge
     from mindforge.core.types import MemoryConfig
     import tempfile
@@ -246,24 +249,32 @@ def main():
             ctx = "\n".join(f"- {h.content}" for h in picked[:args.k])
             gen = llm_call([{"role": "user", "content": GEN_PROMPT.format(
                 ctx=ctx, q=qa["question"])}], key, max_tokens=200)
+            gold = qa.get("answer")
+            if str(qa.get("category")) == "5":
+                gold = "not mentioned in the conversation"
+            elif gold is None:
+                gold = ""
+            if not gen.strip() or "__LLM_ERROR__" in gen:
+                failed += 1
+                continue
             score_s = llm_call([{"role": "user", "content": JUDGE_PROMPT.format(
                 q=qa["question"],
-                gold=qa.get("answer") or qa.get("adversarial_answer") or "",
+                gold=gold,
                 pred=gen)}], key,
                 max_tokens=8)
-            try:
-                sc = int("".join(c for c in score_s if c.isdigit()) or 0)
-            except ValueError:
-                sc = 0
+            sc = parse_score(score_s)
+            if not sc:
+                failed += 1
+                continue
             ok = sc >= 9
             rec = {"qid": qid, "cat": qa.get("category", "?"),
                    "q": qa["question"],
-                   "gold": str(qa.get("answer")
-                               or qa.get("adversarial_answer") or ""),
+                   "gold": str(gold),
                    "pred": gen, "judge": sc, "correct": ok,
                    "search_ms": round(dt_ms, 2)}
             with open(out_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            done.add(qid)
             scores.append(sc)
             lat.append(dt_ms)
             correct += ok
@@ -279,14 +290,17 @@ def main():
     if scores:
         lat.sort()
         print("\n== 汇总 ==")
-        print(f"新评 {n_new} 问（含断点前共 {len(done)+n_new}）")
+        print(f"新评 {n_new} 问（含断点前共 {len(done)}）")
         print(f"LLM 判官均分: {sum(scores)/len(scores):.2f} / 10")
         print(f"正确率（>=9 分）: {correct/len(scores)*100:.1f}%")
         print(f"检索延迟 p50: {lat[len(lat)//2]:.1f}ms  p95: "
               f"{lat[int(len(lat)*0.95)]:.1f}ms")
         print(f"结果: {out_path}")
     else:
-        print("无新增（全部已完成）")
+        print("无新增有效记录")
+
+    if failed:
+        raise SystemExit(f"{failed} 题未得到有效生成或判分，请续跑")
 
 
 if __name__ == "__main__":

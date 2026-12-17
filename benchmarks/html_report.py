@@ -17,13 +17,13 @@ MindForge HTML 数据报告生成器
 import html
 import json
 import sys
-import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from mindforge.core.version import __version__
+from benchmarks.report_xml import read_report
 
 RESULTS = ROOT / "benchmarks" / "results"
 PERF = RESULTS / "perf_results.json"
@@ -75,8 +75,8 @@ def load_coverage():
 def load_pytest_xml():
     if not PYTEST_XML.exists():
         return None
-    root = ET.parse(PYTEST_XML).getroot()
-    suite = root.find("testsuite")
+    root = read_report(PYTEST_XML)
+    suite = root if root.tag == "testsuite" else root.find("testsuite")
     return suite.attrib if suite is not None else None
 
 

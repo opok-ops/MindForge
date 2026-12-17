@@ -181,26 +181,7 @@ def _is_private_ip(host: str) -> bool:
       - 0.0.0.0（Linux 上 connect 它即访问 127.0.0.1）
       - IPv6 链路本地 fe80::/10 与 ULA fc00::/7（除 ::1 外的内网 IPv6）
     """
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except Exception:
-        return True  # 解析失败按不安全处理（fail-closed）
-    for info in infos:
-        raw = info[4][0]
-        try:
-            ip = ipaddress.ip_address(raw)
-        except ValueError:
-            return True
-        # IPv4-mapped IPv6：解包后按 IPv4 判定（::ffff:169.254.169.254）
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        if (ip.is_private or ip.is_loopback or ip.is_link_local
-                or ip.is_multicast or ip.is_reserved or ip.is_unspecified):
-            return True
-        # CGNAT 100.64.0.0/10：低版本 is_private 不含，显式补判
-        if ip in ipaddress.ip_network("100.64.0.0/10"):
-            return True
-    return False
+    return _resolve_safe_ip(host) is None
 
 
 def _read_limited(resp, max_bytes: int = 5 * 1024 * 1024) -> bytes:
@@ -260,8 +241,9 @@ class _FixedIPHTTPHandler(urllib.request.HTTPHandler):
         self._fixed_ip = fixed_ip
 
     def http_open(self, req):
+        address = getattr(req, "_mindforge_ip", self._fixed_ip)
         return self.do_open(
-            lambda host, **kw: _FixedIPHTTPConnection(host, fixed_ip=self._fixed_ip, **kw), req)
+            lambda host, **kw: _FixedIPHTTPConnection(host, fixed_ip=address, **kw), req)
 
 
 class _FixedIPHTTPSHandler(urllib.request.HTTPSHandler):
@@ -270,8 +252,9 @@ class _FixedIPHTTPSHandler(urllib.request.HTTPSHandler):
         self._fixed_ip = fixed_ip
 
     def https_open(self, req):
+        address = getattr(req, "_mindforge_ip", self._fixed_ip)
         return self.do_open(
-            lambda host, **kw: _FixedIPHTTPSConnection(host, fixed_ip=self._fixed_ip, **kw), req)
+            lambda host, **kw: _FixedIPHTTPSConnection(host, fixed_ip=address, **kw), req)
 
 
 def _resolve_safe_ip(host: str) -> Optional[str]:
@@ -280,6 +263,7 @@ def _resolve_safe_ip(host: str) -> Optional[str]:
         infos = socket.getaddrinfo(host, None)
     except Exception:
         return None
+    first = None
     for info in infos:
         raw = info[4][0]
         try:
@@ -293,8 +277,9 @@ def _resolve_safe_ip(host: str) -> Optional[str]:
             return None
         if ip in ipaddress.ip_network("100.64.0.0/10"):
             return None
-        return raw
-    return None
+        if first is None:
+            first = raw
+    return first
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -312,10 +297,14 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         if parsed.scheme not in ("http", "https"):
             return None  # 拒绝跟随到非 http(s) 协议
         newhost = parsed.hostname or ""
-        if _is_private_ip(newhost):
+        fixed_ip = _resolve_safe_ip(newhost) if newhost and parsed.username is None else None
+        if fixed_ip is None:
             raise ValueError(
                 f"拒绝重定向到内网/回环地址: {newhost}（SSRF 防护）")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            redirected._mindforge_ip = fixed_ip
+        return redirected
 
 
 @register_connector
@@ -330,13 +319,14 @@ class UrlConnector(BaseConnector):
         if parsed.scheme not in ("http", "https"):
             raise ValueError(f"仅支持 http/https URL，收到: {parsed.scheme}")
         host = parsed.hostname or ""
-        if _is_private_ip(host):
-            raise ValueError(f"拒绝访问内网/回环地址: {host}（SSRF 防护）")
+        if not host or parsed.username is not None:
+            raise ValueError("URL 必须具有主机名且不含登录凭据")
         # v5.8.9：解析一次、校验全部 IP、用校验过的 IP 直连，消除检查与连接之间的 DNS rebinding TOCTOU
         fixed_ip = _resolve_safe_ip(host)
         if fixed_ip is None:
             raise ValueError(f"无法解析或解析到内网地址: {host}（SSRF 防护）")
         opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),  # 固定 IP 连接不支持代理隧道
             _SafeRedirectHandler(),
             _FixedIPHTTPHandler(fixed_ip),
             _FixedIPHTTPSHandler(fixed_ip),

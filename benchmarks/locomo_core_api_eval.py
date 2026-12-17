@@ -20,8 +20,12 @@ import urllib.request
 import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from benchmarks.locomo_ctxwin_eval import completed_ids
+from mindforge.bench.judges import parse_score
+from mindforge.bench.dates import to_iso_date
 
-DATA = "/home/z/my-project/tmp/locomo/locomo-main/data/locomo10.json"
+
+DATA = os.environ.get("LOCOMO_DATA") or "locomo10.json"
 KEYFILE = os.path.expanduser("~/.secrets/deepseek.key")
 API = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-chat"
@@ -65,9 +69,10 @@ def llm_call(messages, key, max_tokens=400, retries=5):
                 data=json.dumps({"model": MODEL, "messages": messages,
                                  "max_tokens": max_tokens,
                                  "temperature": 0.2}).encode(),
-                headers={"Authorization": f"Bearer {key}",
-                         "Content-Type": "application/json"})
-            out = json.load(urllib.request.urlopen(req, timeout=90))
+                headers={"Content-Type": "application/json"})
+            req.add_unredirected_header("Authorization", f"Bearer {key}")
+            with urllib.request.urlopen(req, timeout=90) as response:
+                out = json.load(response)
             return out["choices"][0]["message"]["content"].strip()
         except Exception as e:
             if attempt == retries - 1:
@@ -86,27 +91,28 @@ def main():
     ap.add_argument("--limit", type=int, default=0, help="只跑前 N 问（试水）")
     ap.add_argument("--no-refuse", action="store_true",
                     help="关闭拒答防御（对照）")
+    ap.add_argument("--data", default=DATA)
     args = ap.parse_args()
+    if args.no_refuse:
+        ap.error("--no-refuse 在旧版本中无效，不能用于对照")
+    if args.k <= 0 or args.convs <= 0 or min(args.limit, args.ctxwin) < 0:
+        ap.error("参数超出范围")
 
     out_path = args.out or (
-        "benchmarks/results/locomo_ctxwin_"
+        f"benchmarks/results/locomo_core_api_iso_k{args.k}_"
         f"{'w' + str(args.ctxwin) if args.ctxwin else 'base'}"
         f"{'_norefuse' if args.no_refuse else ''}.jsonl")
-    done = set()
-    if os.path.exists(out_path):
-        with open(out_path, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    done.add(json.loads(line)["qid"])
-                except Exception:
-                    pass
+    done = completed_ids(out_path)
+    failed = 0
     print(f"断点续跑：已完成 {len(done)} 问")
 
-    key = open(KEYFILE).read().strip()
+    with open(KEYFILE, encoding="utf-8") as keyfile:
+        key = keyfile.read().strip()
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
     os.environ["MINDFORGE_EMBEDDING_BACKEND"] = "fastembed"
 
-    data = json.load(open(DATA, encoding="utf-8"))
+    with open(args.data, encoding="utf-8") as source:
+        data = json.load(source)
     from mindforge.core.mindforge import MindForge
     from mindforge.core.types import MemoryConfig
 
@@ -124,7 +130,7 @@ def main():
         sess_dates = {}
         for day in sorted(k for k in seg if k.startswith("session_")
                           and not k.endswith("_date_time")):
-            sess_dates[day] = seg.get(f"{day}_date_time", "")
+            sess_dates[day] = to_iso_date(seg.get(f"{day}_date_time")) or ""
             sess_turns[day] = [(t.get("speaker", "?"), t.get("text", ""))
                                for t in seg[day]]
             for i, t in enumerate(seg[day]):
@@ -136,7 +142,8 @@ def main():
                    category="locomo_session",
                    tags=[f"day:{day}", f"conv:{cid}",
                          f"ti:{i}", f"dia:{dia}",
-                         f"ctxgrp:{cid}-{day}", f"ctxseq:{i}"])
+                         f"ctxgrp:{cid}-{day}", f"ctxseq:{i}"]
+                   + ([f"ctxdate:{sess_dates[day]}"] if sess_dates[day] else []))
 
         qas = [qa for qa in conv.get("qa", [])
                if str(qa.get("category")) in ("1", "2", "3", "4", "5")]
@@ -159,7 +166,7 @@ def main():
                 hits = mf.search(qa["question"], max_results=args.k,
                                  expand_context=args.ctxwin,
                                  time_anchor=_anchor or None)
-                lat.append((time.perf_counter() - t0) * 1000)
+                dt_ms = (time.perf_counter() - t0) * 1000
 
                 # ---- 组装层：v6.5.2 核心 API（expand_context）----
                 ctx_parts = []
@@ -195,26 +202,28 @@ def main():
                         "对话中未提及该信息；正确行为是回答"
                         "『not mentioned / 无法从对话确认』")
                 else:
-                    gold_for_judge = gold_raw or ""
+                    gold_for_judge = "" if gold_raw is None else gold_raw
+                if not gen.strip() or "__LLM_ERROR__" in gen:
+                    failed += 1
+                    continue
                 score_s = llm_call(
                     [{"role": "user", "content": JUDGE_PROMPT.format(
                         q=qa["question"],
                         gold=gold_for_judge,
                         pred=gen)}], key, max_tokens=8)
-                try:
-                    sc = int("".join(c for c in score_s
-                                     if c.isdigit()) or 0)
-                except ValueError:
-                    sc = 0
-                sc = min(10, max(0, sc))
+                sc = parse_score(score_s)
+                if not sc:
+                    failed += 1
+                    continue
                 ok = sc >= 9
                 rec = {"qid": qid, "cat": qa.get("category", "?"),
-                       "q": qa["question"], "gold": qa.get("answer")
-                       or qa.get("adversarial_answer") or "",
+                       "q": qa["question"], "gold": gold_for_judge,
                        "pred": gen, "judge": sc, "correct": ok,
                        "ctxwin": args.ctxwin}
                 out_f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 out_f.flush()
+                lat.append(dt_ms)
+                done.add(qid)
                 scores.append(sc)
                 correct += ok
                 n_new += 1
@@ -233,6 +242,9 @@ def main():
         print(f"正确率（>=9 分）: {correct/len(scores)*100:.1f}%")
         print(f"检索延迟 p50: {lat[len(lat)//2]:.1f}ms")
         print(f"结果: {out_path}")
+
+    if failed:
+        raise SystemExit(f"{failed} 题未得到有效生成或判分，请续跑")
 
 
 if __name__ == "__main__":

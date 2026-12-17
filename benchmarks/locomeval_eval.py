@@ -143,6 +143,8 @@ def _llm_chat(prompt: str, max_tokens: int = 64, retries: int = 3) -> str:
     api_key = os.environ.get("OPENAI_API_KEY", "")
     base = os.environ.get("OPENAI_BASE_URL",
                           "https://api.openai.com/v1").rstrip("/")
+    if not base.startswith(("https://", "http://")):
+        return ""
     model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
     body = json.dumps({"model": model,
                        "messages": [{"role": "user", "content": prompt}],
@@ -152,8 +154,8 @@ def _llm_chat(prompt: str, max_tokens: int = 64, retries: int = 3) -> str:
         try:
             req = urllib.request.Request(
                 base + "/chat/completions", data=body,
-                headers={"Content-Type": "application/json",
-                         "Authorization": "Bearer " + api_key})
+                headers={"Content-Type": "application/json"})
+            req.add_unredirected_header("Authorization", "Bearer " + api_key)
             with urllib.request.urlopen(req, timeout=90) as r:
                 out = json.loads(r.read())
             return (out["choices"][0]["message"]["content"] or "").strip()
@@ -203,7 +205,7 @@ def judge_llm(query_item: Dict[str, Any], chunks: List[Any]) -> Dict[str, Any]:
     if not out:
         r["judge"] = "keyword-fallback (llm error)"
         return r
-    m = re.search(r"\d+", out)
+    m = re.fullmatch(r"[1-9]|10", out.strip())
     if not m:
         r["judge"] = "keyword-fallback (llm unparsable)"
         return r

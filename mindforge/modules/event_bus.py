@@ -156,7 +156,7 @@ class EventBus:
         mapped = getattr(ip, "ipv4_mapped", None)
         if mapped is not None:
             ip = mapped
-        return bool(ip.is_private or ip.is_loopback or ip.is_link_local
+        return bool(not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local
                     or ip.is_multicast or ip.is_unspecified or ip.is_reserved)
 
     @classmethod

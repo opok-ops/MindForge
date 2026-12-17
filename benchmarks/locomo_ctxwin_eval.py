@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from mindforge.bench.dates import to_iso_date
 from mindforge.bench.judges import parse_score
 
-DATA = "/home/z/my-project/tmp/locomo/locomo-main/data/locomo10.json"
+DATA = os.environ.get("LOCOMO_DATA") or "locomo10.json"
 KEYFILE = os.path.expanduser("~/.secrets/deepseek.key")
 API = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-chat"

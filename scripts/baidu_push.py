@@ -66,6 +66,11 @@ ERROR_HINTS = {
 }
 
 
+class _SitemapBuilder(ET.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        raise ValueError("Sitemap 不允许包含 DTD")
+
+
 def extract_urls_from_sitemap(sitemap_path):
     """从 Sitemap XML 中提取所有 <loc> 地址。
 
@@ -77,25 +82,44 @@ def extract_urls_from_sitemap(sitemap_path):
         raise FileNotFoundError("找不到 Sitemap 文件：{}".format(path))
 
     try:
-        root = ET.parse(str(path)).getroot()
+        with path.open("rb") as source:
+            data = source.read(50 * 1024 * 1024 + 1)
+        if len(data) > 50 * 1024 * 1024:
+            raise ValueError("Sitemap 超过 50 MiB")
+        root = ET.fromstring(data, parser=ET.XMLParser(target=_SitemapBuilder()))
     except ET.ParseError as exc:
         raise ValueError("Sitemap 不是合法的 XML：{}".format(exc)) from exc
 
     urls = []
+    seen = set()
     for loc in root.iter():
-        if not loc.tag.endswith("loc"):
+        if loc.tag.rsplit("}", 1)[-1] != "loc":
             continue
         url = (loc.text or "").strip()
         if not url:
             continue
         # 丢弃锚点：# 后面的部分不参与搜索引擎的 URL 识别
         url = url.split("#")[0]
-        if url and url not in urls:
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme in ("https", "http") and parsed.hostname
+                and parsed.username is None and not any(ch.isspace() for ch in url)
+                and url not in seen):
+            seen.add(url)
             urls.append(url)
     return urls
 
 
 def push_urls(site, token, urls, timeout=15):
+    """禁止在控制台输出服务端回显的请求密钥。"""
+    if not token:
+        return False, "缺少推送凭据"
+    ok, message = _push_urls(site, token, urls, timeout)
+    for secret in (urllib.parse.quote_plus(token), urllib.parse.quote(token, safe=""), token):
+        message = message.replace(secret, "***")
+    return ok, message
+
+
+def _push_urls(site, token, urls, timeout):
     """调用百度主动推送接口。
 
     返回 (是否成功, 提示信息)。
@@ -122,14 +146,16 @@ def push_urls(site, token, urls, timeout=15):
 
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read().decode("utf-8", errors="replace")
+            raw = response.read(65536).decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         # 百度在 4xx/5xx 的响应体里同样带 JSON 错误详情，要读出来
-        raw = exc.read().decode("utf-8", errors="replace") if hasattr(exc, "read") else ""
+        raw = exc.read(65536).decode("utf-8", errors="replace") if hasattr(exc, "read") else ""
         status = exc.code
         try:
             data = json.loads(raw) if raw else {}
         except json.JSONDecodeError:
+            data = {}
+        if not isinstance(data, dict):
             data = {}
         message = data.get("message", raw[:200] or "无返回内容")
         hint = ERROR_HINTS.get(status, "")
@@ -146,6 +172,8 @@ def push_urls(site, token, urls, timeout=15):
     except json.JSONDecodeError:
         return False, "百度返回了非 JSON 内容，可能接口有变动：{}".format(raw[:200])
 
+    if not isinstance(data, dict):
+        return False, "百度返回的数据结构无效"
     if "error" in data:
         hint = ERROR_HINTS.get(data["error"], "")
         return False, "推送失败（错误码 {}）：{}{}".format(
@@ -154,6 +182,8 @@ def push_urls(site, token, urls, timeout=15):
             ("\n  排查建议：" + hint) if hint else "",
         )
 
+    if "success" not in data:
+        return False, "响应缺少成功条数"
     remain = data.get("remain", "未知")
     success = data.get("success", 0)
     not_same = data.get("not_same_site", [])

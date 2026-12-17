@@ -96,7 +96,7 @@ class TestJudgeLLMWiring(unittest.TestCase):
 
         def _fake_urlopen(req, timeout=None):
             captured["url"] = req.full_url
-            captured["auth"] = req.headers.get("Authorization")
+            captured["auth"] = req.get_header("Authorization")
             captured["data"] = req.data
             return _Resp()
 

@@ -99,8 +99,7 @@ def load_locomo(data_path: str, convs: Optional[int] = None) -> List[Dict[str, A
     """加载 LoCoMo 官方数据文件（locomo10.json）为统一条目。
 
     口径与 benchmarks/locomo_deepseek_eval.py（v6.5.12 全量 58.4%）
-    完全一致：session_N 逐轮入库、adversarial 类 gold 取
-    adversarial_answer、category 数字映射见模块 docstring。
+    同样按 session_N 逐轮入库。对抗题应拒答，诱导答案不作为金标。
     """
     with open(data_path, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -125,8 +124,14 @@ def load_locomo(data_path: str, convs: Optional[int] = None) -> List[Dict[str, A
                                    "day": day, "date": date})
         for qi, qa in enumerate(conv.get("qa", [])):
             cat_raw = qa.get("category")
+            if isinstance(cat_raw, str) and cat_raw in {"1", "2", "3", "4", "5"}:
+                cat_raw = int(cat_raw)
             cat = LOCOMO_CATEGORY_MAP.get(cat_raw, f"unknown_{cat_raw}")
-            gold = qa.get("answer") or qa.get("adversarial_answer") or ""
+            gold = qa.get("answer")
+            if cat == "adversarial":
+                gold = "not mentioned in the conversation"
+            elif gold is None:
+                gold = ""
             items.append({
                 "qid": f"{cid}:{qi}",
                 "question": qa["question"],

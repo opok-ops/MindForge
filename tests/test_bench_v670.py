@@ -59,7 +59,7 @@ class TestLocomoMapper(unittest.TestCase):
                           5: "adversarial"})
 
     def test_load_locomo_real_file(self):
-        data = "/home/z/my-project/tmp/locomo/locomo-main/data/locomo10.json"
+        data = os.environ.get("LOCOMO_DATA") or "locomo10.json"
         if not os.path.isfile(data):
             self.skipTest("本地无 LoCoMo 数据")
         items = load_locomo(data, convs=1)

@@ -305,7 +305,7 @@ def _validate_path(
     # 符号链接检查
     if not allow_symlinks:
         # 检查目标本身或父路径中是否存在符号链接
-        check_path = resolved
+        check_path = target
         while check_path != check_path.parent:
             if check_path.is_symlink():
                 raise ValueError(f"不允许操作符号链接: {check_path}")
@@ -349,7 +349,7 @@ def _safe_export_path(output_path, default_name, ext):
     else:
         out = output_path
 
-    return _validate_path(out, allowed_exts={ext})
+    return _validate_path(os.fspath(out), allowed_exts={ext})
 
 
 def _safe_import_path(input_path, max_size=100 * 1024 * 1024):
@@ -8360,7 +8360,6 @@ def cmd_export_obsidian(args):
 
 def cmd_batch_add(args):
     """从文件批量添加记忆（v5.1.3 新增）"""
-    cm = _get_memory(args)
     # v5.6.2 安全修复：路径校验，防路径遍历
     try:
         input_path = _safe_path(
@@ -8376,20 +8375,23 @@ def cmd_batch_add(args):
     try:
         with open(input_path, "r", encoding="utf-8") as f:
             data = json.load(f)
-    except json.JSONDecodeError:
+    except (ValueError, OSError):
         print(c("\n❌ JSON 解析失败", "red"))
         return 1
 
-    entries = data.get("memories", data)
-    if not isinstance(entries, list):
+    entries = data.get("memories") if isinstance(data, dict) else data
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         print(c("\n❌ 数据格式错误：必须是 memories 列表", "red"))
         return 1
 
-    count = cm.batch_add(entries)
+    cm = _get_memory(args)
+    try:
+        count = cm.batch_add(entries)
+    finally:
+        cm.close()
     print(c("\n✅ 批量添加完成", "green"))
     print(f"   成功添加 {count} 条记忆（共 {len(entries)} 条）")
 
-    cm.close()
     return 0
 
 
@@ -8398,14 +8400,15 @@ def _is_private_ip(ip_str):
     try:
         ip = ipaddress.ip_address(ip_str)
         return (
-            ip.is_private
+            not ip.is_global
+            or ip.is_private
             or ip.is_loopback
             or ip.is_link_local
             or ip.is_reserved
             or ip.is_multicast
         )
     except ValueError:
-        return False
+        return True
 
 
 def _validate_url_safe(url):
@@ -8419,6 +8422,8 @@ def _validate_url_safe(url):
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
         raise ValueError("只允许 http/https 协议")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("URL 不允许包含登录凭据")
     hostname = parsed.hostname
     if not hostname:
         raise ValueError("无效的 hostname")
@@ -8448,6 +8453,8 @@ def _validate_url_safe(url):
         if safe_ip is None:
             safe_ip = ip
     # 返回安全 IP 供调用方直连，避免 DNS Rebinding TOCTOU
+    if not safe_ip:
+        raise ValueError("DNS 未返回可用地址")
     return safe_ip
 
 
@@ -8469,41 +8476,66 @@ def cmd_import_url(args):
         if parsed.query:
             path += f"?{parsed.query}"
 
-        # v5.4.2 修复：HTTPS 时用自定义连接，连接 safe_ip 但 TLS 握手用原始域名校验
+        # 保留原始域名用于 SNI 和证书校验，仅替换 TCP 连接地址。
+        host = parsed.hostname.encode("idna").decode("ascii")
         if parsed.scheme == "https":
-            ctx = ssl.create_default_context()
             conn = http.client.HTTPSConnection(
-                host=safe_ip,
-                port=port,
-                timeout=10,
-                context=ctx,
-                server_hostname=parsed.hostname,
-            )
+                host, port=port, timeout=10, context=ssl.create_default_context())
         else:
-            conn = http.client.HTTPConnection(host=safe_ip, port=port, timeout=10)
+            conn = http.client.HTTPConnection(host, port=port, timeout=10)
 
-        conn.request(
-            "GET",
-            path,
-            headers={
-                "Host": parsed.hostname,
-                "User-Agent": f"MindForge/{__version__} URL Importer",
-            },
-        )
-        resp = conn.getresponse()
-        content = resp.read(5 * 1024 * 1024).decode("utf-8", errors="ignore")
-        conn.close()
+        def connect_checked(_address, timeout, source_address):
+            return socket.create_connection((safe_ip, port), timeout, source_address)
 
-        title_match = re.search(r"<title>([^<]+)</title>", content, re.IGNORECASE)
-        title = title_match.group(1).strip() if title_match else "网页内容"
+        conn._create_connection = connect_checked
+        try:
+            conn.request("GET", path, headers={
+                "User-Agent": f"MindForge/{__version__} URL Importer"})
+            resp = conn.getresponse()
+            if not 200 <= resp.status < 300:
+                raise ValueError(f"远端返回 HTTP {resp.status}，未导入")
+            limit = 5 * 1024 * 1024
+            raw = resp.read(limit + 1)
+            if len(raw) > limit:
+                raise ValueError("网页超过 5 MiB，未导入")
+            content = raw.decode("utf-8", errors="replace")
+        finally:
+            conn.close()
 
-        text_content = re.sub(r"<[^>]+>", "\n", content)
-        # v5.6.9 安全：过一遍标准化 XSS 清洗器（与存储层一致），
-        # 额外清掉 <script> 等标签内的残留脚本文本，再折叠空白并截断
+        from html.parser import HTMLParser
         from mindforge.core.storage import _sanitize_html
 
-        text_content = _sanitize_html(text_content, max_len=5000)
-        text_content = re.sub(r"\s+", " ", text_content).strip()[:5000]
+        class WebText(HTMLParser):
+            hidden = False
+            in_title = False
+
+            def handle_starttag(self, tag, attrs):
+                if tag in ("script", "style"):
+                    self.hidden = True
+                elif tag == "title":
+                    self.in_title = True
+
+            def handle_endtag(self, tag):
+                if tag in ("script", "style"):
+                    self.hidden = False
+                elif tag == "title":
+                    self.in_title = False
+
+            def handle_data(self, data):
+                if not self.hidden:
+                    if self.in_title:
+                        titles.append(data)
+                    parts.append(data)
+
+        parts, titles = [], []
+        parser = WebText()
+        parser.feed(content)
+        parser.close()
+        title = "".join(ch for ch in " ".join(titles) if ch.isprintable())[:300] or "网页内容"
+        text_content = _sanitize_html(" ".join(parts), max_len=5000)
+        text_content = re.sub(r"\s+", " ", text_content).strip()
+        if not text_content:
+            raise ValueError("网页未包含可导入的文本")
 
         entry = cm.add(
             content=text_content,
@@ -8517,19 +8549,21 @@ def cmd_import_url(args):
         print(f"   内容: {text_content[:100]}...")
         print(f"   ID: {entry.id[:16]}...")
 
-    except (ValueError, TypeError, OSError) as e:
+    except (ValueError, TypeError, OSError, http.client.HTTPException) as e:
         print(c(f"\n❌ 导入失败: {e}", "red"))
-        cm.close()
         return 1
-
-    cm.close()
+    finally:
+        cm.close()
     return 0
 
 
 def cmd_export_xml(args):
     """导出记忆为 XML（v5.1.4 新增）"""
     cm = _get_memory(args)
-    entries = cm.list(limit=99999)
+    try:
+        entries = cm.list(limit=99999)
+    finally:
+        cm.close()
 
     if not entries:
         print(c("⚠️  没有可导出的记忆", "yellow"))
@@ -8539,9 +8573,7 @@ def cmd_export_xml(args):
         output_path = _safe_export_path(args.output, "memory_export.xml", ".xml")
     except ValueError as e:
         print(c(f"❌ 路径校验失败: {e}", "red"))
-        cm.close()
         return 1
-    output_path.parent.mkdir(parents=True, exist_ok=True)
 
     xml_content = """<?xml version="1.0" encoding="UTF-8"?>
 <mindforge>
@@ -8584,33 +8616,36 @@ def cmd_export_xml(args):
         memories=memories_xml,
     )
 
-    output_path.write_text(final_xml, encoding="utf-8")
-
-    # v6.8.0 安全修复：XML 导出含记忆明文，落盘收紧为 0600（与其他
-    # 导出路径的 0600 惯例对齐，杜绝同机其他用户可读）。
+    # Write with private permissions from creation and publish atomically.
+    import tempfile
+    tmp_path = None
     try:
-        import stat
-        import os
-        os.chmod(str(output_path), stat.S_IRUSR | stat.S_IWUSR)
-    except (OSError, ImportError):
-        pass
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                         dir=output_path.parent, delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(final_xml)
+        os.replace(tmp_path, output_path)
+    except OSError as exc:
+        print(c(f"XML 导出失败: {exc}", "red"))
+        return 1
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
     print(c("\n✅ XML 导出完成！", "green"))
     print(f"   文件：{output_path}")
     print(f"   记忆数：{len(entries)}")
-    cm.close()
     return 0
 
 
 def cmd_import_xml(args):
     """从 XML 导入记忆（v5.1.4 新增）"""
-    cm = _get_memory(args)
 
     try:
         input_path = _safe_import_path(args.input)
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         print(c(f"❌ 路径校验失败: {e}", "red"))
-        cm.close()
         return 1
 
     if not input_path.exists():
@@ -8619,7 +8654,7 @@ def cmd_import_xml(args):
 
     try:
         content = input_path.read_text(encoding="utf-8")
-    except (OSError, IOError) as e:
+    except (OSError, UnicodeError) as e:
         print(c(f"\n❌ 读取文件失败: {e}", "red"))
         return 1
 
@@ -8637,7 +8672,6 @@ def cmd_import_xml(args):
             print(
                 c("\n❌ XML 包含 DOCTYPE/ENTITY 声明，已阻止解析（防 XXE 攻击）", "red")
             )
-            cm.close()
             return 1
         root = ET.fromstring(content)
     except (ValueError, TypeError, ET.ParseError) as e:
@@ -8647,7 +8681,6 @@ def cmd_import_xml(args):
     memories = root.findall("memories/memory")
     if not memories:
         print(c("⚠️  未找到可导入的记忆", "yellow"))
-        cm.close()
         return 0
 
     if not args.force:
@@ -8663,58 +8696,50 @@ def cmd_import_xml(args):
         if len(memories) > 5:
             print(f"   ... 还有 {len(memories) - 5} 条")
         print(c("\n确认导入？加 --force 执行", "yellow"))
-        cm.close()
         return 1
 
+    cm = _get_memory(args)
     imported = 0
     skipped = 0
-    for mem in memories:
-        try:
-            content_elem = mem.find("content")
-            content_text = (content_elem.text or "") if content_elem is not None else ""
-            cat_elem = mem.find("category")
-            category = (
-                (cat_elem.text or "general") if cat_elem is not None else "general"
-            )
+    try:
+        for mem in memories:
+            try:
+                content_elem = mem.find("content")
+                content_text = (content_elem.text or "") if content_elem is not None else ""
+                cat_elem = mem.find("category")
+                category = (
+                    (cat_elem.text or "general") if cat_elem is not None else "general"
+                )
 
-            tags = []
-            tag_elements = mem.findall("tags/tag")
-            for tag_elem in tag_elements:
-                if tag_elem.text:
-                    tags.append(tag_elem.text)
+                tags = []
+                tag_elements = mem.findall("tags/tag")
+                for tag_elem in tag_elements:
+                    if tag_elem.text:
+                        tags.append(tag_elem.text)
 
-            privacy_str = (
-                mem.find("privacy").text
-                if mem.find("privacy") is not None
-                else "internal"
-            )
-            importance_str = (
-                mem.find("importance").text
-                if mem.find("importance") is not None
-                else "medium"
-            )
-            layer_str = (
-                mem.find("layer").text
-                if mem.find("layer") is not None
-                else "short_term"
-            )
+                privacy_str = mem.findtext("privacy") or "internal"
+                importance_str = mem.findtext("importance") or "medium"
+                layer_str = mem.findtext("layer") or "short_term"
 
-            cm.add(
-                content=content_text,
-                category=category,
-                tags=tags,
-                privacy=PrivacyLevel.from_string(privacy_str),
-                importance=Importance.from_string(importance_str),
-                layer=MemoryLayer.from_string(layer_str),
-            )
-            imported += 1
-        except (ValueError, TypeError):
-            skipped += 1
+                cm.add(
+                    content=content_text,
+                    category=category,
+                    tags=tags,
+                    privacy=PrivacyLevel.from_string(privacy_str),
+                    importance=Importance.from_string(importance_str),
+                    layer=MemoryLayer.from_string(layer_str),
+                    memory_type=MemoryType.from_string(mem.findtext("memory_type") or "text"),
+                    starred=(mem.findtext("starred") or "").strip().lower() == "true",
+                )
+                imported += 1
+            except (ValueError, TypeError):
+                skipped += 1
 
+    finally:
+        cm.close()
     print(c("\n✅ XML 导入完成", "green"))
     print(f"   成功导入：{c(str(imported), 'green')} 条")
     print(f"   导入失败：{c(str(skipped), 'yellow')} 条")
-    cm.close()
     return 0
 
 

@@ -14,10 +14,13 @@ MindForge 全面测试与性能报告 PDF 生成器
 
 import json
 import os
-import xml.etree.ElementTree as ET
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from benchmarks.report_xml import read_report
+
 RESULTS = ROOT / "benchmarks" / "results"
 
 import matplotlib
@@ -118,7 +121,7 @@ def load_tests():
            "time_s": 0.0, "suites": [], "files": [], "available": False}
     if not p.exists():
         return out
-    root = ET.parse(p).getroot()
+    root = read_report(p)
     if root.tag == "testsuites":
         suites = root.findall("testsuite")
     else:

@@ -26,6 +26,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 DEFAULT_URL = "https://opok-ops.github.io/MindForge/"
 
@@ -36,12 +37,21 @@ VERIFY_SLOT = "<!--BAIDU_VERIFY_SLOT-->"
 
 def fetch(url, timeout=20):
     """取回页面文本；失败返回 (None, 错误说明)。"""
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in {"https", "http"} or not parts.hostname or parts.username is not None:
+            return None, "需要不含登录凭据的 HTTP(S) 地址"
+    except ValueError:
+        return None, "地址无效"
     req = urllib.request.Request(
         url, headers={"User-Agent": "MindForge-baidu-status/1.0", "Cache-Control": "no-cache"}
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.read().decode("utf-8", errors="replace"), None
+            data = r.read(5 * 1024 * 1024 + 1)
+            if len(data) > 5 * 1024 * 1024:
+                return None, "页面超过 5 MiB"
+            return data.decode("utf-8", errors="replace"), None
     except urllib.error.HTTPError as exc:
         return None, "HTTP {}".format(exc.code)
     except urllib.error.URLError as exc:

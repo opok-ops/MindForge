@@ -3,6 +3,39 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.17] - 2026-12-18
+
+「再全面」扫描加固版：v6.9.16 修复后再来一轮更广的全仓查 bug——
+宽规则静态扫描 + AST 模式审查 + v6.9.14 修复面逐 diff 复查。
+**0 个新功能 bug**，1 项原子写加固 + 1 项契约：
+
+- **宽面扫描归零（全部定性，0 真 bug）**：compileall 全过；
+  ruff 宽规则（F/B/PLE/E9/E7x + SIM/PIE/RUF bug 类规则）产品代码
+  11 项发现全部为风格类（三元表达式建议 / Yoda 条件 /
+  `in dict.keys()`），语义不变不修；AST 扫描可变默认参数 0、
+  裸 `except:` 0、`shell=True` / `eval` 0、`shutil.rmtree` 0、
+  无 encoding 的文本 `open()` 0；`startswith(str(` 前缀校验模式
+  全仓仅 v6.9.16 已修的 1 处；pip-audit 指向开发环境包（pdfkit /
+  zipp 旧版），非项目运行时依赖（零第三方运行时依赖不变）。
+- **安全面复核**：REST 认证 `hmac.compare_digest` ✓；MCP `--db-path=`
+  参数解析 `split("=", 1)[1]` 有 `startswith` 守卫 ✓；urllib
+  unredirected Bearer 头（answerers / judges / embedding）重定向
+  不转发 ✓；URL 连接器重定向逐跳 SSRF 复核 ✓；float `== 0.0`
+  全部为除零护栏 ✓。
+- **v6.9.14 修复面复查**：REST 每监听器 handler 子类隔离
+  （`ServerHandler` 遮蔽基类属性、关闭钩子走
+  `RequestHandlerClass.mindforge`）与 LoCoMo 判分 / 断点续跑收紧
+  逐 diff 复查，无新发现。
+- **workspace-map 原子写加固**：`FileWorkspace._save_map` 此前
+  `write_text` 直写——崩溃窗口可留半截 JSON（加载侧虽有 `{}` 回退
+  兜底，但绑定丢失后纯 Markdown 文件有重复导入风险）。改临时文件
+  + `replace` 原子写；损坏 map 的优雅退化路径新增契约钉住（新实例
+  空 map 启动不抛异常，带 id 文件经 frontmatter 重新绑定）。
+- 新增 1 项契约，测试数 1966 → **1967**；全量 **1967** 项通过
+  （1964 passed / 3 skipped）。诚实边界：纯加固版，未重跑 LoCoMo
+  判分（LLM API 欠费），最新判分仍为 v6.9.11 的 75.78%
+  （refuse-retry 折算 77.14%）。
+
 ## [6.9.16] - 2026-12-18
 
 「记忆就是文件」全面 bug 检查修复版：对 v6.9.15 的

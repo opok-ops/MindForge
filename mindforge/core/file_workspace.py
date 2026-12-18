@@ -308,9 +308,13 @@ class FileWorkspace:
     # ---- 内部 ----
 
     def _save_map(self) -> None:
-        self._map_path.write_text(
+        # v6.9.16-hardening：原子写（临时文件 + replace）——崩溃窗口不再
+        # 留下半截 JSON；损坏 map 的加载侧本就有 {} 回退兜底
+        tmp = self._map_path.with_suffix(self._map_path.suffix + ".tmp")
+        tmp.write_text(
             json.dumps(self._id_map, ensure_ascii=False, indent=1),
             encoding="utf-8")
+        tmp.replace(self._map_path)
 
     def _entry_by_id(self, entry_id: str):
         return self._mf._storage.get_memory(str(entry_id)[:64])

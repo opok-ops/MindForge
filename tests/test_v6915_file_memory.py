@@ -342,3 +342,17 @@ class TestV6915Bugfixes:
             (ws.root / "plain.md").read_text(encoding="utf-8"))
         assert meta["category"] == "general"
         assert meta["id"] == list(ws._id_map)[0]
+
+    def test_corrupt_workspace_map_degrades_gracefully(self, mf, ws):
+        # workspace-map.json 损坏（崩溃/半截 JSON）→ 新实例空 map 启动
+        # 不抛异常，带 id 的文件仍能经 frontmatter 重新绑定
+        mf.add("损坏恢复记忆", category="ops")
+        ws.mirror()
+        fid = list(ws._id_map)[0]
+        ws._map_path.write_text('{"broken', encoding="utf-8")
+        ws2 = mf.open_file_workspace(str(ws.root))
+        assert ws2._id_map == {}
+        s = ws2.sync()
+        assert s["imported"] == 0     # 靠 frontmatter id 重新绑定
+        assert ws2._id_map.get(fid) is not None
+        assert not (ws.root / ".mindforge" / "workspace-map.json.tmp").exists()

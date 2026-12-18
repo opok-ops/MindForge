@@ -124,6 +124,26 @@ def _fm_scalar(v: str) -> Any:
     return v
 
 
+def _enum_changed(fm_val: Any, cur: Any) -> bool:
+    """frontmatter 枚举字符串 vs DB 枚举（.value）是否不同（大小写不敏感）。"""
+    return str(fm_val or "").strip().lower() != \
+        str(getattr(cur, "value", cur) or "").strip().lower()
+
+
+def _as_bool(v: Any) -> bool:
+    """YAML 子集布尔宽容解析（true/1/yes/on；其余为假）。"""
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "1", "yes", "on")
+    return bool(v)
+
+
+def _as_float(v: Any) -> Optional[float]:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
 def parse_frontmatter(text: str) -> Tuple[Dict[str, Any], int, List[str]]:
     """解析 frontmatter。返回 (meta, body_start_line_1based, body_lines)。
 
@@ -368,12 +388,20 @@ class FileWorkspace:
                 p.unlink()
                 removed += 1
             del self._id_map[mid]
-        # 目录里可能残留被 mirror 移除记忆的孤儿文件（map 丢失场景）
+        # 目录里可能残留的孤儿文件（map 丢失场景 / 同 id 陈旧副本）
         known_names = {Path(v).name for v in self._id_map.values()}
         for p in self._iter_md_files():
+            rel = str(p.relative_to(self.root)).replace("\\", "/")
             meta, _s, _b = parse_frontmatter(
                 p.read_text(encoding="utf-8", errors="replace"))
             fid = str(meta.get("id", "") or "")
+            if fid and fid in live_ids and fid in self._id_map \
+                    and rel != self._id_map[fid]:
+                # v6.9.15-bugfix：同 id 的陈旧副本（用户改名/移动文件经
+                # sync 收编后，旧路径文件此前会永久残留）→ 移除
+                p.unlink()
+                removed += 1
+                continue
             if fid and fid not in live_ids and p.name not in known_names:
                 p.unlink()
                 removed += 1
@@ -384,8 +412,12 @@ class FileWorkspace:
     def sync(self) -> Dict[str, int]:
         """外部编辑 → DB（文件是事实源）。
 
-        - 文件改了正文/字段 → update_memory 收编并刷新索引
+        - 文件改了正文/tags/category/importance/layer/privacy/
+          pinned/starred/valid_from/valid_to → update_memory 收编并按需
+          刷新索引（expires_at 不在 update_memory 支持范围内，改动会被
+          下一次 mirror 回滚）
         - 新文件（frontmatter id 不在库中）→ 作为新记忆导入
+        - frontmatter id 被误删的已绑定文件 → 断绑恢复，不重复导入
         - 文件与库一致 → 不动
         """
         updated = imported = unchanged = 0
@@ -400,6 +432,21 @@ class FileWorkspace:
                 continue
             seen_ids.add(fid or f"<new:{rel}>")
             existing = self._entry_by_id(fid) if fid else None
+            if existing is None and not fid:
+                # v6.9.15-bugfix：断绑恢复——该路径此前已绑定某个库内 id
+                # （用户误删/改坏 frontmatter id）→ 按既有绑定收编，
+                # 而不是重复导入一条新记忆
+                rev = {v: k for k, v in self._id_map.items()}
+                old_id = rev.get(rel)
+                if old_id and self._entry_by_id(old_id) is not None:
+                    fid = old_id
+                    existing = self._entry_by_id(fid)
+                    self._rewrite_id(p, fid, meta_defaults={
+                        "category": str(meta.get("category")
+                                         or existing.category),
+                        "tags": [str(t) for t in (meta.get("tags") or [])]
+                                or [str(t) for t in (existing.tags or [])],
+                    })
             if existing is None:
                 # 无 id / id 不在库中 → 用户手写的新文件 → 导入
                 # （普通 Markdown，没有 frontmatter 也能进来）
@@ -414,6 +461,10 @@ class FileWorkspace:
                     metadata=extra,
                 )
                 imported += 1
+                # 同一 rel 只允许绑定一个 id（防旧绑定残留导致 rev 歧义）
+                for k2, v2 in list(self._id_map.items()):
+                    if v2 == rel and k2 != entry.id:
+                        del self._id_map[k2]
                 self._id_map[entry.id] = rel
                 # 回写 frontmatter id，保持文件 ↔ 库一致；
                 # 纯 Markdown 文件生成最小 frontmatter（category/tags 保留）
@@ -425,23 +476,53 @@ class FileWorkspace:
                 continue
             db_body = (existing.content or "")
             tags_fm = [str(t) for t in (meta.get("tags") or [])]
-            if db_body == body and sorted(existing.tags or []) == \
-                    sorted(tags_fm):
+            cat_fm = str(meta.get("category") or existing.category)[:256]
+            # v6.9.15-bugfix：收编 frontmatter 其余可更新字段
+            # （此前只认正文/tags/category，其余字段改动被无视且会被
+            # mirror 回滚）
+            diff: Dict[str, Any] = {}
+            if "importance" in meta and _enum_changed(
+                    meta["importance"], existing.importance):
+                diff["importance"] = str(meta["importance"])
+            if "layer" in meta and _enum_changed(
+                    meta["layer"], existing.layer):
+                diff["layer"] = str(meta["layer"])
+            if "privacy" in meta and _enum_changed(
+                    meta["privacy"], existing.privacy):
+                diff["privacy"] = str(meta["privacy"])
+            if "pinned" in meta and \
+                    _as_bool(meta["pinned"]) != bool(existing.pinned):
+                diff["pinned"] = _as_bool(meta["pinned"])
+            if "starred" in meta and \
+                    _as_bool(meta["starred"]) != bool(existing.starred):
+                diff["starred"] = _as_bool(meta["starred"])
+            fv = _as_float(meta.get("valid_from"))
+            if fv is not None and abs(
+                    fv - (getattr(existing, "valid_from", 0.0) or 0.0)) > 1e-9:
+                diff["valid_from"] = fv
+            fv = _as_float(meta.get("valid_to"))
+            if fv is not None and abs(
+                    fv - (getattr(existing, "valid_to", 0.0) or 0.0)) > 1e-9:
+                diff["valid_to"] = fv
+            content_changed = db_body != body or \
+                sorted(existing.tags or []) != sorted(tags_fm) or \
+                cat_fm != (existing.category or "general")
+            if not content_changed and not diff:
                 unchanged += 1
                 if self._id_map.get(fid) != rel:
                     self._id_map[fid] = rel
                 continue
-            self._mf._storage.update_memory(
-                fid,
-                content=body[:_MAX_CONTENT],
-                tags=[str(t)[:128] for t in tags_fm],
-                category=str(meta.get("category")
-                             or existing.category)[:256],
-            )
-            self._mf._index.index_memory(
-                fid, body[:_MAX_CONTENT],
-                metadata={"category": str(meta.get("category")
-                                          or existing.category)[:256]})
+            upd: Dict[str, Any] = {
+                "content": body[:_MAX_CONTENT],
+                "tags": [str(t)[:128] for t in tags_fm],
+                "category": cat_fm,
+            }
+            upd.update(diff)
+            self._mf._storage.update_memory(fid, **upd)
+            if content_changed:
+                self._mf._index.index_memory(
+                    fid, body[:_MAX_CONTENT],
+                    metadata={"category": cat_fm})
             updated += 1
             if self._id_map.get(fid) != rel:
                 self._id_map[fid] = rel
@@ -502,7 +583,12 @@ class FileWorkspace:
             imported += 1
             self._id_map[entry.id] = rel
             if not fid or fid != entry.id:
-                self._rewrite_id(p, entry.id)
+                # v6.9.15-bugfix：回写补 category/tags（此前纯 Markdown
+                # 经 rebuild 后 frontmatter 只剩 id，字段信息丢失）
+                self._rewrite_id(p, entry.id, meta_defaults={
+                    "category": str(meta.get("category") or "general"),
+                    "tags": [str(t) for t in (meta.get("tags") or [])],
+                })
         self._save_map()
         return {"imported": imported, "deleted": deleted,
                 "files": len(self._id_map)}
@@ -555,7 +641,9 @@ class FileWorkspace:
         返回带绝对行号的窗口；行号越界时夹取到文件边界。
         """
         p = (self.root / path).resolve()
-        if not str(p).startswith(str(self.root)) or not p.is_file():
+        # v6.9.15-bugfix：is_relative_to 按路径组件比较；此前 startswith
+        # 字符串前缀匹配会被同级目录名（root="ws" 时 "ws-evil"）绕过
+        if not p.is_relative_to(self.root) or not p.is_file():
             return {"error": f"路径不在工作区内或不存在: {path}"}
         text = p.read_text(encoding="utf-8", errors="replace")
         _meta, body_start, body = parse_frontmatter(text)

@@ -3,6 +3,46 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.16] - 2026-12-18
+
+「记忆就是文件」全面 bug 检查修复版：对 v6.9.15 的
+`file_workspace.py` 做语义级审查 + 全量电池复验，修复 5 处真缺陷。
+每处均带回归契约钉住（tests/test_v6915_file_memory.py
+`TestV6915Bugfixes`，22 → 28 项）：
+
+- **expand 同级目录前缀绕过（安全）**：路径校验此前用
+  `str(p).startswith(str(root))` 字符串前缀匹配——工作区内符号链接
+  指向 `root` 的同名前缀目录（如 root=`ws` 时指向 `ws-secret`）会
+  通过校验读到工作区外文件。改为 `Path.is_relative_to`（按路径组件
+  比较）；`../` 与绝对路径注入原有防护不变。
+- **sync 断绑重复导入（数据一致性）**：用户误删/改坏文件
+  frontmatter 的 `id` 行后，sync 此前把它当「手写新文件」重复导入
+  一条新记忆（同内容两条、旧记忆变孤儿）。现按 workspace-map 的
+  路径反向绑定做断绑恢复：id 写回文件、不产生重复记忆；导入路径
+  同时清掉同一 rel 的旧绑定（防映射歧义）。
+- **sync 字段收编缺口（诚实性）**：docstring 称「文件改了字段 →
+  收编」，实际只认正文/tags/category——importance / layer / privacy
+  / pinned / starred / valid_from / valid_to 的 frontmatter 改动被
+  静默无视且会被下一次 mirror 回滚。现全部经 update_memory 收编
+  （枚举值大小写不敏感、布尔宽容解析、浮点 1e-9 容差），仅正文/
+  标签/类目变更时刷新检索索引；`expires_at` 不在 update_memory
+  支持范围内，docstring 如实标注「改动会被 mirror 回滚」。
+- **mirror 同 id 陈旧副本（一致性）**：同 id 文件被复制/移动、sync
+  收编后 map 只认一个路径，另一份同 id 副此前永久残留（且每次
+  sync 双份都算 unchanged）。mirror 清理阶段现移除 rel ≠ map 绑定
+  的同 id 文件，镜像后全工作区每条记忆恰好一个文件。
+- **rebuild 丢 frontmatter 字段（低）**：纯 Markdown 经 rebuild
+  导入后，`_rewrite_id` 此前不传 meta_defaults——回写的
+  frontmatter 只剩 id，category/tags 从文件上丢失（库里还在）。
+  现补传 category/tags。
+- 全量电池复验：pytest 1963 passed / 3 skipped、ruff
+  F/E7/E9/W6/B/PLE 0、bandit -lll High 0、SQL lint 76 文件 PASS、
+  e2e_cli 16/16 + e2e_daemon 13/13。诚实边界：本版为纯修复版，
+  未重跑 LoCoMo 判分（LLM API 欠费），最新判分仍为 v6.9.11 的
+  75.78%（refuse-retry 折算 77.14%）。
+- 新增 6 项回归契约，测试数 1960 → **1966**；全量 **1966** 项通过
+  （1963 passed / 3 skipped）。
+
 ## [6.9.15] - 2026-12-17
 
 「记忆就是文件」（file-as-memory）：普通 Markdown，躺在工作区里。

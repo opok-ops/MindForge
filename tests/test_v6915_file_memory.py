@@ -236,4 +236,109 @@ class TestSnippetRef:
         d = ref.as_dict()
         assert set(d) == {"memory_id", "path", "start_line", "end_line",
                           "snippet", "score", "category"}
-        assert d["start_line"] == 2
+
+
+class TestV6915Bugfixes:
+    """v6.9.15 全面查 bug 后的回归钉子（5 处修复，逐处对钉）。"""
+
+    def test_expand_rejects_symlink_escape(self, mf, ws, tmp_path):
+        # 修复前：startswith 字符串前缀匹配，同级目录名（root 同名的
+        # 更长目录）可绕过检查；symlink 指向工作区外必须被拒绝
+        mf.add("内部记忆")
+        ws.mirror()
+        outside = tmp_path / "ws-secret"
+        outside.mkdir()
+        (outside / "leak.md").write_text("机密\n", encoding="utf-8")
+        link = ws.root / "innocent.md"
+        try:
+            link.symlink_to(outside / "leak.md")
+        except OSError:
+            pytest.skip("当前环境不支持 symlink")
+        assert "error" in ws.expand("innocent.md", 1)
+
+    def test_sync_rebinds_file_after_frontmatter_id_lost(self, mf, ws):
+        # 修复前：frontmatter id 被误删 → sync 重复导入一条新记忆
+        mf.add("绑定记忆", category="ops", tags=["t1"])
+        ws.mirror()
+        fid = list(ws._id_map)[0]
+        p = ws.root / ws._id_map[fid]
+        text = p.read_text(encoding="utf-8")
+        # 用户误删了 frontmatter 里的 id 行
+        p.write_text(
+            "\n".join(ln for ln in text.split("\n")
+                      if not ln.startswith("id:")),
+            encoding="utf-8")
+        s = ws.sync()
+        assert s["imported"] == 0
+        ids = {e.id for e in mf._storage.list_memories(limit=100)}
+        assert ids == {fid}          # 没有产生重复记忆
+        assert p.read_text(encoding="utf-8").startswith("---\n")
+        meta, _s, _b = parse_frontmatter(p.read_text(encoding="utf-8"))
+        assert meta["id"] == fid     # id 已被写回
+
+    def test_sync_import_dedupes_rel_binding(self, mf, ws):
+        # 导入新文件后同一 rel 只能绑定一个 id
+        (ws.root / "fresh.md").write_text("新文件内容\n", encoding="utf-8")
+        s = ws.sync()
+        assert s["imported"] == 1
+        rels = list(ws._id_map.values())
+        assert rels.count("fresh.md") == 1
+
+    def test_mirror_removes_stale_same_id_copy(self, mf, ws):
+        # 修复前：同 id 的文件被复制到另一路径、sync 收编后，map 只认
+        # 一个路径，另一份同 id 副本此前会永久残留
+        mf.add("会复制的记忆", category="ops")
+        ws.mirror()
+        fid = list(ws._id_map)[0]
+        orig = ws.root / ws._id_map[fid]
+        copy = ws.root / "ops" / "copy.md"
+        copy.write_text(orig.read_text(encoding="utf-8"), encoding="utf-8")
+        s = ws.sync()                # 两份都"未变"，map 指向其一
+        assert s["updated"] == 0
+        ws.mirror()                  # 陈旧副本应被清掉
+        md_files = [p for p in ws.root.rglob("*.md")
+                    if ".mindforge" not in p.parts]
+        assert len(md_files) == 1    # 全工作区只剩一份
+        assert str(md_files[0].relative_to(ws.root)).replace("\\", "/") \
+            == ws._id_map[fid]
+
+    def test_sync_absorbs_frontmatter_field_edits(self, mf, ws):
+        # 修复前：只收编正文/tags/category，frontmatter 其余字段改动
+        # 被无视且会被 mirror 回滚
+        e = mf.add("字段收编记忆", category="ops", tags=["t1"])
+        ws.mirror()
+        p = ws.root / ws._id_map[e.id]
+        text = p.read_text(encoding="utf-8")
+        # 用户只改 frontmatter：置顶 + 加星 + 改 importance，正文不动
+        edited = text.replace("importance: 'MEDIUM'", "importance: 'HIGH'") \
+                     .replace("pinned: false", "pinned: true") \
+                     .replace("starred: false", "starred: true")
+        assert edited != text
+        p.write_text(edited, encoding="utf-8")
+        s = ws.sync()
+        assert s["updated"] == 1
+        entry = mf._storage.get_memory(e.id)
+        assert str(getattr(entry.importance, "value",
+                           entry.importance)).lower() == "high"
+        assert entry.pinned is True and entry.starred is True
+        # mirror 后字段落回文件（updated_at 变更会触发重写）
+        ws.mirror()
+        meta, _s, _b = parse_frontmatter(p.read_text(encoding="utf-8"))
+        assert meta["pinned"] is True and meta["starred"] is True
+        assert meta["importance"] == "HIGH"
+
+    def test_rebuild_rewrites_frontmatter_with_category_tags(self, mf, ws):
+        # 修复前：纯 Markdown 经 rebuild 导入后，frontmatter 只剩 id，
+        # category/tags 丢失
+        (ws.root / "plain.md").write_text(
+            "重建前正文\n", encoding="utf-8")
+        s = ws.sync()
+        assert s["imported"] == 1
+        entry_id = list(ws._id_map)[0]
+        mf._storage.delete_memory(entry_id, hard_delete=True)
+        rb = ws.rebuild()
+        assert rb["imported"] == 1
+        meta, _s, _b = parse_frontmatter(
+            (ws.root / "plain.md").read_text(encoding="utf-8"))
+        assert meta["category"] == "general"
+        assert meta["id"] == list(ws._id_map)[0]

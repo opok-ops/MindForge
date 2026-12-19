@@ -378,3 +378,35 @@ class TestV6915Bugfixes:
         assert s["updated"] == 0
         assert mf._storage.get_memory(e.id).content == "abc\n\n\n"
         assert ws.mirror()["written"] == 0
+
+    def test_windows_crlf_external_edit_absorbed_cleanly(self, mf, ws):
+        # v6.9.18-CI-fix：Windows 编辑器以 CRLF 落盘（\n → \r\n）。
+        # 保真读取后 \r 不得污染库内容：真实编辑收编为 LF 规范正文。
+        mf.add("原始内容", category="ops", tags=["t1"])
+        ws.mirror()
+        fid = list(ws._id_map)[0]
+        p = ws.root / ws._id_map[fid]
+        text = p.read_text(encoding="utf-8")
+        edited = text.replace("原始内容", "用户改过的内容").replace(
+            "\n", "\r\n")
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            f.write(edited)
+        s = ws.sync()
+        assert s["updated"] == 1
+        content = mf._storage.get_memory(fid).content
+        assert content == "用户改过的内容"
+        assert "\r" not in content
+
+    def test_pure_crlf_relay_is_not_an_edit(self, mf, ws):
+        # 纯换行风格差异（LF → CRLF 全文翻译）不算外部编辑：
+        # 库内容零触碰，mirror 重写时规范回 LF
+        mf.add("只有换行差异", category="ops")
+        ws.mirror()
+        fid = list(ws._id_map)[0]
+        p = ws.root / ws._id_map[fid]
+        raw = p.read_text(encoding="utf-8")
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            f.write(raw.replace("\n", "\r\n"))
+        s = ws.sync()
+        assert s["updated"] == 0
+        assert mf._storage.get_memory(fid).content == "只有换行差异"

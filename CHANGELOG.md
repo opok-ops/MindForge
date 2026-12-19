@@ -31,13 +31,21 @@ All notable changes to MindForge will be documented in this file.
   响应，0×5xx、无挂起；`/api/health` 免认证为文档化设计
   （P2-02）。probe 甄别记录：`_strip_control` 后的控制字符内容
   rebuild 精确还原。
+- **CI Windows 复验补丁（同版追加）**：本地 Linux 全绿但 CI
+  `test (3.12 [windows])` 挂——Windows 编辑器/`write_text` 以
+  CRLF 落盘，保真读取后 `\r` 进入正文参与比较与回写（实测库内容
+  被 `\r` 污染为 `"\r\n…\r"`）。补三处：sync/rebuild 解析前与
+  `_rewrite_id` 显式 LF 归一（`_normalize_lf`）；sync 比较库侧
+  同步归一；真实 CRLF 编辑收编为 LF 规范正文、纯换行风格差异
+  不算外部编辑。镜像字节比较仍走保真读取（幂等不受影响）。
+  新增 2 项 Windows 场景契约（29 → 33 项）。
 - 诚实边界：rebuild 从文件还原时，尾随换行按文件层规范化
   （文件是事实源，文件正文以单换行收尾）；非尾随内容零损失。
   本版未重跑 LoCoMo 判分（LLM API 欠费），最新判分仍为
   v6.9.11 的 75.78%（refuse-retry 折算 77.14%）。
-- 新增 2 项回归契约（tests/test_v6915_file_memory.py 29 → 31
-  项），测试数 1967 → **1969**；全量 **1969** 项通过
-  （1966 passed / 3 skipped）。
+- 新增 4 项回归契约（tests/test_v6915_file_memory.py 29 → 33
+  项），测试数 1967 → **1971**；全量 **1971** 项通过
+  （1968 passed / 3 skipped）。
 
 ## [6.9.17] - 2026-12-18
 

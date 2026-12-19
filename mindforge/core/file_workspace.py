@@ -124,6 +124,15 @@ def _fm_scalar(v: str) -> Any:
     return v
 
 
+def _normalize_lf(text: str) -> str:
+    """显式 LF 归一（Windows 编辑器写 CRLF 是常态）。
+
+    v6.9.18-CI-fix：保真读取后 \r 会进入正文参与比较/回写——
+    解析与比较按编辑器现实归一，镜像字节比较仍走保真读取。
+    """
+    return text.replace("\r\n", "\n")
+
+
 def _enum_changed(fm_val: Any, cur: Any) -> bool:
     """frontmatter 枚举字符串 vs DB 枚举（.value）是否不同（大小写不敏感）。"""
     return str(fm_val or "").strip().lower() != \
@@ -438,7 +447,7 @@ class FileWorkspace:
         for p in self._iter_md_files():
             rel = str(p.relative_to(self.root)).replace("\\", "/")
             meta, _s, body_lines = parse_frontmatter(
-                self._read_file(p))
+                _normalize_lf(self._read_file(p)))
             fid = str(meta.get("id", "") or "")[:64]
             body = "\n".join(body_lines).rstrip("\n")
             if not body.strip():
@@ -519,7 +528,8 @@ class FileWorkspace:
                 diff["valid_to"] = fv
             # v6.9.18-bugfix：尾随换行是文件层的排版规范化，不回写 DB
             # （此前 mirror 剥尾随 \n → sync 视为外部编辑 → 库内容被静默改写）
-            content_changed = db_body.rstrip("\r\n") != body.rstrip("\r\n") or \
+            db_norm = db_body.replace("\r\n", "\n").rstrip("\r\n")
+            content_changed = db_norm != body.rstrip("\r\n") or \
                 sorted(existing.tags or []) != sorted(tags_fm) or \
                 cat_fm != (existing.category or "general")
             if not content_changed and not diff:
@@ -547,8 +557,8 @@ class FileWorkspace:
 
     def _rewrite_id(self, path: Path, new_id: str,
                     meta_defaults: Optional[Dict[str, Any]] = None) -> None:
-        text = self._read_file(path)
-        meta, _s, body = parse_frontmatter(text)
+        meta, _s, body = parse_frontmatter(
+            _normalize_lf(self._read_file(path)))
         if not meta:
             # 纯 Markdown（无 frontmatter）：生成一个最小 frontmatter，
             # 让文件 ↔ 库从此有 id 绑定，sync 不再重复导入
@@ -573,7 +583,7 @@ class FileWorkspace:
         for p in self._iter_md_files():
             rel = str(p.relative_to(self.root)).replace("\\", "/")
             meta, _s, body_lines = parse_frontmatter(
-                self._read_file(p))
+                _normalize_lf(self._read_file(p)))
             body = "\n".join(body_lines).rstrip("\n")
             fid = str(meta.get("id", "") or "")[:64]
             if fid and self._entry_by_id(fid) is not None:

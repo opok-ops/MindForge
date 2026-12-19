@@ -231,7 +231,7 @@ def _render_memory(entry, meta_extra: Optional[Dict[str, Any]] = None) -> str:
     if meta_extra:
         meta.update(meta_extra)
     fm = _dump_frontmatter(meta)
-    body = (entry.content or "").rstrip("\n")
+    body = (entry.content or "").rstrip("\r\n")
     return fm + "\n\n" + body + "\n"
 
 
@@ -340,10 +340,20 @@ class FileWorkspace:
             n += 1
         return candidate
 
+    def _read_file(self, path: Path) -> str:
+        """保真读取：newline="" 禁用 universal-newlines 翻译。
+
+        v6.9.18-bugfix：此前默认 read_text 会把 \r\n 翻译成 \n，
+        mirror → sync 一轮就把库里的 CRLF 内容静默改写。
+        """
+        with open(path, "r", encoding="utf-8", errors="replace",
+                  newline="") as f:
+            return f.read()
+
     def _write_file(self, path: Path, text: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(text, encoding="utf-8")
+        tmp.write_text(text, encoding="utf-8", newline="\n")
         tmp.replace(path)
 
     def _iter_md_files(self) -> List[Path]:
@@ -358,7 +368,7 @@ class FileWorkspace:
     def _read_body(self, path: Path) -> Tuple[int, List[str]]:
         """返回 (正文首行的绝对行号 1-based, 正文行列表)。"""
         meta, body_start, body = parse_frontmatter(
-            path.read_text(encoding="utf-8", errors="replace"))
+            self._read_file(path))
         return body_start, body
 
     # ---- 公开操作 ----
@@ -375,8 +385,7 @@ class FileWorkspace:
             p = self._path_for(e)
             rel = str(p.relative_to(self.root)).replace("\\", "/")
             text = _render_memory(e)
-            if p.exists() and p.read_text(encoding="utf-8",
-                                          errors="replace") == text:
+            if p.exists() and self._read_file(p) == text:
                 unchanged += 1
             else:
                 self._write_file(p, text)
@@ -397,7 +406,7 @@ class FileWorkspace:
         for p in self._iter_md_files():
             rel = str(p.relative_to(self.root)).replace("\\", "/")
             meta, _s, _b = parse_frontmatter(
-                p.read_text(encoding="utf-8", errors="replace"))
+                self._read_file(p))
             fid = str(meta.get("id", "") or "")
             if fid and fid in live_ids and fid in self._id_map \
                     and rel != self._id_map[fid]:
@@ -429,7 +438,7 @@ class FileWorkspace:
         for p in self._iter_md_files():
             rel = str(p.relative_to(self.root)).replace("\\", "/")
             meta, _s, body_lines = parse_frontmatter(
-                p.read_text(encoding="utf-8", errors="replace"))
+                self._read_file(p))
             fid = str(meta.get("id", "") or "")[:64]
             body = "\n".join(body_lines).rstrip("\n")
             if not body.strip():
@@ -508,7 +517,9 @@ class FileWorkspace:
             if fv is not None and abs(
                     fv - (getattr(existing, "valid_to", 0.0) or 0.0)) > 1e-9:
                 diff["valid_to"] = fv
-            content_changed = db_body != body or \
+            # v6.9.18-bugfix：尾随换行是文件层的排版规范化，不回写 DB
+            # （此前 mirror 剥尾随 \n → sync 视为外部编辑 → 库内容被静默改写）
+            content_changed = db_body.rstrip("\r\n") != body.rstrip("\r\n") or \
                 sorted(existing.tags or []) != sorted(tags_fm) or \
                 cat_fm != (existing.category or "general")
             if not content_changed and not diff:
@@ -536,7 +547,7 @@ class FileWorkspace:
 
     def _rewrite_id(self, path: Path, new_id: str,
                     meta_defaults: Optional[Dict[str, Any]] = None) -> None:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = self._read_file(path)
         meta, _s, body = parse_frontmatter(text)
         if not meta:
             # 纯 Markdown（无 frontmatter）：生成一个最小 frontmatter，
@@ -544,7 +555,7 @@ class FileWorkspace:
             meta = dict(meta_defaults or {})
         meta["id"] = new_id
         self._write_file(path, _dump_frontmatter(meta) + "\n\n"
-                         + "\n".join(body).rstrip("\n") + "\n")
+                         + "\n".join(body).rstrip("\r\n") + "\n")
 
     def rebuild(self, force: bool = False) -> Dict[str, int]:
         """索引/库坏了从文件全量重建（文件是事实源）。
@@ -562,7 +573,7 @@ class FileWorkspace:
         for p in self._iter_md_files():
             rel = str(p.relative_to(self.root)).replace("\\", "/")
             meta, _s, body_lines = parse_frontmatter(
-                p.read_text(encoding="utf-8", errors="replace"))
+                self._read_file(p))
             body = "\n".join(body_lines).rstrip("\n")
             fid = str(meta.get("id", "") or "")[:64]
             if fid and self._entry_by_id(fid) is not None:
@@ -649,7 +660,7 @@ class FileWorkspace:
         # 字符串前缀匹配会被同级目录名（root="ws" 时 "ws-evil"）绕过
         if not p.is_relative_to(self.root) or not p.is_file():
             return {"error": f"路径不在工作区内或不存在: {path}"}
-        text = p.read_text(encoding="utf-8", errors="replace")
+        text = self._read_file(p)
         _meta, body_start, body = parse_frontmatter(text)
         # line 传入的是绝对文件行号（与 search 返回一致）
         try:

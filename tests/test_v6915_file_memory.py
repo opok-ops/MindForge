@@ -356,3 +356,25 @@ class TestV6915Bugfixes:
         assert s["imported"] == 0     # 靠 frontmatter id 重新绑定
         assert ws2._id_map.get(fid) is not None
         assert not (ws.root / ".mindforge" / "workspace-map.json.tmp").exists()
+
+    def test_crlf_content_survives_mirror_sync_untouched(self, mf, ws):
+        # v6.9.18-bugfix：read_text 的 universal-newlines 此前把 \r\n
+        # 翻译成 \n，mirror → sync 一轮就把库里的 CRLF 内容静默改写。
+        # 保真读取（newline=""）后：文件往返零变异、完全幂等。
+        e = mf.add("第一行\r\n第二行\r\n", category="ops")
+        ws.mirror()
+        s = ws.sync()
+        assert s["updated"] == 0      # 不把 CRLF 当外部编辑
+        assert mf._storage.get_memory(e.id).content == "第一行\r\n第二行\r\n"
+        assert ws.mirror()["written"] == 0   # 文件比较也零重写
+
+    def test_trailing_newline_not_stripped_from_db(self, mf, ws):
+        # v6.9.18-bugfix：mirror 写文件时剥尾随 \n 是排版规范化，
+        # 但 sync 此前把它当「外部编辑」回写库——尾随换行被静默删除。
+        # 现比较取尾随宽容：库内容原样保留，mirror/sync 幂等。
+        e = mf.add("abc\n\n\n", category="ops")
+        ws.mirror()
+        s = ws.sync()
+        assert s["updated"] == 0
+        assert mf._storage.get_memory(e.id).content == "abc\n\n\n"
+        assert ws.mirror()["written"] == 0

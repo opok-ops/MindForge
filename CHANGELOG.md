@@ -3,6 +3,42 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.18] - 2026-12-19
+
+对抗性探测版：12 类边界输入实测打在文件工作区与 REST 面上，
+挖出 2 处「静默内容变异」真缺陷并清偿（都是 mirror → sync 循环
+把文件层排版规范化误判为外部编辑，进而改写库内容）：
+
+- **CRLF 内容静默变异（数据保真，高）**：默认 `read_text` 的
+  universal-newlines 把 `\r\n` 翻译成 `\n`——库内容
+  `"第一行\r\n第二行\r\n"` 经 mirror 写文件后，sync 读回的正文
+  已是 LF 形态，比较不等 → `update_memory` 把库里的 CRLF 永久
+  改写成 LF。修复：新增 `_read_file`（`newline=""` 禁用翻译）
+  统一全部 6 处文件读取；写文件强制 `newline="\n"`（跨平台防
+  CRLF 回写往返震荡）。往返零变异，mirror/sync 完全幂等。
+- **尾随换行静默删除（数据保真，中）**：mirror 写文件按排版约定
+  剥尾随 `\n`（文件以单换行收尾），sync 读回的正文比库内容少
+  尾随换行 → 触发回写，库里的 `"abc\n\n\n"` 一轮后变 `"abc"`。
+  修复：sync 比较对尾随 `\r\n` 取宽容（排版差异不回写 DB）；
+  `_render_memory` / `_rewrite_id` 尾随规范统一 `\r\n`。
+  库内容原样保留，文件保持规范形态，双侧幂等。
+- 边界确认安全（探测通过，不加防护）：正文伪造 frontmatter
+  （mirror 外层包裹后按字面正文往返）、category 含 `/` 与 `..`
+  （目录 slug 化防护，frontmatter 里是元数据回显非路径）、引号
+  转义、Tab 缩进、emoji、5000 字符单行、空 frontmatter 变体。
+- REST 畸形请求探测：Content-Length 谎报 / 负数 / 超大、缺 body、
+  坏 JSON、CL 与实际不符、70KB URI、注入头——全部有界 4xx
+  响应，0×5xx、无挂起；`/api/health` 免认证为文档化设计
+  （P2-02）。probe 甄别记录：`_strip_control` 后的控制字符内容
+  rebuild 精确还原。
+- 诚实边界：rebuild 从文件还原时，尾随换行按文件层规范化
+  （文件是事实源，文件正文以单换行收尾）；非尾随内容零损失。
+  本版未重跑 LoCoMo 判分（LLM API 欠费），最新判分仍为
+  v6.9.11 的 75.78%（refuse-retry 折算 77.14%）。
+- 新增 2 项回归契约（tests/test_v6915_file_memory.py 29 → 31
+  项），测试数 1967 → **1969**；全量 **1969** 项通过
+  （1966 passed / 3 skipped）。
+
 ## [6.9.17] - 2026-12-18
 
 「再全面」扫描加固版：v6.9.16 修复后再来一轮更广的全仓查 bug——

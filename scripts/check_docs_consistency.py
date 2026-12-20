@@ -73,6 +73,11 @@ if m:
     nums = re.findall(r"\d+", m.group(1))
     check("core/version.py VERSION_INFO", ".".join(nums), VERSION)
 
+# CITATION.cff 必须与 version.py 同版本（6.9.10–6.9.18 曾漂移 9 个版本无守卫）
+citation = read("CITATION.cff")
+cm = re.search(r'^version:\s*([\d.]+)\s*$', citation, re.M)
+check("CITATION.cff version", cm.group(1) if cm else None, VERSION)
+
 # ---------- 2. README ----------
 print("[2] README.md")
 readme = read("README.md")
@@ -162,6 +167,13 @@ changelog = read("CHANGELOG.md")
 sections = {}
 for sm in re.finditer(r"^## \[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})\s*$", changelog, re.M):
     sections[sm.group(1)] = sm.group(2)
+
+# CITATION.cff 的 date-released 必须等于 CHANGELOG 最新版日期
+dm = re.search(r'^date-released:\s*"(\d{4}-\d{2}-\d{2})"', citation, re.M)
+if dm and sections:
+    top_ver = next(iter(sections))
+    check("CITATION.cff date-released = CHANGELOG 最新版日期",
+          dm.group(1), sections[top_ver])
 
 entries = []
 for am in re.finditer(r'<article class="cl-item[^"]*reveal">(.*?)</article>', index, re.S):

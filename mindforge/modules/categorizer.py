@@ -76,6 +76,11 @@ class TaxonomyManager:
 
     def suggest_category(self, content: str) -> str:
         """建议分类"""
+        # v6.9.19-bugfix：非 str / 空内容直接回退默认分类——此前
+        # None 会抛裸 AttributeError（daemon add 在 facade 校验前
+        # 调用本方法，内部异常类型泄漏到协议错误里）
+        if not isinstance(content, str) or not content.strip():
+            return "general"
         content_lower = content.lower()
         scores: Dict[str, int] = {}
 
@@ -91,6 +96,9 @@ class TaxonomyManager:
 
     def suggest_tags(self, content: str, max_tags: int = 5) -> List[str]:
         """建议标签"""
+        # v6.9.19-bugfix：同 suggest_category 的 None / 非 str 守卫
+        if not isinstance(content, str) or not content.strip():
+            return []
         content_lower = content.lower()
         tags = []
 

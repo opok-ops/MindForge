@@ -3,6 +3,32 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.19] - 2026-12-20
+
+daemon 错误契约修复版：daemon 协议对抗探测挖出 1 处内部异常
+类型泄漏并清偿。daemon add 在 facade 校验之前调用
+`taxonomy.suggest_category(content)`，`content=None` 时裸
+`AttributeError: 'NoneType' object has no attribute 'lower'`
+直接进了协议错误——客户端看到的是内部异常堆栈细节而非契约错误。
+
+- **categorizer None / 非 str 守卫（错误契约，中）**：
+  `suggest_category` 对非 str / 空白内容回退 `"general"`，
+  `suggest_tags` 同样回退 `[]`。daemon add `content=None` 现在
+  返回 facade 的可读契约错误 `ValueError: content 必须是 str
+  类型`，空串 / 空白返回 `ValueError: content 不能为空`——
+  内部异常类型（AttributeError）不再泄漏进协议错误。
+- daemon 协议对抗探测（通过，不加防护）：坏 JSON、空行、缺
+  method、未知命令、2MB 单行——全部有界错误响应、进程存活、
+  exit 0；`content` 超 1,000,000 字符有界 `ValueError`。
+- CRLF 内容经 daemon add 存库保真（`\r\n` 原样保留），
+  daemon search / adaptive-search 命中。
+- 新增 4 项回归契约（tests/test_v6919_daemon_error_contract.py：
+  categorizer 守卫 2 项 + daemon 错误契约 2 项），测试数
+  1971 → **1975**；全量 **1975** 项通过（1972 passed /
+  3 skipped）。
+- 诚实边界：纯修复版，未重跑 LoCoMo 判分（LLM API 欠费），
+  最新判分仍为 v6.9.11 的 75.78%（refuse-retry 折算 77.14%）。
+
 ## [6.9.18] - 2026-12-19
 
 对抗性探测版：12 类边界输入实测打在文件工作区与 REST 面上，

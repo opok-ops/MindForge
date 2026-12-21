@@ -3,6 +3,38 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.22] - 2026-12-21
+
+一行命令体验入口收口：README 首屏「接入前后对比」GIF + Docker 用法
+注释 + 首屏数字纠偏。核心体验本身（`MindForge demo`，约 2 秒跨进程
+召回）为 v6.7.10 已落地能力，本版补齐对比叙事与契约。
+
+- **README 首屏「接入前后对比」GIF**：`docs/assets/before_after.gif`
+  （389 KB，90 帧，生成脚本 `scripts/make_before_after_gif.py`
+  入库可复现）。BEFORE——普通 LLM 跨会话翻脸不认人；AFTER——
+  MindForge 教一句话、进程退出、新进程依然召回。真实性契约与
+  demo.gif 同款：AFTER 每一行都来自真实 subprocess 运行的 CLI
+  stdout（两次调用即两个独立进程），BEFORE 是模拟画面且帧内标题与
+  alt 文本均显式标注 simulated——不冒充真实记录。
+- **一行命令入口如实记录**：`pip install mindforge-memory &&
+  MindForge demo` 既有可用（v6.7.10），README 首屏 GIF 之外原
+  demo.gif 保留在 60 秒验证区。
+- **Docker 入口（部分暂缓，如实记录）**：Dockerfile 具备 demo 一行
+  命令用法（`docker run --rm --entrypoint MindForge <image> demo`，
+  一次性临时库不落卷）；ghcr.io 自动发布工作流因 PAT 缺 workflow
+  scope 无法推送（与 CI Ruff lint 步骤同批），workflow 内容已存档
+  待 12.25 Classic PAT 上线。README 在镜像实际发布前不宣称 docker
+  命令可用。
+- **README 首屏数字纠偏**：中英 README 硬实力条「1,895 tests」为
+  v6.9.10 时代陈旧口径，修正为当前实收 2,002（docs guard 只护官网
+  五处，README 口径本轮一并人工对齐）。
+- 新增 4 项契约（tests/test_v6922_demo_entry.py：GIF 入库与体积
+  上限（>100KB / <5MB）、多帧、双语 README 首屏引用 + simulated
+  标注、生成脚本真实性契约），测试数 1998 → **2002**；全量
+  **2002** 项通过（1998 passed / 4 skipped）。
+- 诚实边界：本版未重跑 LoCoMo 判分（LLM API 欠费），最新判分仍为
+  v6.9.11 的 75.78%（refuse-retry 折算 77.14%）。
+
 ## [6.9.21] - 2026-12-21
 
 外部双评估修复包（安全 A- 清单 M-2…M-5/L-2/L-4 + 质量 3.5 快赢项）：

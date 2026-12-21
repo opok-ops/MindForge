@@ -4,9 +4,9 @@
 
 **Lifelong memory for AI agents, in one local file.** Close your agent tonight — tomorrow it still knows your name, your preferences, your project. Encrypted at rest, millisecond recall, no cloud account.
 
-**Hard numbers, not download counts:** 2,002 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+**Hard numbers, not download counts:** 2,020 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.9.22: no team, no funding, 2,002 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.9.23: no team, no funding, 2,020 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 
@@ -16,7 +16,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.22-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.23-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -47,6 +47,26 @@ Still remembered. One local file · no cloud · two separate processes.
 ```
 
 If that line prints, cross-session memory works on your machine. ~2 s, no API key, no cloud account.
+
+### Memory Portability — your memories follow you, across tools and platforms
+
+Your memories are your data; they shouldn't be locked inside one product's servers. Import what other AIs already know about you, then take it anywhere:
+
+```bash
+# ChatGPT: Settings → Data Controls → Export data (you get a ZIP — feed it in directly)
+MindForge import-chat ~/Downloads/chatgpt_export.zip
+
+# Claude: Settings → Privacy → Export data (same story)
+MindForge import-chat claude_export.zip
+
+# Preview first, write nothing:
+MindForge import-chat chatgpt_export.zip --dry-run
+
+# Take it back out anytime — open formats, re-importable:
+MindForge export-md memories.md && MindForge export-obsidian vault/
+```
+
+Auto-detects the platform, keeps first-person profile facts as HIGH-importance memories, drops assistant chatter and prompt-injection noise, tags every memory with its source. Full story: [docs/MEMORY_PORTABILITY.md](docs/MEMORY_PORTABILITY.md).
 
 ---
 
@@ -251,7 +271,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│           MindForge v6.9.22            │
+│           MindForge v6.9.23            │
 │  Cognitive Layer  Personality · KnowledgeGraph       │
 │                   MemoryEvolution · FederatedMemory  │
 ├──────────────────────────────────────────────────────┤

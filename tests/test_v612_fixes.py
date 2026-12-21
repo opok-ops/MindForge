@@ -548,12 +548,16 @@ class TestExportSizeGuard(_MfCase):
             importer.MAX_EXPORT_SIZE = old
 
     def test_cli_checks_size_before_parsing(self):
-        """CLI 必须在读文件之前拦截，否则护栏形同虚设。"""
+        """CLI 必须在读文件之前拦截，否则护栏形同虚设。
+
+        v6.9.23：解析入口从 json.load(f) 换为 load_export_file(path)
+        （ZIP 直吃），体积护栏仍必须在解析之前执行。
+        """
         from mindforge.cli import main as cli_main
         src = inspect.getsource(cli_main.cmd_import_chat)
         self.assertIn("export_size_error(os.path.getsize", src)
         self.assertLess(src.index("export_size_error"),
-                        src.index("json.load(f)"))
+                        src.index("load_export_file(path)"))
 
 
 # ---------------------------------------------------------------------------
@@ -662,8 +666,8 @@ class TestVersionConsistency(unittest.TestCase):
     def test_version_is_612(self):
         from mindforge.core.version import VERSION_INFO, __version__
         # v6.1.3：版本钉值随发版推进更新（历史方法名保留）
-        self.assertEqual(__version__, "6.9.22")
-        self.assertEqual(VERSION_INFO, (6, 9, 22))
+        self.assertEqual(__version__, "6.9.23")
+        self.assertEqual(VERSION_INFO, (6, 9, 23))
 
     def test_json_round_trip_safety_of_preview(self):
         """save_evolution 的预览序列化不得抛（不可 json 化的对象走 str 兜底）。"""

@@ -122,7 +122,7 @@ def main() -> None:
 
     scenes = [
         {   # BEFORE 1：模拟 · Day 1
-            "title": "generic LLM chat · Day 1 · (simulated)",
+            "title": "Cursor / any LLM chat · Day 1 · (simulated)",
             "caption": "BEFORE · plain LLM: nothing persists (simulated)",
             "lines": [
                 ("You: Remember this: my project is Helix,", CMD),
@@ -133,7 +133,7 @@ def main() -> None:
             "type_prefix": "You: ",
         },
         {   # BEFORE 2：模拟 · Day 15 翻脸不认人
-            "title": "generic LLM chat · Day 15 · new session · (simulated)",
+            "title": "Cursor / any LLM chat · Day 15 · new session · (simulated)",
             "caption": "15 days later, brand-new session",
             "lines": [
                 ("You: What's my project called again?", CMD),

@@ -18,9 +18,11 @@ MindForge v6.0.0 功能 1：一键导入记忆（ChatGPT / Claude 对话记录�
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -52,6 +54,10 @@ def detect_platform(data: Any) -> str:
     - ChatGPT: 顶层含 mapping 字段（conversation_id -> node 树），
       或含 conversations 且每个会话含 mapping
     - Claude: 顶层含 accounts，每个账号含 conversations（列表式）
+    - v6.9.23（记忆可携带权）：官方导出的 conversations.json 是**顶层数组**
+      ——ChatGPT 为会话列表（每项含 mapping），Claude 为会话列表（每项含
+      chat_messages）。此前只认包裹变体，真实导出直接报「未识别」，现在
+      补齐顶层列表嗅探。
     """
     if isinstance(data, dict):
         if isinstance(data.get("mapping"), dict):
@@ -65,6 +71,13 @@ def detect_platform(data: Any) -> str:
             return PLATFORM_CHATGPT
         if isinstance(data.get("accounts"), dict):
             return PLATFORM_CLAUDE
+    if isinstance(data, list) and data:
+        first = data[0]
+        if isinstance(first, dict):
+            if isinstance(first.get("mapping"), dict):
+                return PLATFORM_CHATGPT
+            if isinstance(first.get("chat_messages"), list):
+                return PLATFORM_CLAUDE
     return PLATFORM_UNKNOWN
 
 
@@ -159,82 +172,105 @@ def _extract_text_from_part(part: Any) -> str:
     return ""
 
 
-def parse_chatgpt_export(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+def parse_chatgpt_export(data: Any) -> List[Dict[str, Any]]:
     """解析 ChatGPT 导出（mapping 树）为统一消息列表。
+
+    接受两种口径：单个会话 dict（含 mapping，v6.0.0 起），或官方导出的
+    **顶层数组**（v6.9.23 起，每项为含 mapping 的会话）。
 
     返回 [{"role","text","ts"}]，按会话时间排序。
     """
     messages: List[Dict[str, Any]] = []
-    mapping = data.get("mapping")
-    if not isinstance(mapping, dict):
+    if isinstance(data, list):
+        convs = [c for c in data if isinstance(c, dict)]
+    elif isinstance(data, dict):
+        convs = [data]
+    else:
         return messages
 
-    for _node_id, node in mapping.items():
-        if not isinstance(node, dict):
+    for conv in convs:
+        mapping = conv.get("mapping")
+        if not isinstance(mapping, dict):
             continue
-        msg = node.get("message")
-        if not isinstance(msg, dict):
-            continue
-        role = msg.get("author", {}).get("role", "")
-        if role not in ("user", "assistant"):
-            continue
-        text = _extract_text_from_part(msg)
-        if not text.strip():
-            continue
-        ts = msg.get("create_time") or 0.0
-        try:
-            ts = float(ts)
-        except (TypeError, ValueError):
-            ts = 0.0
-        messages.append({"role": role, "text": text, "ts": ts})
+
+        for _node_id, node in mapping.items():
+            if not isinstance(node, dict):
+                continue
+            msg = node.get("message")
+            if not isinstance(msg, dict):
+                continue
+            role = msg.get("author", {}).get("role", "")
+            if role not in ("user", "assistant"):
+                continue
+            text = _extract_text_from_part(msg)
+            if not text.strip():
+                continue
+            ts = msg.get("create_time") or 0.0
+            try:
+                ts = float(ts)
+            except (TypeError, ValueError):
+                ts = 0.0
+            messages.append({"role": role, "text": text, "ts": ts})
 
     messages.sort(key=lambda m: m["ts"])
     return messages
 
 
-def parse_claude_export(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+def parse_claude_export(data: Any) -> List[Dict[str, Any]]:
     """解析 Claude 导出（accounts.conversations，列表式 chat_messages）。
+
+    接受三种口径（v6.9.23 补齐顶层数组）：accounts 包裹 dict（v6.0.0 起）、
+    顶层含 conversations 的 dict 变体、官方导出的**顶层数组**（每项为含
+    chat_messages 的会话）。
 
     返回统一消息列表。
     """
     messages: List[Dict[str, Any]] = []
-    accounts = data.get("accounts")
-    if not isinstance(accounts, dict):
-        return messages
-    for _acct, acct_data in accounts.items():
-        if not isinstance(acct_data, dict):
-            continue
-        convs = acct_data.get("conversations")
-        # Claude 导出：conversations 可能是列表，也可能是 {会话id: 会话} 映射
-        if isinstance(convs, dict):
-            conv_iter = convs.values()
-        elif isinstance(convs, list):
-            conv_iter = convs
+    if isinstance(data, list):
+        conv_iter = [c for c in data if isinstance(c, dict)]
+    elif isinstance(data, dict):
+        if isinstance(data.get("accounts"), dict):
+            accounts = data.get("accounts")
+            conv_iter = []
+            for _acct, acct_data in accounts.items():
+                if not isinstance(acct_data, dict):
+                    continue
+                convs = acct_data.get("conversations")
+                # Claude 导出：conversations 可能是列表，也可能是 {会话id: 会话} 映射
+                if isinstance(convs, dict):
+                    conv_iter.extend(convs.values())
+                elif isinstance(convs, list):
+                    conv_iter.extend(convs)
+        elif isinstance(data.get("conversations"), (list, dict)):
+            convs = data.get("conversations")
+            conv_iter = list(convs.values()) if isinstance(convs, dict) else list(convs)
         else:
+            return messages
+    else:
+        return messages
+    for conv in conv_iter:
+        if not isinstance(conv, dict):
             continue
-        for conv in conv_iter:
-            if not isinstance(conv, dict):
+        chat = conv.get("chat_messages")
+        if not isinstance(chat, list):
+            continue
+        for m in chat:
+            if not isinstance(m, dict):
                 continue
-            chat = conv.get("chat_messages")
-            if not isinstance(chat, list):
+            role = m.get("sender") or m.get("role") or ""
+            # Claude 导出用 human/assistant；统一为 user/assistant
+            role = {"human": "user", "assistant": "assistant"}.get(role, role)
+            if role not in ("user", "assistant"):
                 continue
-            for m in chat:
-                if not isinstance(m, dict):
-                    continue
-                role = m.get("sender") or m.get("role") or ""
-                # Claude 导出用 human/assistant；统一为 user/assistant
-                role = {"human": "user", "assistant": "assistant"}.get(role, role)
-                if role not in ("user", "assistant"):
-                    continue
-                text = m.get("text") or m.get("content") or ""
-                if not isinstance(text, str) or not text.strip():
-                    continue
-                ts = m.get("timestamp") or m.get("created_at") or 0.0
-                try:
-                    ts = float(ts)
-                except (TypeError, ValueError):
-                    ts = 0.0
-                messages.append({"role": role, "text": text, "ts": ts})
+            text = m.get("text") or m.get("content") or ""
+            if not isinstance(text, str) or not text.strip():
+                continue
+            ts = m.get("timestamp") or m.get("created_at") or 0.0
+            try:
+                ts = float(ts)
+            except (TypeError, ValueError):
+                ts = 0.0
+            messages.append({"role": role, "text": text, "ts": ts})
     messages.sort(key=lambda m: m["ts"])
     return messages
 
@@ -312,6 +348,58 @@ def export_size_error(size_bytes: int) -> Optional[str]:
             % (size_bytes // (1024 * 1024), MAX_EXPORT_SIZE // (1024 * 1024))
         )
     return None
+
+
+def load_export_file(path_str: str) -> Any:
+    """读取导出文件：JSON 直接解析；ZIP 自动挑出其中的对话 JSON（v6.9.23）。
+
+    记忆可携带权缺口：ChatGPT / Claude 官方「导出数据」给的是 **ZIP 压缩包**
+    （内含 conversations.json），此前 import-chat 只吃 JSON，用户必须先手动
+    解压。现在：
+    - .zip：在 ZIP 成员中按文件名优先级取 `conversations.json`（两大平台
+      官方导出同名），找不到则取最大的 .json 成员；
+    - 全程内存读取（ZipFile.open），不解压到磁盘、无落盘路径风险；
+    - 护栏：单个成员声明解压体积 > MAX_EXPORT_SIZE 直接跳过；带绝对路径或
+      `..` 成员的 .json 跳过（zip-slip 防护）；所有候选都不可读时抛
+      ValueError（中文文案，CLI 直接展示）。
+    """
+    path = Path(path_str)
+    if path.suffix.lower() != ".zip":
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    import zipfile
+    with zipfile.ZipFile(path) as zf:
+        members = []
+        for info in zf.infolist():
+            name = info.filename
+            if not name.lower().endswith(".json"):
+                continue
+            if name.startswith("/") or ".." in Path(name).parts:
+                continue  # zip-slip：路径逃逸成员不读
+            if info.file_size > MAX_EXPORT_SIZE:
+                continue  # 解压炸弹护栏：声明体积超限的成员不读
+            members.append(info)
+        if not members:
+            raise ValueError("ZIP 内未找到可解析的 .json 导出文件")
+        target = None
+        for info in members:  # 官方导出命名优先：conversations.json
+            if Path(info.filename).name.lower() == "conversations.json":
+                target = info
+                break
+        if target is None:
+            target = max(members, key=lambda i: i.file_size)
+        with zf.open(target) as f:
+            raw = f.read(MAX_EXPORT_SIZE + 1)
+        if len(raw) > MAX_EXPORT_SIZE:
+            raise ValueError(
+                "ZIP 内导出文件超过 %d MB 上限（MAX_EXPORT_SIZE），已拒绝解析"
+                % (MAX_EXPORT_SIZE // (1024 * 1024)))
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as e:
+            raise ValueError(
+                f"ZIP 内 {target.filename} 不是合法 JSON 导出文件: {e}") from e
 
 
 def import_chat_history(mf, data: Any, dry_run: bool = False,

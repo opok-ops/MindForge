@@ -3,6 +3,48 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.23] - 2026-12-21
+
+🎯 记忆可携带权（Memory Portability）：让用户把在 ChatGPT / Claude 等
+平台上的记忆带回 MindForge，跨工具跨平台带着记忆走。本版是导入面的
+**缺口收口**（导入面 v6.0.0 起已有平台嗅探 / 噪音过滤 / dry-run /
+200MB 护栏），不是绿地新功能。
+
+- **官方导出 ZIP 直吃**：ChatGPT / Claude「导出数据」是 ZIP 压缩包，
+  此前 `import-chat` 只认 `.json`（`_ALLOWED_IMPORT_EXTS` 白名单），
+  用户必须手动解压。新增 `importer.load_export_file`：JSON 直读；
+  ZIP 在内存中解析（ZipFile.open），优先挑 `conversations.json`，
+  其余 JSON 成员按体积兜底；zip-slip 成员（`/` 前缀或 `..` 组件）
+  跳过、单成员体积超 `MAX_EXPORT_SIZE` 拒绝、无 JSON 成员报中文
+  错误。CLI 白名单补 `.zip`，其余导入命令不受影响。
+- **官方口径顶层数组解析**：真实导出的 `conversations.json` 是顶层
+  数组（ChatGPT 每项含 `mapping`、Claude 每项含 `chat_messages`），
+  此前 `detect_platform` 只认 accounts / conversations 包裹变体，
+  真实导出直接报「未识别到有效对话」。现在顶层数组可嗅探平台，
+  `parse_chatgpt_export` / `parse_claude_export` 接受 dict 或 list，
+  多会话全量解析（此前只解析最后一个会话口径为测试 fixture 习惯，
+  非官方口径）。
+- **体积护栏位置契约同步**：v6.1.2 契约「CLI 必须在解析前拦截体积」
+  的锚点从 `json.load(f)` 改为 `load_export_file(path)`——护栏语义
+  不变（`export_size_error(os.path.getsize(...))` 仍在解析前执行），
+  只是解析入口换成 ZIP 感知版本。
+- **README 双语新增「记忆可携带权」小节**：ZIP 导入命令、dry-run、
+  export-md / export-obsidian 带走命令，链接
+  `docs/MEMORY_PORTABILITY.md`（含诚实边界：导入的是用户消息画像
+  记忆，非逐条聊天记录复刻；gdpr-erase 仍可整体带走）。
+- **首屏对比 GIF 打磨**：chrome 标题改为「Cursor / any LLM chat ·
+  Day N · (simulated)」（B 帧 Cursor 编辑器场景），AFTER 仍为真实
+  subprocess CLI stdout（stderr 丢弃、--json 模式），`simulated`
+  标注与 alt 文本保留。
+- 新增 18 项契约（tests/test_v6923_portability.py：顶层数组检测/
+  解析、ZIP 优先成员/兜底/zip-slip/炸弹护栏、`_safe_import_path`
+  放行 .zip、dry-run 不落库、真实导入后 user_preference 标签可召回、
+  可携带权文档与双语 README 引用）。
+- **全量 2020 项通过**（pytest 2020 collected：2016 passed / 4
+  skipped，以 CI 输出为准）。诚实边界：本版未重跑
+  LoCoMo 判分（LLM API 欠费），最新判分仍为 75.78%（refuse-retry
+  折算 77.14%）。
+
 ## [6.9.22] - 2026-12-21
 
 一行命令体验入口收口：README 首屏「接入前后对比」GIF + Docker 用法

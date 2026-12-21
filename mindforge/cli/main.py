@@ -352,12 +352,16 @@ def _safe_export_path(output_path, default_name, ext):
     return _validate_path(os.fspath(out), allowed_exts={ext})
 
 
-def _safe_import_path(input_path, max_size=100 * 1024 * 1024):
+def _safe_import_path(input_path, max_size=100 * 1024 * 1024,
+                      allowed_exts=None):
     """安全处理导入路径（v5.2.7 新增）
 
     Args:
         input_path: 用户指定的输入路径
         max_size: 文件大小上限，默认 100MB
+        allowed_exts: 覆盖扩展名白名单（默认 _ALLOWED_IMPORT_EXTS）。
+            v6.9.23：import-chat 传入含 .zip 的白名单——ChatGPT / Claude
+            官方「导出数据」是 ZIP 包，其余导入命令不受影响。
 
     Returns:
         校验后的 Path 对象
@@ -367,7 +371,7 @@ def _safe_import_path(input_path, max_size=100 * 1024 * 1024):
         must_exist=True,
         allow_symlinks=False,
         max_size=max_size,
-        allowed_exts=_ALLOWED_IMPORT_EXTS,
+        allowed_exts=allowed_exts if allowed_exts is not None else _ALLOWED_IMPORT_EXTS,
     )
 
 
@@ -8003,8 +8007,12 @@ def cmd_import_chat(args):
     path = args.input
     # v6.6.2（F10）修复：接入 _safe_import_path 统一校验（存在性/允许扩展名/
     # 100MB 上限），与其他 6 处导入命令口径一致；此前直接 open 任意路径。
+    # v6.9.23（记忆可携带权）：白名单补 .zip——ChatGPT / Claude 官方导出是
+    # ZIP 包，此前必须手动解压；ZIP 由 importer.load_export_file 在内存中
+    # 挑出 conversations.json（zip-slip / 解压炸弹护栏在模块内）。
     try:
-        path = _safe_import_path(path)
+        path = _safe_import_path(
+            path, allowed_exts=_ALLOWED_IMPORT_EXTS | {".zip"})
     except (ValueError, OSError) as e:
         print(c(f"❌ 导入路径校验失败: {e}", "red"))
         cm.close()
@@ -8022,8 +8030,8 @@ def cmd_import_chat(args):
     except OSError:
         pass  # 取不到文件大小（如特殊路径）时交由下面的 open 报错
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        from mindforge.modules.importer import load_export_file
+        data = load_export_file(path)
     except Exception as e:
         print(c(f"❌ 读取导出文件失败: {e}", "red"))
         cm.close()

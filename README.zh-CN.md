@@ -4,9 +4,9 @@
 
 **AI Agent 的终身记忆库，就在本地一个文件里。** 今晚关掉你的 Agent，明天它还记得你的名字、你的偏好、你的项目。正文静态加密、毫秒级召回、不需要任何云账号。
 
-**硬实力数字，不是下载量：** 2002 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+**硬实力数字，不是下载量：** 2020 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
-> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.22：没有团队，没有融资，2002 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.23：没有团队，没有融资，2020 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨** · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -14,7 +14,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.22-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.23-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -45,6 +45,26 @@ Still remembered. One local file · no cloud · two separate processes.
 ```
 
 看到这行就说明跨会话记忆在你机器上成立。约 2 秒，不需要 API key、不需要云账号。
+
+### 记忆可携带权——跨工具、跨平台，带着你的记忆走
+
+记忆是你生成的数据，不该被锁在某一家产品的服务器里。把其他 AI 已经知道你的事带过来，再随时带走：
+
+```bash
+# ChatGPT：Settings → Data Controls → Export data（拿到 ZIP，直接喂进来，不用解压）
+MindForge import-chat ~/Downloads/chatgpt_export.zip
+
+# Claude：Settings → Privacy → Export data（同理）
+MindForge import-chat claude_export.zip
+
+# 先预览、不写入：
+MindForge import-chat chatgpt_export.zip --dry-run
+
+# 任何时刻带走——开放格式、可再导入：
+MindForge export-md memories.md && MindForge export-obsidian vault/
+```
+
+自动嗅探平台；第一人称画像事实（我叫 X / 我住在 X / 我在学 X）记为 HIGH 重要度；助手寒暄与注入样文本自动过滤；每条记忆带来源标记。完整说明：[docs/MEMORY_PORTABILITY.md](docs/MEMORY_PORTABILITY.md)。
 
 ---
 

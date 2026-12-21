@@ -6,7 +6,7 @@
 
 **Hard numbers, not download counts:** 1,895 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.9.19: no team, no funding, 1,975 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.9.20: no team, no funding, 1,987 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 
@@ -16,7 +16,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.19-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.20-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -59,7 +59,7 @@ Key design decisions:
 - **Local-first.** No cloud dependency. Storage runs on SQLite + FTS5 with WAL, a single file that moves with you.
 - **Structured memory.** Four tiers (sensory, short-term, long-term, permanent) with promotion and decay driven by the Ebbinghaus forgetting curve.
 - **Retrieval quality.** Six complementary retrieval paths fused into one ranked result, instead of a single vector index.
-- **Encryption by default.** AES-256-GCM at rest with scrypt as the default KDF (PBKDF2 retained for historical compatibility); encrypted backups you can export and trust.
+- **Encryption by default.** AES-256-GCM at rest with scrypt as the default KDF (PBKDF2 retained for historical compatibility); encrypted backups you can export and trust. Exact scope: *content* is encrypted — derived indexes (vectors, knowledge-graph entities, audit details) stay plaintext unless `MINDFORGE_ENCRYPT_DERIVED` is enabled; see SECURITY.md.
 - **Open interfaces.** MCP server (90 tools), Python SDK, CLI with shell completion, and a REST API for non-Python consumers.
 
 ## Quick Start
@@ -249,7 +249,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│           MindForge v6.9.19            │
+│           MindForge v6.9.20            │
 │  Cognitive Layer  Personality · KnowledgeGraph       │
 │                   MemoryEvolution · FederatedMemory  │
 ├──────────────────────────────────────────────────────┤

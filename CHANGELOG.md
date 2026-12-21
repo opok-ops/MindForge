@@ -3,6 +3,54 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.20] - 2026-12-21
+
+外部安全审计修复包：6 项发现逐条核实，3 项真问题清偿（KDF 内存
+DoS / 2FA 竞态 / 工作区路径校验），1 项文档缺口补齐，2 项设计权衡
+如实入档。
+
+- **KDF 内存墙乘积封顶（内存 DoS，中）**：scrypt N（≤2^22）与
+  r（∈{1,8}）此前独立放开，最坏组合 128·2^22·8 = 4 GiB——不可信
+  输入（密钥文件/加密头）单次派生即可耗尽内存；原注释
+  「≤4 GiB（r=1 时）」写错（r=1 是 512 MiB，4 GiB 在 r=8）。
+  修复：`KDFParams.from_dict` 增加 `128·N·r ≤ 1 GiB` 乘积累加封顶，
+  单独合法、组合超标的参数同样拒绝；现网全部真实参数（默认
+  N=2^16, r=8 = 64 MiB；历史 PBKDF2 60k/600k）不受影响。
+  旧契约 test_n_upper_bound 同步改用 r=1 测 N 边界。
+- **2FA 竞态加固（中）**：privacy 的 `_verified_2fa_sessions` /
+  `_2fa_fail_counts` / `_2fa_locked_until` 三个内存字典此前无锁
+  （`_grants_lock` 只护 grants），REST 多线程并发验证存在
+  check-then-act 竞争（最坏 fail-count 丢失更新 → 锁定绕过/误锁）。
+  修复：新增 `_2fa_lock`，验证与 TOTP 路径整体持锁原子化。
+  sqlite 异常处理补 guarded rollback（`conn.in_transaction` 才回滚——
+  storage 各写方法自带 commit，正常路径无未决事务，盲目 rollback
+  反而有干扰共享连接的风险，故不采用无守卫回滚）。
+- **工作区路径校验统一 + mirror 抢救收编（低）**：`search()`/
+  `_path_for()`/mirror unlink 此前直接 `root / rel`（rel 来自可编辑
+  的 workspace-map，symlink 场景与 expand 同构）——统一走
+  `_safe_path`（is_relative_to + resolve 双重校验），越界 rel 不再
+  读写工作区外文件。审计指出的「sync 里 rename+content 被 continue
+  跳过」实测不成立（unchanged 分支 continue 前已更新 map）；真实
+  缺口在 mirror：陈旧副本 unlink 前不做内容对比，改名+改内容后直接
+  mirror 会丢失未收编编辑。修复：unlink 前与库内正文对比（与 sync
+  同口径尾随宽容），不一致时先抢救收编进库再清理副本
+  （mirror 返回值新增 `conflicts` 计数）——不丢数据，也不产生
+  同 id 双副本的 sync 排序翻转。
+- **README 加密表述补准确边界（文档）**：加密对象为正文，派生索引
+  （向量/知识图谱实体/审计明细）默认明文、可显式开启
+  `MINDFORGE_ENCRYPT_DERIVED`（与 SECURITY.md v6.7.6 口径对齐）。
+  README 中英双语 + 官网 hero 同步。
+- 设计权衡如实入档（本版不改）：GCM nonce 为随机 12 字节/条
+  （NIST 同 key ~2^32 条上限），计数器 nonce 需崩溃安全的持久计数器，
+  现阶段风险大于收益，先记账方案排 v7.x；blob `salt` 字段仅作 AAD
+  绑定、不参与密钥派生，字段名兼容不改、文档写清。bandit 降 -ll 需
+  先定性 71 项 Medium（bench 评测脚本 urlopen 等），排 v7.1。
+- 新增 11 项回归契约（tests/test_v6920_security_patch.py），测试数
+  1975 → **1987**；全量 **1987** 项通过（1983 passed / 4 skipped，
+  其中 1 项 symlink 契约在无权限环境跳过）。
+- 诚实边界：本版未重跑 LoCoMo 判分（LLM API 欠费），最新判分仍为
+  v6.9.11 的 75.78%（refuse-retry 折算 77.14%）。
+
 ## [6.9.19] - 2026-12-20
 
 daemon 错误契约修复版：daemon 协议对抗探测挖出 1 处内部异常

@@ -114,6 +114,9 @@ class PrivacyEngine:
         # v5.7.3 安全加固：2FA 失败计数与锁定截止时间（仅内存，重启即失效）
         self._2fa_fail_counts: Dict[str, int] = {}
         self._2fa_locked_until: Dict[str, float] = {}
+        # v6.9.20：2FA 会话/计数/锁定三个内存字典的线程锁——此前无锁，
+        # REST 多线程并发验证时 fail-count 存在竞争（最坏锁定绕过/误锁）
+        self._2fa_lock = threading.Lock()
         # v5.8.3：标准 TOTP（RFC 6238）密钥内存缓存（加密落库，见 totp_secrets 表）
         self._totp_secrets: Dict[str, str] = {}
         # v5.4.2 安全修复：持久化 grants 和 2FA tokens 到 SQLite，重启不丢失
@@ -144,6 +147,12 @@ class PrivacyEngine:
             """)
             conn.commit()
         except sqlite3.Error as e:
+            # v6.9.20：guarded rollback（同上）
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except sqlite3.Error:
+                pass
             logger.error("隐私持久化表创建失败: %s", e)
 
     def _load_persisted_data(self):
@@ -174,6 +183,12 @@ class PrivacyEngine:
             for row in token_rows:
                 self._second_factor_token_hashes[row[0]] = row[1]
         except sqlite3.Error as e:
+            # v6.9.20：guarded rollback（同上）
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except sqlite3.Error:
+                pass
             logger.error("隐私持久化数据加载失败: %s", e)
 
     def scan(self, text: str) -> PrivacyScanResult:
@@ -337,6 +352,12 @@ class PrivacyEngine:
             )
             conn.commit()
         except sqlite3.Error as e:
+            # v6.9.20：guarded rollback（同上）
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except sqlite3.Error:
+                pass
             logger.error("授权持久化失败: %s", e)
 
         return grant
@@ -359,6 +380,12 @@ class PrivacyEngine:
             )
             conn.commit()
         except sqlite3.Error as e:
+            # v6.9.20：guarded rollback（同上）
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except sqlite3.Error:
+                pass
             logger.error("撤销授权持久化失败: %s", e)
         return True
 
@@ -392,6 +419,12 @@ class PrivacyEngine:
                 )
                 conn.commit()
             except sqlite3.Error as e:
+                # v6.9.20：guarded rollback（同上）
+                try:
+                    if conn.in_transaction:
+                        conn.rollback()
+                except sqlite3.Error:
+                    pass
                 logger.error("清理过期授权持久化失败: %s", e)
         return removed
 
@@ -438,7 +471,9 @@ class PrivacyEngine:
             return False
         # 检查是否在验证会话有效期内（时间基准为 time.monotonic()）
         # 缺省 0 表示「从未验证」：monotonic() 读数恒远大于窗口，故被正确判为过期。
-        verified_at = self._verified_2fa_sessions.get(actor, 0)
+        # v6.9.20：读 `_verified_2fa_sessions` 同样走 2FA 锁
+        with self._2fa_lock:
+            verified_at = self._verified_2fa_sessions.get(actor, 0)
         if time.monotonic() - verified_at > self._2FA_VERIFY_WINDOW:
             return False
         return True
@@ -479,6 +514,12 @@ class PrivacyEngine:
             )
             conn.commit()
         except sqlite3.Error as e:
+            # v6.9.20：guarded rollback（同上）
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except sqlite3.Error:
+                pass
             logger.error("2FA 令牌持久化失败: %s", e)
         return True
 
@@ -500,34 +541,37 @@ class PrivacyEngine:
             return False
         now = time.monotonic()
         # v5.7.3 安全加固：锁定期内直接拒绝，避免在线穷举验证码
-        locked_until = self._2fa_locked_until.get(actor, 0.0)
-        if now < locked_until:
-            return False
-        token_hash = self._second_factor_token_hashes.get(actor)
-        if not token_hash:
-            return False
-        # 使用 hmac.compare_digest 防止时序攻击（比较 hash 值）
-        code_hash = hashlib.sha256(code.encode()).hexdigest()
-        ok = hmac.compare_digest(token_hash, code_hash)
-        if ok:
-            # 验证通过：清零失败计数，记录会话（time.monotonic，仅存内存，重启即失效）
-            self._2fa_fail_counts.pop(actor, None)
-            self._verified_2fa_sessions[actor] = now
-            return True
+        # v6.9.20：锁定检查 + 会话/计数变更整体持 2FA 锁——check-then-act
+        # 原子化，并发验证不再竞争 fail-count
+        with self._2fa_lock:
+            locked_until = self._2fa_locked_until.get(actor, 0.0)
+            if now < locked_until:
+                return False
+            token_hash = self._second_factor_token_hashes.get(actor)
+            if not token_hash:
+                return False
+            # 使用 hmac.compare_digest 防止时序攻击（比较 hash 值）
+            code_hash = hashlib.sha256(code.encode()).hexdigest()
+            ok = hmac.compare_digest(token_hash, code_hash)
+            if ok:
+                # 验证通过：清零失败计数，记录会话（time.monotonic，仅存内存，重启即失效）
+                self._2fa_fail_counts.pop(actor, None)
+                self._verified_2fa_sessions[actor] = now
+                return True
 
-        # 验证失败：累计计数，达到阈值触发锁定
-        failures = self._2fa_fail_counts.get(actor, 0) + 1
-        self._2fa_fail_counts[actor] = failures
-        if failures >= self._2FA_MAX_FAILURES:
-            self._2fa_locked_until[actor] = now + self._2FA_LOCK_SECONDS
-            self._2fa_fail_counts.pop(actor, None)
-            logger.warning(
-                "2FA 验证连续失败 %d 次，锁定 actor=%s 共 %.0f 秒",
-                failures,
-                actor,
-                self._2FA_LOCK_SECONDS,
-            )
-        return False
+            # 验证失败：累计计数，达到阈值触发锁定
+            failures = self._2fa_fail_counts.get(actor, 0) + 1
+            self._2fa_fail_counts[actor] = failures
+            if failures >= self._2FA_MAX_FAILURES:
+                self._2fa_locked_until[actor] = now + self._2FA_LOCK_SECONDS
+                self._2fa_fail_counts.pop(actor, None)
+                logger.warning(
+                    "2FA 验证连续失败 %d 次，锁定 actor=%s 共 %.0f 秒",
+                    failures,
+                    actor,
+                    self._2FA_LOCK_SECONDS,
+                )
+            return False
 
 
 
@@ -577,6 +621,12 @@ class PrivacyEngine:
                     (actor, json.dumps(blob.to_dict()), time.time()))
                 conn.commit()
             except sqlite3.Error as e:
+                # v6.9.20：guarded rollback（同上）
+                try:
+                    if conn.in_transaction:
+                        conn.rollback()
+                except sqlite3.Error:
+                    pass
                 logger.error("TOTP 密钥持久化失败: %s", e)
         return secret_b32
 
@@ -589,24 +639,28 @@ class PrivacyEngine:
         if not actor or not code:
             return False
         now = time.monotonic()
-        locked_until = self._2fa_locked_until.get(actor, 0.0)
-        if now < locked_until:
-            return False
-        secret = self._totp_secrets.get(actor)
-        if secret is None:
-            secret = self._load_totp_secret(actor)
-            if secret is None:
+        # v6.9.20：同 verify_second_factor_with_code——整体持 2FA 锁，
+        # check-then-act 原子化（_load_totp_secret 的 sqlite 读在锁内，
+        # 快路径无阻塞）
+        with self._2fa_lock:
+            locked_until = self._2fa_locked_until.get(actor, 0.0)
+            if now < locked_until:
                 return False
-        if self._verify_totp(secret, code, window):
-            self._2fa_fail_counts.pop(actor, None)
-            self._verified_2fa_sessions[actor] = now
-            return True
-        failures = self._2fa_fail_counts.get(actor, 0) + 1
-        self._2fa_fail_counts[actor] = failures
-        if failures >= self._2FA_MAX_FAILURES:
-            self._2fa_locked_until[actor] = now + self._2FA_LOCK_SECONDS
-            self._2fa_fail_counts.pop(actor, None)
-        return False
+            secret = self._totp_secrets.get(actor)
+            if secret is None:
+                secret = self._load_totp_secret(actor)
+                if secret is None:
+                    return False
+            if self._verify_totp(secret, code, window):
+                self._2fa_fail_counts.pop(actor, None)
+                self._verified_2fa_sessions[actor] = now
+                return True
+            failures = self._2fa_fail_counts.get(actor, 0) + 1
+            self._2fa_fail_counts[actor] = failures
+            if failures >= self._2FA_MAX_FAILURES:
+                self._2fa_locked_until[actor] = now + self._2FA_LOCK_SECONDS
+                self._2fa_fail_counts.pop(actor, None)
+            return False
 
     @staticmethod
     def _totp_value(secret_b32: str, at_time: float, step: int = 30,

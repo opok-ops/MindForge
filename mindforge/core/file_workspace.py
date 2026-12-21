@@ -19,6 +19,7 @@
 """
 
 import json
+import logging
 import math
 import re
 import time
@@ -26,6 +27,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 # 内部状态目录名（不参与记忆文件扫描）
 _STATE_DIR = ".mindforge"
@@ -334,7 +337,11 @@ class FileWorkspace:
     def _path_for(self, entry) -> Path:
         rel = self._id_map.get(entry.id)
         if rel:
-            return self.root / rel
+            # v6.9.20：map 值经 _safe_path 校验（防越界 rel / 逃逸 symlink
+            # 导致 mirror 写文件写到工作区外）；不合法则走下方默认计算
+            sp = self._safe_path(rel)
+            if sp is not None:
+                return sp
         cat = _slug(getattr(entry, "category", "") or "general", "general")
         title = (entry.content or "").split("\n", 1)[0] or entry.id
         name = f"{_slug(title)}-{entry.id[:8]}.md"
@@ -380,6 +387,28 @@ class FileWorkspace:
             self._read_file(path))
         return body_start, body
 
+    def _safe_path(self, rel: str) -> Optional[Path]:
+        """rel 路径 → root 内绝对路径；越界（../、绝对路径、逃逸 symlink
+        解析后越界）返回 None。
+
+        v6.9.20：与 expand() 的 is_relative_to 校验统一——此前
+        search()/mirror()/_path_for() 直接 ``root / rel``，rel 来自
+        workspace-map（用户可编辑的 JSON）+ symlink 场景与 expand 同构。
+        """
+        if not rel:
+            return None
+        try:
+            p = self.root / rel
+            if not p.is_relative_to(self.root):
+                return None
+            # symlink 解析后仍须在 root 内（workspace 内的符号链接
+            # 指向工作区外文件此前可被 map rel 引用）
+            if not p.resolve().is_relative_to(self.root.resolve()):
+                return None
+        except (ValueError, OSError):
+            return None
+        return p
+
     # ---- 公开操作 ----
 
     def mirror(self) -> Dict[str, int]:
@@ -390,6 +419,7 @@ class FileWorkspace:
         entries = self._all_entries()
         live_ids = {e.id for e in entries}
         written = unchanged = removed = 0
+        conflicts = 0  # v6.9.20：内容不一致被保留的陈旧副本数
         for e in entries:
             p = self._path_for(e)
             rel = str(p.relative_to(self.root)).replace("\\", "/")
@@ -405,8 +435,10 @@ class FileWorkspace:
         for mid, rel in list(self._id_map.items()):
             if mid in live_ids:
                 continue
-            p = self.root / rel
-            if p.exists():
+            # v6.9.20：unlink 同样走 _safe_path——越界 rel 不再删除
+            # 工作区外文件，仅从 map 摘除
+            p = self._safe_path(rel)
+            if p is not None and p.exists():
                 p.unlink()
                 removed += 1
             del self._id_map[mid]
@@ -421,6 +453,37 @@ class FileWorkspace:
                     and rel != self._id_map[fid]:
                 # v6.9.15-bugfix：同 id 的陈旧副本（用户改名/移动文件经
                 # sync 收编后，旧路径文件此前会永久残留）→ 移除
+                # v6.9.20：unlink 前先与库内正文对比（与 sync 同口径的
+                # 尾随宽容）——内容不同说明该副本带未收编的本地编辑
+                # （改名+改内容后直接 mirror）。此时不能直接删（丢数据），
+                # 也不能原样保留（同 id 双副本会让 sync 出现排序翻转）：
+                # 先把编辑正文抢救收编进库，再重写规范文件并清理副本。
+                # conflicts 计数 = 检测到未收编编辑并已抢救收编的数量。
+                live = next((e for e in entries if e.id == fid), None)
+                if live is not None:
+                    meta2, _s2, body2 = parse_frontmatter(
+                        _normalize_lf(self._read_file(p)))
+                    file_body = "\n".join(body2).rstrip("\r\n")
+                    db_body = (live.content or "").replace(
+                        "\r\n", "\n").rstrip("\r\n")
+                    if file_body.rstrip("\r\n") != db_body.rstrip("\r\n"):
+                        rescued = file_body[:_MAX_CONTENT]
+                        self._mf._storage.update_memory(
+                            fid, content=rescued)
+                        self._mf._index.index_memory(
+                            fid, rescued,
+                            metadata={"category": live.category})
+                        conflicts += 1
+                        logger.warning(
+                            "mirror: 工作区文件 %s 与库内记忆 %s 正文不一致"
+                            "（疑似未收编的本地编辑），已抢救收编进库后清理"
+                            "陈旧副本", rel, fid)
+                        live = self._entry_by_id(fid) or live
+                        self._write_file(self._path_for(live),
+                                         _render_memory(live))
+                        p.unlink()
+                        removed += 1
+                        continue
                 p.unlink()
                 removed += 1
                 continue
@@ -429,7 +492,8 @@ class FileWorkspace:
                 removed += 1
         self._save_map()
         return {"written": written, "unchanged": unchanged,
-                "removed": removed, "total": len(entries)}
+                "removed": removed, "conflicts": conflicts,
+                "total": len(entries)}
 
     def sync(self) -> Dict[str, int]:
         """外部编辑 → DB（文件是事实源）。
@@ -639,8 +703,10 @@ class FileWorkspace:
                     end_line=0, snippet=ch.content, score=ch.relevance_score,
                     category=ch.category))
                 continue
-            p = self.root / rel
-            if not p.exists():
+            # v6.9.20：rel 经 _safe_path 校验——越界 rel / 逃逸 symlink
+            # 不再读工作区外文件，与 expand() 的校验口径统一
+            p = self._safe_path(rel)
+            if p is None or not p.exists():
                 refs.append(SnippetRef(
                     memory_id=ch.memory_id, path=rel, start_line=0,
                     end_line=0, snippet=ch.content, score=ch.relevance_score,

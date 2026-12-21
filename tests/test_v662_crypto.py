@@ -89,9 +89,12 @@ class TestKDFParamsAntiDowngrade(unittest.TestCase):
                     {"algorithm": "scrypt", "n": 65536, "r": 8, "p": bad_p})
 
     def test_n_upper_bound(self):
-        """scrypt n 上限 2^22：2^22 可解析，2^22+1 拒绝"""
+        """scrypt n 上限 2^22：2^22 可解析（r=1，512 MiB ≤ 内存墙），
+        2^22+1 拒绝。
+        v6.9.20：N=2^22 + r=8（4 GiB）改由 128·N·r 乘积封顶拒绝，
+        见 tests/test_v6920_security_patch.py::TestKdfMemWall"""
         p = KDFParams.from_dict(
-            {"algorithm": "scrypt", "n": 2 ** 22, "r": 8, "p": 1})
+            {"algorithm": "scrypt", "n": 2 ** 22, "r": 1, "p": 1})
         self.assertEqual(p.n, 2 ** 22)
         with self.assertRaises(SecurityError):
             KDFParams.from_dict(

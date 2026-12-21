@@ -53,8 +53,13 @@ SCRYPT_P_CURRENT = 1
 _KDF_MIN_SCRYPT_N = 4096
 # v6.6.2：KDF 成本上限（防资源耗尽 DoS，见 KDFParams.from_dict）——
 # 密钥文件/密文头是外部可篡改输入，调大成本可造成每次解密内存/CPU DoS
-_KDF_MAX_SCRYPT_N = 2 ** 22            # n 上限：128·N·r 内存墙 ≤ 4 GiB（r=1 时）
+_KDF_MAX_SCRYPT_N = 2 ** 22            # n 上限（r=1 时内存墙 512 MiB）
 _KDF_ALLOWED_SCRYPT_R = (1, 8)         # r 白名单：8=当前默认；1=历史兼容位
+# v6.9.20：内存墙改为 128·N·r 乘积累加封顶（1 GiB）——此前 N 与 r 独立
+# 放开（N≤2^22、r≤8），最坏组合 128·2^22·8 = 4 GiB 可达，乘积封顶后
+# 无论 N/r 怎么组合，单次派生内存上限恒为 1 GiB。现有全部真实数据
+# （默认 N=2^16, r=8 = 64 MiB；历史 60k/600k PBKDF2）均远低于上限。
+_KDF_MAX_SCRYPT_MEM_BYTES = 1 << 30    # 128·N·r ≤ 1 GiB
 _KDF_MAX_SCRYPT_P = 8                  # p 上限：防并行/内存放大 DoS
 _KDF_MAX_PBKDF2_ITERATIONS = 2 ** 21   # PBKDF2 迭代上限：防 CPU DoS
 
@@ -178,6 +183,13 @@ class KDFParams:
                 raise SecurityError(
                     f"scrypt p={p} 超出允许范围 [1, {_KDF_MAX_SCRYPT_P}]，"
                     f"疑似篡改，已拒绝")
+            # v6.9.20：128·N·r 乘积封顶（内存墙 1 GiB）——N 与 r 单独
+            # 合法但组合超标（如 N=2^22 + r=8 = 4 GiB）同样拒绝
+            if 128 * n * r > _KDF_MAX_SCRYPT_MEM_BYTES:
+                raise SecurityError(
+                    f"scrypt 128·N·r={128 * n * r} 超过内存墙上限 "
+                    f"{_KDF_MAX_SCRYPT_MEM_BYTES} 字节（1 GiB），"
+                    f"疑似内存耗尽攻击，已拒绝")
             # scrypt：iterations 承载 N（信息性）；实际派生用 n/r/p
             return cls(
                 algorithm=algorithm,

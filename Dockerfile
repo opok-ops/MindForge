@@ -8,7 +8,7 @@
 #   docker run --rm --entrypoint MindForge <image> demo
 # demo 用一次性临时库，两个独立进程演示「教一句话 → 关掉 → 新进程召回」，
 # 不落任何持久卷。发布镜像的 CI 工作流因 PAT 缺 workflow scope 暂缓，
-# 与 [tool.ruff] CI lint 步骤一同在 12.25 Classic PAT 就绪后上线。
+# 与 [tool.ruff] CI lint 步骤一同在 12.28 Classic PAT 就绪后上线。
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \

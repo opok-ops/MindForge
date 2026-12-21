@@ -4,7 +4,7 @@
 #   pip install -r requirements-dev.txt
 #
 # 说明：固定测试与安全扫描工具的版本，避免数月后 CI 因工具链漂移而意外失败。
-pytest==9.0.3
+pytest==9.2.0
 pytest-cov==6.3.0
 # v6.7.2 hotfix 预备：Windows 3.12 CI 挂死取证——180s 强制 fail 并打印挂点栈
 pytest-timeout==2.4.0

@@ -83,3 +83,15 @@ version = {attr = "mindforge.core.version.__version__"}
 # （pytest 启动时打印 "ignoring pytest config in pyproject.toml"），
 # v6.7.2 引入的 180s 挂死强制 fail 实际一直是装饰。详见 pytest.ini 内说明。
 # 原 v6.7.2 备注：Windows 3.12 CI 疑似测试挂死（Run tests 卡 30+min 无输出）。
+
+# v6.9.21（外部代码质量评估）：仓库此前无 Ruff 配置，lint 一直靠外部临时命令
+# 运行、CI 无 lint 门禁。现在把日常门禁同款选择器固化进仓库配置：
+#   ruff check mindforge tests scripts
+# 选择器与发布前人工电池一致（F=pyflakes, E7/E9=语句与解析级 pycodestyle,
+# W6=已弃用检查, B=bugbear, PLE=pylint 错误级）——刻意不引入全量风格规则，
+# 格式化/全量风格门禁属 v7.x 工程债（见 V7_ROADMAP）。
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["F", "E7", "E9", "W6", "B", "PLE"]

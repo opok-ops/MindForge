@@ -480,16 +480,24 @@ class MemoryPreviewPort(V6Port):
                               actor: str = "", session_id: str = "") -> List[Dict[str, Any]]:
         """列出当前调用者可访问的预览通道。"""
         reg = self._registry_conn()
-        owner_filter = " AND owner = ?" if actor else ""
         params = (actor,) if actor else ()
-        if include_closed:
-            rows = reg.execute(
-                "SELECT * FROM preview_channels WHERE 1=1"
-                + owner_filter + " ORDER BY created_at DESC", params).fetchall()
+        # v6.9.21（外部安全审计 M-2）：改为四条完全静态的 SQL 字面量，
+        # 消除字符串拼接（bandit B608）；owner 值仍走 ? 参数化。
+        if actor:
+            if include_closed:
+                sql = ("SELECT * FROM preview_channels WHERE owner = ? "
+                       "ORDER BY created_at DESC")
+            else:
+                sql = ("SELECT * FROM preview_channels "
+                       "WHERE status = 'open' AND owner = ? "
+                       "ORDER BY created_at DESC")
         else:
-            rows = reg.execute(
-                "SELECT * FROM preview_channels WHERE status = 'open'"
-                + owner_filter + " ORDER BY created_at DESC", params).fetchall()
+            if include_closed:
+                sql = "SELECT * FROM preview_channels ORDER BY created_at DESC"
+            else:
+                sql = ("SELECT * FROM preview_channels "
+                       "WHERE status = 'open' ORDER BY created_at DESC")
+        rows = reg.execute(sql, params).fetchall()
         reg.close()
         result = []
         for r in rows:

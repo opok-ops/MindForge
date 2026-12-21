@@ -16,6 +16,8 @@ pytest-timeout==2.4.0
 # security job 使用未固定安装的 bandit，不受此 pin 影响。
 bandit==1.9.4
 pip-audit==2.10.1
+# v6.9.21：Ruff lint 门禁入 CI（选择器固化在 pyproject.toml [tool.ruff]）
+ruff==0.17.6
 
 # 性能基准与 PDF 报告（benchmarks/）
 psutil==7.2.2

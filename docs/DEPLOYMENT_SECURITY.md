@@ -30,6 +30,8 @@
 - [ ] 数据库文件和密钥文件权限 `600`，属主仅运行用户
 - [ ] 备份文件存储到独立加密卷
 - [ ] 启用 SQLite `audit_log` 表审计，定期运行 `audit-prune` 裁剪，并将审计表纳入备份
+- [ ] Webhook 接收端部署验签：校验 `X-MindForge-Signature`（HMAC-SHA256，见下方「Webhook 接收端义务」）与负载 `timestamp`，拒绝重放
+- [ ] Webhook 仅配置可信地址：MindForge 出站投递已有 SSRF 拦截 + 解析钉住（防 DNS rebinding），但不应把不可信第三方域名配置为接收端
 
 ## 密钥生成建议
 
@@ -90,7 +92,18 @@ curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/memories
 | 本地 CLI 直接操作 | 无需（本地用户已有文件访问权） |
 | REST API 绑定 127.0.0.1 | 默认允许，设 `ALLOW_NOAUTH=0` 则强制 |
 | REST API 绑定 0.0.0.0 | **强制**要求 `MINDFORGE_API_KEY` |
-| MCP stdio 传输 | 当前仅支持 stdio：默认允许（同进程可信），生产环境建议设 `MINDFORGE_MCP_SECRET`，由 secret 保护 initialize 握手 |
+| `MINDFORGE_ALLOW_NOAUTH=1` 无认证模式 | **仅限单用户本地主机**：对本机所有进程开放，不得用于共享主机、不得把端口桥接/转发到网络。跨网络或共享主机部署必须设置 `MINDFORGE_API_KEY` |
+| MCP stdio 传输 | 当前仅支持 stdio：默认允许——信任模型是「能向 stdio 写入的宿主进程可信」。**不得把 stdio 桥接到网络、套接字或转发给不可信进程**；任何网络化/共享主机部署必须设置 `MINDFORGE_MCP_SECRET`，由 secret 保护 initialize 握手 |
+
+## Webhook 接收端义务
+
+MindForge 仅负责**出站签名**（配置了 secret 时，投递头携带
+`X-MindForge-Signature: sha256=<hex>`，对 `body` 做 HMAC-SHA256，负载含
+`timestamp`）。入站验签由接收方负责：
+
+1. 用共享 secret 重算 HMAC-SHA256 并与 `X-MindForge-Signature` 比较（常量时间比较）；
+2. 校验负载 `timestamp` 与本地时钟的偏差在可接受窗口内（如 ±5 分钟），拒绝重放；
+3. 未配置 secret 时 MindForge 不签名——此时接收端不应信任来源，仅应处理可信内网来源的事件。
 
 ## 故障排查
 

@@ -448,7 +448,12 @@ class EncryptionEngine:
             raise SecurityError("解密失败：数据损坏或密钥不正确") from exc
 
     def hash(self, data: str) -> str:
-        """计算数据哈希"""
+        """计算数据哈希（SHA-256，无盐）
+
+        v6.9.21（外部审计 L-2 澄清）：本方法仅用于数据完整性校验与指纹
+        比对（verify_hash 以 hmac.compare_digest 比较），不用于口令/凭据
+        存储——凭据派生必须走 PBKDF2/scrypt（见 KDFParams）。
+        """
         if not isinstance(data, str):
             raise SecurityError("hash() 要求 str 类型输入")
         return hashlib.sha256(data.encode()).hexdigest()
@@ -485,6 +490,10 @@ def _write_key_file(key_path: Path, salt: bytes, kdf_params: KDFParams,
         import stat
         fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
         try:
+            # v6.9.21（外部安全审计 M-3）：os.open 的 mode 位只在文件新建时生效；
+            # 若密钥文件早已存在且权限宽松（如 0o644），截断重写不会收紧原有模式。
+            # fchmod 无条件收紧到 0600，覆盖「文件已存在」场景。
+            os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
             os.write(fd, key_content.encode("utf-8"))
         finally:
             os.close(fd)

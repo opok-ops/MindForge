@@ -2307,6 +2307,21 @@ class StorageEngine:
                                  "needs_review": len(needs_review)})
         return {"reconciled": reconciled, "needs_review": needs_review}
 
+    # v6.9.21（外部安全审计 M-2）：GDPR 报表/导出/擦除允许的表名与排序列白名单。
+    # _count/_all/擦除循环用 f-string 拼 SQL 标识符；当前调用方虽都是硬编码
+    # 字面量，白名单校验保证未来任何调用方传入外部字符串都会被直接拒绝，
+    # 不依赖「现在没有外部输入入口」作为长期防护。
+    _GDPR_TABLES = frozenset({
+        "memories", "memory_versions", "memory_links", "audit_log",
+        "archived_memories", "memory_notes", "review_schedules",
+        "memory_evolutions", "memory_embeddings", "graph_relations",
+        "knowledge_graph", "memory_snapshots", "memory_templates",
+        "drama_series", "drama_scenes", "drama_characters", "drama_lines",
+    })
+    _GDPR_EXPORT_ORDERS = frozenset({
+        "created_at", "changed_at", "timestamp", "archived_at",
+    })
+
     def gdpr_report(self) -> Dict[str, Any]:
         """GDPR 数据合规报告（v5.7.6 新增）
 
@@ -2316,6 +2331,8 @@ class StorageEngine:
         conn = self._get_conn()
 
         def _count(table: str) -> int:
+            if table not in self._GDPR_TABLES:
+                raise ValueError(f"非法 GDPR 统计表名: {table!r}")
             try:
                 return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
             except sqlite3.OperationalError:
@@ -2600,6 +2617,10 @@ class StorageEngine:
         conn = self._get_conn()
 
         def _all(table: str, order: str = "created_at") -> List[Dict[str, Any]]:
+            if table not in self._GDPR_TABLES:
+                raise ValueError(f"非法 GDPR 导出表名: {table!r}")
+            if order not in self._GDPR_EXPORT_ORDERS:
+                raise ValueError(f"非法 GDPR 导出排序列: {order!r}")
             try:
                 rows = conn.execute(f"SELECT * FROM {table} ORDER BY {order}").fetchall()
             except sqlite3.OperationalError:
@@ -2675,6 +2696,8 @@ class StorageEngine:
                       "memory_templates", "drama_series", "drama_scenes",
                       "drama_characters", "drama_lines",
                       "audit_log", "archived_memories", "memories"):
+            if table not in self._GDPR_TABLES:
+                raise ValueError(f"非法 GDPR 擦除表名: {table!r}")
             try:
                 deleted[table] = int(conn.execute(f"DELETE FROM {table}").rowcount)
             except sqlite3.OperationalError as e:

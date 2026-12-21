@@ -3,6 +3,66 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.21] - 2026-12-21
+
+外部双评估修复包（安全 A- 清单 M-2…M-5/L-2/L-4 + 质量 3.5 快赢项）：
+逐条核实后落地 4 项代码修复 + 2 项文档约束 + 1 项工程化补齐，报告
+不实项如实澄清。M-1（工作区路径校验）已由 v6.9.20 `_safe_path` 覆盖。
+
+- **SQL 标识符白名单（M-2，低，潜伏型）**：GDPR 报表/导出/擦除的
+  表名与排序列此前经 f-string 拼接（当前调用方全是硬编码字面量，
+  无外部输入入口——审计同样确认）。修复：新增 `_GDPR_TABLES` /
+  `_GDPR_EXPORT_ORDERS` 白名单，`_count`/`_all`/擦除循环入口对未知
+  标识符直接 `ValueError`，不依赖「现在没有外部输入」作为长期防护；
+  v6 预览通道列表查询改为四条完全静态 SQL 字面量（bandit B608 该
+  两处清零，owner 值仍走参数化）。
+- **已存在密钥文件权限收紧（M-3，低–中）**：`os.open(..., 0o600)`
+  的权限位只在文件新建时生效，已存在的 0o644 密钥文件截断重写后
+  权限不收紧。修复：open 后无条件 `os.fchmod(fd, 0600)`。复查全仓
+  其余 14 处密钥/导出 chmod 路径（mindforge.py ×6、storage.py ×3、
+  cli/main.py ×3 等）均为「写完再 chmod」语义，天然覆盖已存在文件，
+  无同类缺口。
+- **SSRF DNS rebinding TOCTOU 收口（M-4，低）**：SSRF 校验与实际
+  建连之间存在二次解析窗口（校验时公网 IP、连接时重绑定到内网 IP
+  可绕过）。修复：新增 `_validated_addrinfo` + `_ssrf_pinned_delivery`
+  ——域名 URL 解析校验通过后，投递期间让 `socket.getaddrinfo` 对该
+  主机名只返回已校验 IP（requests 与 urllib 两条投递路径统一覆盖，
+  连接层复用同一解析结果）；字面量 IP URL（含 127.1/0x7f000001 等
+  非规范写法）不经过 DNS，无 rebinding 面，直接放行。全局补丁期间
+  以模块级锁串行化（安全不变式不依赖该锁：任何并发场景下返回的
+  都是通过校验的 IP 集合）。
+- **部署边界文档约束（M-5 + L-4）**：`docs/DEPLOYMENT_SECURITY.md`
+  明确 noauth 模式仅限单用户本地主机（不得桥接/转发到网络）、stdio
+  信任模型边界（不得桥接网络/套接字/不可信进程，网络化部署必须配
+  `MINDFORGE_MCP_SECRET`）；新增「Webhook 接收端义务」——接收方必须
+  重算 HMAC 并常量时间比较 `X-MindForge-Signature`、校验负载
+  `timestamp` 防重放；checklist 补「Webhook 仅配置可信地址」。
+  noauth 一次性风险告警日志已存在（此前版本已落地），无需改代码。
+- **hash() 用途澄清（L-2）**：`EncryptionEngine.hash()`（SHA-256 无盐）
+  docstring 明确仅用于完整性校验/指纹比对，凭据派生必须走
+  PBKDF2/scrypt；复核全仓无调用点将其用于凭据。
+- **宽泛异常定性（L-1，本版不改）**：全仓 `except Exception` 约 305 处
+  复核——报告所引「裸 except: 1 处」实为注释文本，无真实裸 except；
+  安全关键路径（解密/2FA/路径守卫/SQL 擦除）失败路径均抛
+  SecurityError/ValueError 或留上下文日志，未发现静默吞错升级为
+  数据损坏的实例。逐点收窄列入 v7.x 工程债（与质量报告 P1 同项）。
+- **Ruff 配置固化 + CI lint 门禁（质量报告快赢）**：仓库此前无 Ruff
+  配置、CI 无 lint 步骤（lint 一直靠外部临时命令）。`[tool.ruff]`
+  入 pyproject.toml（F/E7/E9/W6/B/PLE，与发布电池同款选择器，
+  当前 0 违规），`ruff==0.17.6` 入 requirements-dev.txt，ci.yml
+  静态检查 job 新增 Ruff lint 步骤。
+- **报告不实项澄清（如实记录）**：质量报告「tests/
+  test_v566_encrypted_search.py 为 0 字节空文件」不实（9,244 字节、
+  含用例）；「实测 626 个用例 / 25 个测试文件」与仓库实况（1998
+  collected / 125 文件）不符，疑似基于 PyPI wheel 或部分检出运行；
+  「README 测试数与实测不符」基于其错误口径，不采纳（仓库口径
+  以 CI 实际收集数为准）。L-3（benchmarks/results 约 15 MB 入库）
+  迁出需重写主干历史，属破坏性操作，待维护者决策后另行处理。
+- 新增 11 项回归契约（tests/test_v6921_audit_fix.py），测试数
+  1987 → **1998**；全量 **1998** 项通过（1994 passed / 4 skipped）。
+- 诚实边界：本版未重跑 LoCoMo 判分（LLM API 欠费），最新判分仍为
+  v6.9.11 的 75.78%（refuse-retry 折算 77.14%）。
+
 ## [6.9.20] - 2026-12-21
 
 外部安全审计修复包：6 项发现逐条核实，3 项真问题清偿（KDF 内存

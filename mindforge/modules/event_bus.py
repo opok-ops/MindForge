@@ -35,9 +35,44 @@ import hmac
 import hashlib
 import logging
 import threading
+import contextlib
+import socket
 import urllib.request
 import urllib.error
 from typing import Callable, Optional, List, Dict, Any, Set
+
+# v6.9.21（外部安全审计 M-4）：钉住式投递的全局串行锁（见 _pinned_getaddrinfo）
+_PINNED_DELIVERY_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _pinned_getaddrinfo(hostname: str, entries: list):
+    """在上下文期间把 hostname 的 getaddrinfo 结果钉到已校验条目上。
+
+    v6.9.21（M-4）：SSRF 校验与实际建连之间存在 DNS rebinding TOCTOU——
+    校验阶段解析到公网 IP、连接阶段二次解析到内网 IP 可绕过拦截。此补丁
+    让连接层复用校验阶段的同一解析结果，关闭该窗口；其他主机名的查询
+    原样委托给真实 getaddrinfo。全局补丁期间用模块级锁串行化，避免并发
+    投递的补丁还原竞态（安全不变式不依赖该锁：任何并发场景下返回的都是
+    通过校验的 IP 集合）。
+    """
+    orig = socket.getaddrinfo
+
+    def _pinned(host, port, *args, **kwargs):
+        if host == hostname:
+            # entries 来自对字面量 IP 的 getaddrinfo（端口为 0）；
+            # 以调用方传入的真实端口重建 sockaddr
+            return [(family, type_, proto, "",
+                     (sa[0], port) + sa[2:])
+                    for family, type_, proto, _c, sa in entries]
+        return orig(host, port, *args, **kwargs)
+
+    with _PINNED_DELIVERY_LOCK:
+        socket.getaddrinfo = _pinned
+        try:
+            yield
+        finally:
+            socket.getaddrinfo = orig
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -215,6 +250,54 @@ class EventBus:
                 raise ValueError(
                     f"Webhook URL 解析到受限地址 {ip_str}（host={hostname}）"
                 )
+
+    @classmethod
+    def _validated_addrinfo(cls, hostname: str) -> list:
+        """v6.9.21（M-4）：解析域名、校验全部 IP，返回可复用的 addrinfo 条目。
+
+        与 _validate_no_ssrf 的域名分支同一拦截标准；解析结果固化为
+        getaddrinfo 条目，供 _ssrf_pinned_delivery 在投递期间钉住。
+        """
+        ips = cls._resolve_host_ips(hostname)
+        if not ips:
+            raise ValueError(f"Webhook URL 主机名无法解析: {hostname}")
+        for ip_str in ips:
+            if cls._is_blocked_ip(ip_str):
+                raise ValueError(
+                    f"Webhook URL 解析到受限地址 {ip_str}（host={hostname}）"
+                )
+        entries = []
+        for ip in ips:
+            # 字面量 IP 的 getaddrinfo 不发起 DNS 查询
+            entries.extend(socket.getaddrinfo(ip, None))
+        return entries
+
+    @classmethod
+    def _ssrf_pinned_delivery(cls, url: str):
+        """v6.9.21（M-4）：返回投递用的上下文管理器（防 DNS rebinding TOCTOU）。
+
+        域名 URL：解析并校验后，在上下文期间让 socket.getaddrinfo 对该主机名
+        只返回已校验 IP——连接层复用同一解析结果。字面量 IP URL（含
+        127.1 / 0x7f000001 等非规范写法）不经过 DNS，无 rebinding 面，
+        返回空上下文。残余约束：Webhook 仅应配置可信地址（文档已注明）。
+        """
+        from urllib.parse import urlparse
+        import ipaddress
+        hostname = (urlparse(url).hostname or "")
+        if not hostname:
+            return contextlib.nullcontext()
+        literal = None
+        try:
+            literal = ipaddress.ip_address(hostname)
+        except ValueError:
+            try:
+                literal = ipaddress.ip_address(socket.inet_aton(hostname))
+            except (OSError, ValueError, UnicodeError):
+                literal = None
+        if literal is not None:
+            return contextlib.nullcontext()
+        entries = cls._validated_addrinfo(hostname)
+        return _pinned_getaddrinfo(hostname, entries)
 
     def subscribe(self, event: str, callback: Callable[[Dict[str, Any]], None]) -> None:
         """订阅指定事件
@@ -406,13 +489,15 @@ class EventBus:
                 # （否则公网 URL 可 302 到 169.254.169.254）。
                 self._validate_no_ssrf(config.url)
                 import requests
-                response = requests.post(
-                    config.url,
-                    data=body,
-                    headers=headers,
-                    timeout=timeout,
-                    allow_redirects=False,
-                )
+                # v6.9.21（M-4）：投递期间把域名解析钉在已校验 IP 上
+                with self._ssrf_pinned_delivery(config.url):
+                    response = requests.post(
+                        config.url,
+                        data=body,
+                        headers=headers,
+                        timeout=timeout,
+                        allow_redirects=False,
+                    )
                 status = response.status_code
                 success = 200 <= status < 300
                 self._record_delivery(config.url, payload["event"],
@@ -471,16 +556,18 @@ class EventBus:
                 req = urllib.request.Request(
                     config.url, data=body, headers=headers, method="POST")
                 opener = urllib.request.build_opener(_NoRedirectHandler)
-                with opener.open(req, timeout=timeout) as resp:
-                    status = resp.getcode()
-                    success = 200 <= status < 300
-                    self._record_delivery(config.url, headers.get("X-MindForge-Event", "unknown"),
-                                          status, success, attempt)
-                    if success:
-                        logger.debug("Webhook 投递成功 -> %s (status=%d)",
-                                     config.url, status)
-                        return True
-                    last_error = f"HTTP {status}"
+                # v6.9.21（M-4）：投递期间把域名解析钉在已校验 IP 上
+                with self._ssrf_pinned_delivery(config.url):
+                    with opener.open(req, timeout=timeout) as resp:
+                        status = resp.getcode()
+                        success = 200 <= status < 300
+                        self._record_delivery(config.url, headers.get("X-MindForge-Event", "unknown"),
+                                              status, success, attempt)
+                        if success:
+                            logger.debug("Webhook 投递成功 -> %s (status=%d)",
+                                         config.url, status)
+                            return True
+                        last_error = f"HTTP {status}"
             except urllib.error.HTTPError as e:
                 self._record_delivery(config.url, headers.get("X-MindForge-Event", "unknown"),
                                       e.code, False, attempt)

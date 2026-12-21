@@ -3,6 +3,16 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [Unreleased]
+
+- **L-3 处置（维护者授权「随你」）**：`benchmarks/results/`（约 15 MB 评测
+  原始结果）自本提交起不再随主干入库——HEAD 移除 + `.gitignore` 占位，
+  **不做**历史重写：v6.9.20 及之前的全部证据文件保留在 git 历史中，
+  复核历史判分按对应 tag 检出即可；新结果以 Release 资产或 PR/讨论
+  附件提交。`docs/BENCHMARKS.md` 引用口径同步改写并新增
+  「结果文件存放」说明。仓库卫生类变更，不影响 PyPI 分发内容（结果
+  文件本就不随包分发），无版本号。
+
 ## [6.9.21] - 2026-12-21
 
 外部双评估修复包（安全 A- 清单 M-2…M-5/L-2/L-4 + 质量 3.5 快赢项）：

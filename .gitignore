@@ -54,3 +54,8 @@ mf_v*/
 preview_channels/
 # 发版辅助一次性脚本与其日志（曾误覆盖 CHANGELOG 头部）
 scripts/_*
+# v6.9.21（外部质量评估 L-3）：评测原始结果不再随主干入库（约 15 MB 克隆噪音）。
+# 历史证据保留在 git 历史中（可按 tag 检出复核）；新结果以 Release 资产或
+# PR/讨论附件提交，本目录仅保留 .gitkeep 占位。
+benchmarks/results/*
+!benchmarks/results/.gitkeep

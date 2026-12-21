@@ -59,13 +59,19 @@ MindForge-bench run --backend context_window
 MindForge-bench report out1.json out2.json --out cmp.md
 ```
 
-注（v6.8.1）：官方 harness 此前缺坐标 tags 与时间锚、复现 58.4% 必失真，已对齐全量口径；`--expand-context 2` 为全量同款参数。数据文件不随包分发（`snap-research/locomo` 自备）；历史逐轮结果在 `benchmarks/results/`。
+注（v6.8.1）：官方 harness 此前缺坐标 tags 与时间锚、复现 58.4% 必失真，已对齐全量口径；`--expand-context 2` 为全量同款参数。数据文件不随包分发（`snap-research/locomo` 自备）；历史逐轮结果自 v6.9.21 起不随主干入库（见下方「结果文件存放」），按历史 tag 从 git 历史检出复核。
+
+**结果文件存放（v6.9.21 起）**：为控制克隆体积与供应链噪音（外部质量评估 L-3，`benchmarks/results/` 曾约 15 MB），评测原始结果（逐题 JSONL / coverage.json / PDF 报告）不再随主干入库：
+
+- **历史证据不丢**：v6.9.20 及之前的全部结果文件保留在 git 历史中，复核任一历史判分按对应 tag 检出即可（如 `git checkout v6.9.20 -- benchmarks/results/locomo_ctxwin_w2_pv5_k30_j2_rgate_rinfer_rrescue.jsonl`）；
+- **新结果**：以 GitHub Release 资产或 PR/讨论附件提交，不进主干；
+- **本页引用口径不变**：正文引用的判分数字均对应上述历史结果文件，可按 tag 复算。
 
 **类别勘误（v6.8.1）**：上表 per-category 数字源自 v6.5.12 全量跑分，其类别标签经证据跨 session 与问句形态双重核对确认为 1↔2 写反——真实归位为 **multi-hop 12.1%（34/282）· temporal 40.2%（129/321）**（其余三类不变）。总分不受影响，仅类别归位。
 
 ## 2.5 判官分 75% 可达性：确定性证据召回分析（v6.8.1）
 
-判官分的天花板由「金标证据是否进入上下文」决定——证据不在场的题必然拒答或编造。`benchmarks/locomo_evidence_recall.py` 把这个上限变成无 LLM 可复算的确定性指标（与 58.4% 管道的入库 tags 与 ctx 组装逐行同源；全量 1977 问有证据，ctxwin=2，结果入库 `benchmarks/results/`）：
+判官分的天花板由「金标证据是否进入上下文」决定——证据不在场的题必然拒答或编造。`benchmarks/locomo_evidence_recall.py` 把这个上限变成无 LLM 可复算的确定性指标（与 58.4% 管道的入库 tags 与 ctx 组装逐行同源；全量 1977 问有证据，ctxwin=2，结果文件见下方「结果文件存放」）：
 
 | 类别 | k=5 | k=8 | k=10 | k=15 | k=20 | k=25 | k=30 | 判官实分 | 缺口主因 |
 |---|---|---|---|---|---|---|---|---|---|
@@ -119,7 +125,7 @@ k=20 全证据召回上限（multi-hop 40% / temporal 86%）大部分转化为�
 1. **上下文选择多样性（groupdiv/hybrid）**：把 `locomo_evidence_recall.py` 加上 --strategy 做了无 LLM 全量对比——groupdiv（纯组均衡）把 single-hop 全证据命中从 93% 打到 84%（轮转饿死主 session）；hybrid（60%rank+40%广度）与同 k 纯 topk 打平（multi-hop 26% vs 24%，single-hop 反降）。**同 k 下多样性选择无净收益，multi-hop 的增益只能靠加大 k**。
 2. **答案核验 pass（--verify）**：两版设计都被冒烟证伪——单档核验 conv-26 跑到 21-33%（temporal 换算出的绝对日期永不逐字在场，整批误杀）；三档核验（SUPPORTED/DERIVED/UNSUPPORTED，只降级第三档）仍然 30%。根因是结构性的：陷阱题的近似证据在片段层"看起来支持"，真类目的推算型答案在片段层"看起来不支持"——核验器面对的两种分布无法在片段层面分离。**adversarial 的张力只能靠判分口径解决（如官方双判官），不属系统侧**。
 
-**k=30 收尾（全量判官分，见 `benchmarks/results/locomo_ctxwin_w2_pv5_k30.jsonl`）**：
+**k=30 收尾（全量判官分，证据文件 `locomo_ctxwin_w2_pv5_k30.jsonl`，见下方「结果文件存放」）**：
 
 | 配置 | 总分 | multi-hop | temporal | open-domain | single-hop | adversarial |
 |---|---|---|---|---|---|---|
@@ -299,7 +305,7 @@ j3 重判）：**回收 9 / 反转 0**，两个健康 adversarial 拒答 10→10
 - j2：71.60% → **72.21%**（1,434/1,986，12 回收 / 0 反转）。
 - adversarial 359/446 一分未动（0 反转——推断门在 adversarial 仅
   覆盖 3 问，陷阱防线完整）。
-- 逐题差分证据 `benchmarks/results/rinfer_delta_47q.jsonl`；
+- 逐题差分证据 `rinfer_delta_47q.jsonl`（见下方「结果文件存放」）；
   双层全量产物 `locomo_ctxwin_w2_pv5_k30_j2_rgate_rinfer.jsonl` /
   `locomo_ctxwin_w2_pv5_k30_j3_rgate_rinfer.jsonl`。
 
@@ -366,7 +372,7 @@ preds 原样不动），j2/j3 双层重判该 128 问：
 - j2：72.21% → **73.01%**（1,450/1,986，16 回收 / 0 反转）。
 - adversarial 359/446 位级不变（门控构造性零触碰，陷阱防线完整）。
 - 逐题差分证据
-  `benchmarks/results/locomo_ctxwin_w2_pv5_k30_j2_rgate_rinfer_rrescue_delta128.jsonl`；
+  `locomo_ctxwin_w2_pv5_k30_j2_rgate_rinfer_rrescue_delta128.jsonl`（见下方「结果文件存放」）；
   双层全量产物
   `locomo_ctxwin_w2_pv5_k30_j2_rgate_rinfer_rrescue.jsonl` /
   `locomo_ctxwin_w2_pv5_k30_j3_rgate_rinfer_rrescue.jsonl`。
@@ -457,7 +463,7 @@ mem0 官方公布的 LoCoMo 成绩为 **92.5**（2026-04 发布的 token-efficie
 - <https://mem0.ai/blog/state-of-ai-agent-memory-2026>
 - <https://github.com/mem0ai/memory-benchmarks>
 
-**正确的比法**：`mindforge.bench` 的 `BaseBackend` 协议（add/search）对任何系统开放——把 mem0 OSS、LangChain Memory、Zep 或你自己的实现接进来，同一数据、同一 answerer、同一 judge 跑一遍。我们欢迎任何人提交同口径对比结果（含 MindForge 输掉的），PR 直接进 `benchmarks/results/`。在同口径结果出来之前，本页不写"谁更强"。
+**正确的比法**：`mindforge.bench` 的 `BaseBackend` 协议（add/search）对任何系统开放——把 mem0 OSS、LangChain Memory、Zep 或你自己的实现接进来，同一数据、同一 answerer、同一 judge 跑一遍。我们欢迎任何人提交同口径对比结果（含 MindForge 输掉的），以 Release 资产或 PR/讨论附件提交（结果文件自 v6.9.21 起不随主干入库）。在同口径结果出来之前，本页不写"谁更强"。
 
 ## 4. 规模与检索质量（实测口径见 README）
 
@@ -485,7 +491,7 @@ mem0 官方公布的 LoCoMo 成绩为 **92.5**（2026-04 发布的 token-efficie
 
 ## v6.9.14 历史判分复盘（2026-12-17）
 
-按 qid 对齐 `benchmarks/results/` 下的
+按 qid 对齐历史结果文件（存放位置见下方「结果文件存放」）下的
 `locomo_ctxwin_w2_pv5_k30_j3_rgate_rinfer_rrescue.jsonl` 与
 `judged_v699c_j3.jsonl`，以 9 分为通过线。两边各 1,986 个唯一题号，集合相同。
 前一轮的题面和预测取自同名 j2 文件，题面逐条一致。

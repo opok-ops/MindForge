@@ -33,7 +33,7 @@ except ModuleNotFoundError:  # pragma: no cover
 _PKG_ROOT = Path(core_version.__file__).resolve().parent.parent  # .../mindforge
 _PYPROJECT = _PKG_ROOT.parent / "pyproject.toml"
 
-_EXPECTED_VERSION = "6.9.25"
+_EXPECTED_VERSION = "6.9.26"
 
 
 def _discover_subpackages() -> set[str]:
@@ -83,7 +83,7 @@ class TestVersionTruth(unittest.TestCase):
 
     def test_core_version(self):
         self.assertEqual(core_version.__version__, _EXPECTED_VERSION)
-        self.assertEqual(core_version.VERSION_INFO, (6, 9, 25))
+        self.assertEqual(core_version.VERSION_INFO, (6, 9, 26))
 
 
 try:
@@ -113,7 +113,7 @@ class TestWheelContents(unittest.TestCase):
         self.assertTrue(
             any(n.endswith("dashboard/page3d.py") for n in names),
             "wheel 内缺失 dashboard/page3d.py")
-        # v6.9.25 插件生态随包分发回归：manifest.json 与入口 plugin.py 都
+        # v6.9.26 插件生态随包分发回归：manifest.json 与入口 plugin.py 都
         # 必须进 wheel（package-data 漏配 plugin.py 时，wheel 安装用户加载
         # 内置插件会「入口不存在」，词表注入钩子整体失效——源码安装看不出，
         # 只有真构建才能抓到）。

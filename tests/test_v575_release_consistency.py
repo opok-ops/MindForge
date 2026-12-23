@@ -45,8 +45,8 @@ class TestVersionTruth(unittest.TestCase):
     def test_core_version_matches_release(self):
         # 版本推进时必须一并更新此处的钉值（与 test_v568_fixes 的
         # _EXPECTED_VERSION 同一约定：让「忘记 bump 版本」在测试里显形）。
-        self.assertEqual(core_version.__version__, "6.9.25")
-        self.assertEqual(core_version.VERSION_INFO, (6, 9, 25))
+        self.assertEqual(core_version.__version__, "6.9.26")
+        self.assertEqual(core_version.VERSION_INFO, (6, 9, 26))
 
     def test_pyproject_matches_core_version(self):
         # v5.8.13 起 pyproject 不再写死静态版本：
@@ -251,7 +251,7 @@ class TestReleaseTooling(unittest.TestCase):
             self.assertIn("1600 项测试的完整套件", (root / "README.zh-CN.md").read_text(encoding="utf-8"))
 
     def test_reportlab_pin_respects_python_310_compatibility(self):
-        # v6.9.25 契约改写（原「reportlab 双 pin 3.10/3.11 兼容」）：
+        # v6.9.26 契约改写（原「reportlab 双 pin 3.10/3.11 兼容」）：
         # matplotlib / reportlab 移出 requirements-dev.txt——两者仅
         # benchmarks/generate_report.py 使用（运行时/测试不导入），其
         # 传递依赖 pillow 13.0.0 触发 GHSA-rr9w-vmjp-9cg9 且上游无修复

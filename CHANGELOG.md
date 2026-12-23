@@ -3,6 +3,28 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.26] - 2026-12-23
+
+🔧 wheel 打包热修：补进内置插件入口 `plugin.py`。v6.9.25 是功能版，
+本版是它的发布物修复——PyPI 版本不可变，6.9.25 wheel 保持原样不再
+发布，本版为唯一干净 wheel。
+
+- **问题**：PyPI 6.9.25 wheel 里 `zh-business-pack` 只有 manifest.json、
+  缺入口 `plugin.py`（package-data 只配 `builtin/*/manifest.json`——
+  非包目录里的非模块 .py 不会被 setuptools 自动收录）。后果：pip /
+  wheel 安装用户加载内置插件报「入口 plugin.py 不存在」，词表注入
+  钩子整体失效（有界错误、不崩，core 中文词表不受影响）；源码安装
+  与本地测试完全看不出，只有真构建才能抓到。
+- **修复**：pyproject package-data 补 `builtin/*/plugin.py`；
+  test_v694 的 wheel 内容契约扩展为
+  `test_wheel_contains_dashboard_and_plugins`（真构建钉住 registry /
+  manifest / plugin.py 三件，v6.9.4 F1 dashboard 漏打包同一手法）。
+- **复核**：本地真构建 wheel 三件套齐全；pip-audit 0 漏洞；bandit
+  -lll 0 High；全量测试通过。
+- **全量 2048 项通过**（pytest 2048 collected：2044 passed / 4
+  skipped，以 CI 输出为准）。诚实边界：本版未重跑 LoCoMo 判分
+  （LLM API 欠费），最新判分仍为 75.78%（refuse-retry 折算 77.14%）。
+
 ## [6.9.25] - 2026-12-23
 
 🀄 中文语义检索 + 插件生态 v1：零依赖检索补上中文语义层，生态机制

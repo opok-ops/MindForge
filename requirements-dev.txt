@@ -19,12 +19,13 @@ pip-audit==2.10.1
 # v6.9.21：Ruff lint 门禁入 CI（选择器固化在 pyproject.toml [tool.ruff]）
 ruff==0.17.6
 
-# 性能基准与 PDF 报告（benchmarks/）
+# 性能基准（benchmarks/）
 psutil==7.2.2
-# matplotlib 3.11 要求 Python>=3.11；仅用于生成 PDF 性能报告（benchmarks/），
-# 运行时代码与 tests/ 均不导入。矩阵仍包含 3.10，故保留环境标记，
-# 使 3.10 CI 可正常安装并运行测试；需生成报告时在 Python 3.11+ 环境执行。
-matplotlib==3.11.2; python_version >= "3.11"
-# reportlab 5.1.1 requires Pillow>=13, which drops Python 3.10.
-reportlab==5.1.1; python_version >= "3.11"
-reportlab==5.1.0; python_version < "3.11"
+# v6.9.25：matplotlib / reportlab 移出 CI 依赖锁定文件。
+# 两者仅用于 benchmarks/generate_report.py 生成 PDF 性能报告，
+# 运行时代码与 tests/ 均不导入；而其传递依赖 pillow 13.0.0 触发
+# GHSA-rr9w-vmjp-9cg9（CVE-2026-137940）——上游无修复版发布
+# （PyPI 最新 13.0.0 即 last_affected），会把 pip-audit --strict
+# 打红且无法通过升级解决。需生成报告时手动安装：
+#   pip install "matplotlib; python_version >= '3.11'" reportlab
+# pillow 上游发布修复版后可重新评估是否收回（manual install，不入审计面）。

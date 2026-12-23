@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
 """
+
+v6.9.25：matplotlib / reportlab 不在 requirements-dev.txt（pillow 13.0.0
+触发 GHSA-rr9w-vmjp-9cg9 且上游无修复版，移出 CI 审计面）。跑本脚本前
+手动安装：pip install "matplotlib; python_version >= '3.11'" reportlab
+
 MindForge 全面测试与性能报告 PDF 生成器
 ======================================
 

@@ -24,7 +24,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from packaging.requirements import Requirement
 
 import mindforge.core.version as core_version
 from scripts import release
@@ -252,20 +251,28 @@ class TestReleaseTooling(unittest.TestCase):
             self.assertIn("1600 项测试的完整套件", (root / "README.zh-CN.md").read_text(encoding="utf-8"))
 
     def test_reportlab_pin_respects_python_310_compatibility(self):
-        requirements = [
-            Requirement(line)
-            for line in _read("requirements-dev.txt").splitlines()
+        # v6.9.25 契约改写（原「reportlab 双 pin 3.10/3.11 兼容」）：
+        # matplotlib / reportlab 移出 requirements-dev.txt——两者仅
+        # benchmarks/generate_report.py 使用（运行时/测试不导入），其
+        # 传递依赖 pillow 13.0.0 触发 GHSA-rr9w-vmjp-9cg9 且上游无修复
+        # 版发布，会把 pip-audit --strict 打红且无法升级解决。改为钉
+        # 「报告生成依赖不在审计面」+ 手动安装口径在 requirements-dev
+        # 注释中（pillow 修复版发布后可重新评估收回）。
+        requirements_text = _read("requirements-dev.txt")
+        reportlab_lines = [
+            line for line in requirements_text.splitlines()
             if line.startswith("reportlab==")
         ]
-        for python_version, expected in (("3.10", "==5.1.0"),
-                                         ("3.11", "==5.1.1")):
-            with self.subTest(python_version=python_version):
-                selected = [
-                    str(req.specifier) for req in requirements
-                    if req.marker is None or req.marker.evaluate(
-                        {"python_version": python_version})
-                ]
-                self.assertEqual(selected, [expected])
+        matplotlib_lines = [
+            line for line in requirements_text.splitlines()
+            if line.startswith("matplotlib==")
+        ]
+        self.assertEqual(reportlab_lines, [],
+                         "reportlab 必须移出 CI 依赖锁定文件（pillow 无修复版漏洞）")
+        self.assertEqual(matplotlib_lines, [],
+                         "matplotlib 必须移出 CI 依赖锁定文件（传递依赖 pillow）")
+        self.assertIn("manual install", requirements_text.lower())
+        self.assertIn("GHSA-rr9w-vmjp-9cg9", requirements_text)
 
     def test_preflight_requires_zero_exit_code(self):
         cases = [

@@ -43,6 +43,12 @@ All notable changes to MindForge will be documented in this file.
   CJK 包含匹配、缩写还原、显式关断、manifest 契约、生命周期往返、
   有界隔离、端到端换说法召回、内置插件词表直达检索、CLI JSON
   契约、SDK 文档诚实边界），测试数 2020 → **2048**。
+- **dev 依赖审计面收窄**：matplotlib / reportlab 移出 requirements-dev
+  ——两者仅 benchmarks/generate_report.py 使用（运行时/测试不导入），
+  传递依赖 pillow 13.0.0 触发 GHSA-rr9w-vmjp-9cg9
+  （CVE-2026-137940），上游无修复版发布（PyPI 最新即受影响末版），
+  pip-audit --strict 无法通过升级解决；报告生成改手动安装口径，
+  pillow 出修复版后重新评估。v575 reportlab 双 pin 契约同步改写。
 - **全量 2048 项通过**（pytest 2048 collected：2044 passed / 4
   skipped，以 CI 输出为准）。诚实边界：本版未重跑 LoCoMo 判分
   （LLM API 欠费），最新判分仍为 75.78%（refuse-retry 折算 77.14%）。

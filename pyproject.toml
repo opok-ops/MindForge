@@ -66,6 +66,8 @@ packages = [
     "mindforge.core.migrations",
     # v6.7.6 F8：bench 包此前只声明 console script 未进入 wheel，补入 packages
     "mindforge.bench",
+    # v6.9.25：插件生态包（loader + 内置官方插件 + registry）
+    "mindforge.plugins",
 ]
 py-modules = ["MindForge"]
 
@@ -73,6 +75,8 @@ py-modules = ["MindForge"]
 # 找不到脚本（执行器会 fail-closed 报错，不静默跳过迁移）。
 [tool.setuptools.package-data]
 "mindforge.core.migrations" = ["*.sql"]
+# v6.9.25：插件 manifest / registry JSON 随 wheel 分发
+"mindforge.plugins" = ["builtin/*/manifest.json", "registry.json"]
 
 # 版本号唯一真值：mindforge/core/version.py 的 __version__
 [tool.setuptools.dynamic]

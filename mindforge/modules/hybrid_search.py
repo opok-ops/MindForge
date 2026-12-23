@@ -143,14 +143,37 @@ class QueryExpander:
                  abbr: Optional[Dict[str, str]] = None,
                  hyponyms: Optional[Dict[str, List[str]]] = None,
                  max_rewrites: int = 6,
-                 enable_typo: bool = True):
+                 enable_typo: bool = True,
+                 zh_lexicon: bool = True,
+                 extra_synonyms: Optional[Dict[str, List[str]]] = None,
+                 extra_abbr: Optional[Dict[str, str]] = None):
         self.synonyms: Dict[str, List[str]] = {}
-        for k, vs in (synonyms or DEFAULT_SYNONYMS).items():
+        # v6.9.25: 默认词表合并中文语义包（zh_lexicon）。显式传 synonyms 的
+        # 调用方不受影响——显式词表不再自动并入中文包，交给调用方自行叠加。
+        base = dict(DEFAULT_SYNONYMS)
+        if zh_lexicon:
+            from mindforge.modules.zh_lexicon import ZH_SYNONYMS
+            base.update(ZH_SYNONYMS)
+        for k, vs in (synonyms or base).items():
             self._add_multi(self.synonyms, k, vs)
-        self.abbr = dict(abbr or DEFAULT_ABBR)
+        if abbr is None:
+            merged_abbr = dict(DEFAULT_ABBR)
+            if zh_lexicon:
+                from mindforge.modules.zh_lexicon import ZH_ABBR
+                merged_abbr.update(ZH_ABBR)
+            abbr = merged_abbr
+        self.abbr = dict(abbr)
         self.hyponyms = dict(hyponyms or DEFAULT_HYPONYMS)
+        # v6.9.25: 插件词表注入口（在基础词表之后叠加，双向展开同样生效）
+        if extra_synonyms:
+            for k, vs in extra_synonyms.items():
+                self._add_multi(self.synonyms, k, vs)
+        if extra_abbr:
+            for k, v in extra_abbr.items():
+                self.abbr[k.lower()] = v
         self.max_rewrites = max_rewrites
         self.enable_typo = enable_typo
+        self._zh_enabled = zh_lexicon
 
     @staticmethod
     def _add_multi(d: Dict[str, List[str]], k: str, vs: Iterable[str]) -> None:
@@ -277,6 +300,21 @@ class QueryExpander:
                 for s in self.synonyms[t]:
                     _add(s)
 
+        # 2.5) 中文整词包含匹配（v6.9.25）
+        # 分词袋只切 2/3-gram，≥4 字词条（如「会议纪要」「需求变更」）永远
+        # 匹配不上；改为对原始查询直接做子串包含匹配，与分词解耦。中文词
+        # 均无大小写问题，lower 后比对即可。
+        zh_matches: List[Tuple[str, List[str]]] = []
+        if self._zh_enabled:
+            _q_low = q.lower()
+            for key, syns in self.synonyms.items():
+                if (len(key) >= 2 and re.search(r"[\u4e00-\u9fa5]", key)
+                        and key in _q_low):
+                    zh_matches.append((key, syns))
+            for _key, syns in zh_matches:
+                for s in syns:
+                    _add(s)
+
         # 3) 上位词泛化
         if hyponym:
             for t in tokens:
@@ -311,6 +349,11 @@ class QueryExpander:
                 new_parts = lowered_tokens.copy()
                 new_parts[idx] = self.abbr[lc]
                 rewrites.append("".join(new_parts))
+        # 中文整词替换 rewrite（v6.9.25）：把查询命中的中文词条替换成同义
+        # 表达，让多路融合（search_multi）召回「换了说法写」的记忆。
+        for key, syns in zh_matches[:4]:
+            for s in syns[:2]:
+                rewrites.append(q.replace(key, s, 1))
         # 去重保序 + 截断
         dedup: List[str] = []
         for r in rewrites:

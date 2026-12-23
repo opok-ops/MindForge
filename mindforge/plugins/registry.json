@@ -1,0 +1,24 @@
+{
+  "registry_version": 1,
+  "note": "v1 registry 只做目录检索（随包分发）。远程拉取安装涉及执行远程代码，明确暂不做——先立安全契约再扩生态。安装方式见 docs/PLUGIN_SDK.md。",
+  "plugins": [
+    {
+      "name": "zh-business-pack",
+      "version": "1.0.0",
+      "author": "Memrizon Official",
+      "official": true,
+      "bundled": true,
+      "description": "官方中文业务词包：销售/运营/履约/排班等业务域同义词注入检索扩展",
+      "install": "随包内置，无需安装（builtin）"
+    },
+    {
+      "name": "zh-finance-pack",
+      "version": "0.0.0",
+      "author": "community",
+      "official": false,
+      "bundled": false,
+      "description": "（占位示例）财务域中文词包——用 MindForge plugin create 起步，欢迎按 PLUGIN_SDK 提交",
+      "install": "MindForge plugin create zh-finance-pack"
+    }
+  ]
+}

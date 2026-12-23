@@ -3,6 +3,50 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.25] - 2026-12-23
+
+🀄 中文语义检索 + 插件生态 v1：零依赖检索补上中文语义层，生态机制
+（manifest 契约 / 有界隔离 / 词表注入）立起来，官方首个内置词包插件
+随包分发。版本号跳过 6.9.24。
+
+- **中文语义层（零依赖）**：自研 `modules/zh_lexicon.py`（110 组同义词
+  + 21 条缩写，覆盖会议/协作、决策/汇报、人事/组织、财务/业务、开发/
+  运维、学习/生活/情绪域），并入 `QueryExpander` 默认词表参与查询
+  扩展——检索前把查询映射到同义表达，词面索引（FTS5 trigram /
+  TF-IDF bigram）即可召回「换了说法写」的记忆。
+- **CJK 整词匹配修复**：分词袋只切 2/3-gram，≥4 字词条（会议纪要、
+  需求变更、活动复盘…）此前永远命中不了；expand 改为对原始查询做
+  子串包含匹配，与分词解耦，词条长度不再受限。
+- **诚实数字**：自建 24 条「换说法」中文评测集（24 记忆 + 24 查询，
+  查询词与记忆词刻意不同但在同义组内）hit@3 从 79%（19/24）提到
+  96%（23/24），`scripts/eval_zh_semantic.py` 可复跑。该数字衡量词表
+  对换说法召回的增量，不是通用中文语义理解能力（那是 embeddings
+  后端的事）；评测集由词表反推构造，非公开学术基准。
+- **插件生态 v1**：`mindforge/plugins/`（manifest 契约校验：缺字段 /
+  api_version 不符 / 入口不符拒绝加载；发现只限内置 builtin/ 与用户
+  目录；单插件失败有界隔离，不拖垮检索主路径）；CLI 新增
+  `MindForge plugin list|info|create|install|uninstall|search`；
+  `MINDFORGE_PLUGINS_DIR` 环境变量隔离多实例。钩子面 v1 收窄为
+  词表注入（add_synonym / add_abbr 直达 QueryExpander）与 EventBus
+  事件订阅；门面 `_plugin_expansion_vocab` 懒加载 + 实例内缓存，
+  失败返回空不阻塞检索。
+- **官方首个内置插件 `zh-business-pack`**：25 组业务同义词（销售/
+  运营/履约/排班）+ 8 条业务缩写，随 wheel 分发（pyproject 补
+  packages 与 package-data，打包对账同步），演示词表注入钩子。
+- **安全面（如实告知）**：插件是可信代码、加载即执行、无沙箱
+  （docs/PLUGIN_SDK.md 写明全部边界）；远程安装 v1 不做（registry
+  只做目录检索，拉远程代码执行的风险大于收益）；安装路径过 CLI
+  路径校验体系（防遍历 / symlink），内置插件不可卸载。
+- **README 双语新增「中文语义 + 插件生态」小节**；docs/PLUGIN_SDK.md
+  含诚实边界（可信代码/无沙箱/远程安装不做/钩子面收窄口径）。
+- 新增 28 项契约（tests/test_v6925_zh_plugins.py：词表自检与规模、
+  CJK 包含匹配、缩写还原、显式关断、manifest 契约、生命周期往返、
+  有界隔离、端到端换说法召回、内置插件词表直达检索、CLI JSON
+  契约、SDK 文档诚实边界），测试数 2020 → **2048**。
+- **全量 2048 项通过**（pytest 2048 collected：2044 passed / 4
+  skipped，以 CI 输出为准）。诚实边界：本版未重跑 LoCoMo 判分
+  （LLM API 欠费），最新判分仍为 75.78%（refuse-retry 折算 77.14%）。
+
 ## [6.9.23] - 2026-12-21
 
 🎯 记忆可携带权（Memory Portability）：让用户把在 ChatGPT / Claude 等

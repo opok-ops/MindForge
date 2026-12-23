@@ -4,9 +4,9 @@
 
 **Lifelong memory for AI agents, in one local file.** Close your agent tonight — tomorrow it still knows your name, your preferences, your project. Encrypted at rest, millisecond recall, no cloud account.
 
-**Hard numbers, not download counts:** 2,020 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+**Hard numbers, not download counts:** 2,048 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.9.23: no team, no funding, 2,020 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.9.25: no team, no funding, 2,048 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 
@@ -16,7 +16,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.23-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.25-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -67,6 +67,19 @@ MindForge export-md memories.md && MindForge export-obsidian vault/
 ```
 
 Auto-detects the platform, keeps first-person profile facts as HIGH-importance memories, drops assistant chatter and prompt-injection noise, tags every memory with its source. Full story: [docs/MEMORY_PORTABILITY.md](docs/MEMORY_PORTABILITY.md).
+
+### Chinese semantic search + plugins — say it another way, still found (v6.9.25)
+
+Zero-dependency retrieval now understands "said differently" in Chinese: a built-in 110-group synonym/abbreviation lexicon feeds query expansion (会议↔开会↔例会，生日↔诞辰，KPI↔绩效考核…), so lexical indexes still recall memories written with different wording — hit@3 on a fixed 24-query zh eval set: 79% → 96% (`scripts/eval_zh_semantic.py`, honest scope: lexicon coverage, not embeddings). And the ecosystem layer is open:
+
+```bash
+MindForge plugin list                      # built-in zh-business-pack ships in the box
+MindForge plugin create my-pack            # scaffold → manifest.json + setup(ctx)
+MindForge plugin install ./plugins/my-pack # inject domain synonyms into retrieval
+MindForge plugin search 词包               # browse the bundled registry
+```
+
+Plugins are trusted code (no sandbox — stated plainly in [docs/PLUGIN_SDK.md](docs/PLUGIN_SDK.md)); broken plugins fail bounded and never take search down.
 
 ---
 
@@ -271,7 +284,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│           MindForge v6.9.23            │
+│           MindForge v6.9.25            │
 │  Cognitive Layer  Personality · KnowledgeGraph       │
 │                   MemoryEvolution · FederatedMemory  │
 ├──────────────────────────────────────────────────────┤

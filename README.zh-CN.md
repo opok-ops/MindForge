@@ -4,9 +4,9 @@
 
 **AI Agent 的终身记忆库，就在本地一个文件里。** 今晚关掉你的 Agent，明天它还记得你的名字、你的偏好、你的项目。正文静态加密、毫秒级召回、不需要任何云账号。
 
-**硬实力数字，不是下载量：** 2020 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+**硬实力数字，不是下载量：** 2048 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms** · 单个 **98 MB** SQLite 文件。全部可复现——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
-> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.23：没有团队，没有融资，2020 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.25：没有团队，没有融资，2048 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨** · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -14,7 +14,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.23-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.25-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -65,6 +65,19 @@ MindForge export-md memories.md && MindForge export-obsidian vault/
 ```
 
 自动嗅探平台；第一人称画像事实（我叫 X / 我住在 X / 我在学 X）记为 HIGH 重要度；助手寒暄与注入样文本自动过滤；每条记忆带来源标记。完整说明：[docs/MEMORY_PORTABILITY.md](docs/MEMORY_PORTABILITY.md)。
+
+### 中文语义检索 + 插件生态——换个说法也能召回（v6.9.25）
+
+零依赖检索补上中文语义层：内置 110 组同义词/缩写词表参与查询扩展（会议↔开会↔例会，生日↔诞辰，KPI↔绩效考核……），换说法写的记忆照样召回——自建 24 条中文换说法评测集 hit@3 从 79% 提到 96%（`scripts/eval_zh_semantic.py`，诚实口径：这是词表覆盖的增量，不是语义向量）。生态层同步打开：
+
+```bash
+MindForge plugin list                      # 官方内置 zh-business-pack 业务词包随包分发
+MindForge plugin create my-pack            # 脚手架 → manifest.json + setup(ctx)
+MindForge plugin install ./plugins/my-pack # 把领域同义词注入检索扩展
+MindForge plugin search 词包               # 浏览随包 registry
+```
+
+插件是可信代码（无沙箱，边界如实写在 [docs/PLUGIN_SDK.md](docs/PLUGIN_SDK.md)）；坏插件有界隔离，绝不拖垮检索主路径。
 
 ---
 

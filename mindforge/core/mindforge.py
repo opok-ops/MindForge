@@ -1588,6 +1588,33 @@ class MindForge:
                                  max_results=max_results,
                                  min_relevance=min_relevance, **kwargs)
 
+    def _plugin_expansion_vocab(self):
+        """v6.9.25: 插件词表懒加载（实例内缓存一次）。
+
+        加载内置官方插件（mindforge/plugins/builtin/）与用户插件目录
+        （~/.mindforge/plugins/ 或 MINDFORGE_PLUGINS_DIR），把插件注入的
+        同义词/缩写交给查询扩展器。任何失败有界隔离返回 (None, None)，
+        绝不影响检索主路径；插件 subscribe 的 EventBus 钩子在首次加载
+        时挂上（EventBus 惰性初始化）。
+        """
+        cached = getattr(self, "_plugin_vocab_cache", None)
+        if cached is not None:
+            return cached
+        vocab = (None, None)
+        try:
+            from mindforge.plugins.loader import load_plugins
+            if self._event_bus is None:
+                from mindforge.modules.event_bus import EventBus
+                self._event_bus = EventBus()
+            reg = load_plugins(bus=self._event_bus)
+            syn, ab = reg.expansion_vocab()
+            if syn or ab:
+                vocab = (syn, ab)
+        except Exception as e:  # noqa: BLE001 —— 插件边界，检索优先
+            logger.debug("plugin vocab load failed: %s", e)
+        self._plugin_vocab_cache = vocab
+        return vocab
+
     def search_broad(self, query: str,
                      max_results: int = 10,
                      min_relevance: float = 0.3,
@@ -1614,7 +1641,9 @@ class MindForge:
         rewrites: List[str] = []
         try:
             from mindforge.modules.hybrid_search import QueryExpander
-            exp = QueryExpander().expand(query)
+            _ps, _pa = self._plugin_expansion_vocab()
+            exp = QueryExpander(
+                extra_synonyms=_ps or None, extra_abbr=_pa or None).expand(query)
             rewrites = list(exp.rewrites or [])
             if not rewrites and exp.expanded_terms:
                 rewrites = [f"{query} {t}" for t in exp.expanded_terms[:4]]

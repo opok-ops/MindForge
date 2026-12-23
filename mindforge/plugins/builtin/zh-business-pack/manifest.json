@@ -1,0 +1,8 @@
+{
+  "name": "zh-business-pack",
+  "version": "1.0.0",
+  "api_version": 1,
+  "description": "官方中文业务词包：销售/运营/履约/排班等业务域同义词注入检索扩展（首个官方插件，演示词表注入钩子）",
+  "entry": "plugin.py",
+  "author": "Memrizon Official"
+}

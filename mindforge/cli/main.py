@@ -6352,6 +6352,22 @@ def main(argv=None):
         "--json", action="store_true",
         help="以 JSON 输出（契约稳定，供脚本消费）")
 
+    # v6.9.25 插件生态 v1：plugin list|info|install|uninstall|create|search
+    p_plug = sub.add_parser(
+        "plugin",
+        help="插件生态：词包等扩展的安装与管理（v6.9.25 新增）",
+    )
+    p_plug.add_argument(
+        "action",
+        choices=["list", "info", "install", "uninstall", "create", "search"],
+        help="list=列出插件 | info=详情 | install=安装本地插件目录 | "
+             "uninstall=卸载用户插件 | create=生成脚手架 | search=查 registry",
+    )
+    p_plug.add_argument("name", nargs="?", default="",
+                        help="插件名（info/uninstall/create/search）")
+    p_plug.add_argument("src", nargs="?", default="",
+                        help="插件源目录（install）")
+
     args = parser.parse_args(argv)
 
     # v5.6.5 P2 #18：统一入口默认数据库路径（CLI/MCP 一致）
@@ -7583,6 +7599,148 @@ def cmd_workspace(args):
         cm.close()
 
 
+def cmd_plugin(args):
+    """插件生态 v1（v6.9.25）：list/info/install/uninstall/create/search。
+
+    安全口径：插件是可信代码（加载即执行，无沙箱，见 loader 模块注释）。
+    install 仅接受本地目录且过 _validate_path 白名单；远程安装 v1 不做。
+    """
+    from mindforge.plugins.loader import (
+        create_plugin_scaffold,
+        discover_plugins,
+        install_plugin,
+        load_plugins,
+        uninstall_plugin,
+    )
+
+    action = args.action
+    name = (getattr(args, "name", "") or "").strip()
+
+    if action == "list":
+        found = discover_plugins()
+        if _json_mode:
+            print(json.dumps({
+                "plugins": [{
+                    "source": dp.source,
+                    "name": dp.manifest.name if dp.manifest else None,
+                    "version": dp.manifest.version if dp.manifest else None,
+                    "description": dp.manifest.description if dp.manifest else None,
+                    "dir": str(dp.dir),
+                    "error": dp.error,
+                } for dp in found],
+            }, ensure_ascii=False, indent=2))
+            return 0
+        if not found:
+            print("（未发现任何插件）")
+            return 0
+        for dp in found:
+            label = dp.manifest.name if dp.manifest else dp.dir.name
+            ver = dp.manifest.version if dp.manifest else "?"
+            print(f"[{dp.source}] {label} v{ver}"
+                  + (f" — {dp.manifest.description}" if dp.manifest else ""))
+            if dp.error:
+                print(c(f"    ⚠️ 跳过: {dp.error}", "yellow"))
+        return 0
+
+    if action == "info":
+        if not name:
+            print(c("需要插件名：MindForge plugin info <name>", "yellow"))
+            return 1
+        reg = load_plugins()
+        hit = next((p for p in reg.loaded if p.manifest.name == name), None)
+        if hit is None:
+            for err in reg.errors:
+                if err.startswith(name):
+                    print(c(f"❌ {name} 加载失败: {err}", "red"))
+            print(c(f"未加载插件 {name}（plugin list 查看）", "yellow"))
+            return 1
+        info = {
+            "name": hit.manifest.name,
+            "version": hit.manifest.version,
+            "source": hit.source,
+            "description": hit.manifest.description,
+            "synonym_groups": len(hit.synonyms),
+            "abbr_entries": len(hit.abbr),
+            "event_hooks": len(hit.event_hooks),
+            "logs": hit.logs,
+        }
+        if _json_mode:
+            print(json.dumps(info, ensure_ascii=False, indent=2))
+        else:
+            for k2, v2 in info.items():
+                print(f"   {k2}: {v2}")
+        return 0
+
+    if action == "install":
+        # `plugin install <dir>` 的路径会落在第二个位置参数 name 上
+        # （argparse 顺序填充），name/src 双兜底。
+        src = ((getattr(args, "src", "") or "").strip()
+               or (getattr(args, "name", "") or "").strip())
+        if not src:
+            print(c("需要源目录：MindForge plugin install <dir>", "yellow"))
+            return 1
+        try:
+            validated = _validate_path(src, must_exist=True)
+            dest = install_plugin(validated)
+            print(c(f"✅ 已安装插件到 {dest}", "green"))
+            return 0
+        except (ValueError, OSError) as e:
+            print(c(f"❌ 安装失败: {e}", "red"))
+            return 1
+
+    if action == "uninstall":
+        if not name:
+            print(c("需要插件名：MindForge plugin uninstall <name>", "yellow"))
+            return 1
+        try:
+            target = uninstall_plugin(name)
+            print(c(f"✅ 已卸载 {name}（目录已删除: {target}）", "green"))
+            return 0
+        except (ValueError, OSError) as e:
+            print(c(f"❌ 卸载失败: {e}", "red"))
+            return 1
+
+    if action == "create":
+        if not name:
+            print(c("需要插件名：MindForge plugin create <name>", "yellow"))
+            return 1
+        out_root = Path.cwd() / "plugins"
+        try:
+            dest = create_plugin_scaffold(name, out_root)
+            print(c(f"✅ 脚手架已生成: {dest}", "green"))
+            print("   下一步：改 plugin.py 的 setup(ctx)，"
+                  "然后 MindForge plugin install " + str(dest))
+            return 0
+        except (ValueError, OSError) as e:
+            print(c(f"❌ 创建失败: {e}", "red"))
+            return 1
+
+    # action == "search"
+    reg_path = Path(__file__).resolve().parent.parent / "plugins" / "registry.json"
+    try:
+        registry = json.loads(reg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        print(c(f"❌ registry 读取失败: {e}", "red"))
+        return 1
+    plugins = registry.get("plugins", [])
+    if name:
+        kw = name.lower()
+        plugins = [p for p in plugins
+                   if kw in p.get("name", "").lower()
+                   or kw in p.get("description", "").lower()]
+    if _json_mode:
+        print(json.dumps({"registry_version": registry.get("registry_version"),
+                          "plugins": plugins}, ensure_ascii=False, indent=2))
+        return 0
+    for p in plugins:
+        tag = "官方" if p.get("official") else "社区"
+        print(f"  {p['name']} v{p.get('version', '?')} [{tag}] {p.get('description', '')}")
+        print(f"    安装: {p.get('install', '?')}")
+    if not plugins:
+        print("（registry 中无匹配插件）")
+    return 0
+
+
 def cmd_rerank_search(args):
     """混合检索增强（查询扩展 + Cross-Encoder 风格重排）CLI 入口"""
     cm = _get_memory(args)
@@ -7984,6 +8142,7 @@ def _main_dispatch(args, parser=None):
     "experience": cmd_experience,
         "rerank-search": cmd_rerank_search,
         "workspace": cmd_workspace,
+        "plugin": cmd_plugin,
         "session-focus": cmd_session_focus,
         # v5.4.5 新增向量检索
         "rebuild-embeddings": cmd_rebuild_embeddings,

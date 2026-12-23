@@ -97,7 +97,7 @@ except ImportError:  # pragma: no cover
 class TestWheelContents(unittest.TestCase):
     """实际构建 wheel，断言 dashboard 包进入产物。"""
 
-    def test_wheel_contains_dashboard(self):
+    def test_wheel_contains_dashboard_and_plugins(self):
         import tempfile
         import zipfile
         from build import ProjectBuilder
@@ -113,6 +113,19 @@ class TestWheelContents(unittest.TestCase):
         self.assertTrue(
             any(n.endswith("dashboard/page3d.py") for n in names),
             "wheel 内缺失 dashboard/page3d.py")
+        # v6.9.25 插件生态随包分发回归：manifest.json 与入口 plugin.py 都
+        # 必须进 wheel（package-data 漏配 plugin.py 时，wheel 安装用户加载
+        # 内置插件会「入口不存在」，词表注入钩子整体失效——源码安装看不出，
+        # 只有真构建才能抓到）。
+        self.assertIn("mindforge/plugins/registry.json", names,
+                      "wheel 内缺失 plugins/registry.json")
+        self.assertIn(
+            "mindforge/plugins/builtin/zh-business-pack/manifest.json", names,
+            "wheel 内缺失内置插件 manifest")
+        self.assertIn(
+            "mindforge/plugins/builtin/zh-business-pack/plugin.py", names,
+            "wheel 内缺失内置插件入口 plugin.py（package-data 需含 "
+            "builtin/*/plugin.py）")
 
 
 if __name__ == "__main__":

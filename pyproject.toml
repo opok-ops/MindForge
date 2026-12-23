@@ -75,8 +75,10 @@ py-modules = ["MindForge"]
 # 找不到脚本（执行器会 fail-closed 报错，不静默跳过迁移）。
 [tool.setuptools.package-data]
 "mindforge.core.migrations" = ["*.sql"]
-# v6.9.25：插件 manifest / registry JSON 随 wheel 分发
-"mindforge.plugins" = ["builtin/*/manifest.json", "registry.json"]
+# v6.9.25：插件 manifest / 入口 / registry 随 wheel 分发
+# （builtin/*/plugin.py 漏配时 wheel 安装用户加载内置插件直接失败——
+# 已有 test_wheel_contains_dashboard_and_plugins 真构建回归钉住）
+"mindforge.plugins" = ["builtin/*/manifest.json", "builtin/*/plugin.py", "registry.json"]
 
 # 版本号唯一真值：mindforge/core/version.py 的 __version__
 [tool.setuptools.dynamic]

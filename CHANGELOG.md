@@ -49,6 +49,9 @@ All notable changes to MindForge will be documented in this file.
   （CVE-2026-137940），上游无修复版发布（PyPI 最新即受影响末版），
   pip-audit --strict 无法通过升级解决；报告生成改手动安装口径，
   pillow 出修复版后重新评估。v575 reportlab 双 pin 契约同步改写。
+- **GIF 帧数契约去 PIL 化**：test_v6922 的多帧断言改为纯字节解析
+  （与 PIL n_frames=90 交叉验证一致）——CI 环境不再安装 pillow，
+  契约语义不变。
 - **全量 2048 项通过**（pytest 2048 collected：2044 passed / 4
   skipped，以 CI 输出为准）。诚实边界：本版未重跑 LoCoMo 判分
   （LLM API 欠费），最新判分仍为 75.78%（refuse-retry 折算 77.14%）。

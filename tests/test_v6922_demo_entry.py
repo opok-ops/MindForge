@@ -27,10 +27,42 @@ class TestBeforeAfterGif(unittest.TestCase):
         self.assertLess(size, 5 * 1024 * 1024, "首屏 GIF 不得拖慢仓库克隆（>5MB）")
 
     def test_is_multi_frame_gif(self):
-        from PIL import Image
-        with Image.open(self.gif) as im:
-            self.assertEqual(im.format, "GIF")
-            frames = getattr(im, "n_frames", 1)
+        # v6.9.25：改为纯字节解析数帧。此前用 PIL.Image.n_frames，但
+        # PIL 是 matplotlib/reportlab 的传递依赖——因 pillow 13.0.0 存在
+        # 无修复版漏洞 GHSA-rr9w-vmjp-9cg9，matplotlib/reportlab 已移出
+        # requirements-dev.txt（CI 审计面收窄），CI 环境不再有 PIL。
+        # GIF89a 结构：header(6) + Logical Screen Descriptor(7)，若全局
+        # 调色板存在再加 3*2^N 字节；帧 = Image Descriptor (0x2C) 数量
+        # （Graphics Control Extension 0x21 0xF9 不计入）。
+        with open(self.gif, "rb") as f:
+            data = f.read()
+        self.assertTrue(data[:3] == b"GIF", "必须是 GIF 文件")
+        flags = data[10]
+        pos = 13
+        if flags & 0x80:  # 全局调色板
+            pos += 3 * (2 ** ((flags & 0x07) + 1))
+        frames = 0
+        while pos < len(data):
+            block = data[pos]
+            if block == 0x21:  # extension（GCE / comment / application）
+                pos += 2
+                while pos < len(data) and data[pos] != 0:
+                    pos += data[pos] + 1
+                pos += 1
+            elif block == 0x2C:  # image descriptor → 一帧
+                frames += 1
+                flags2 = data[pos + 9]
+                pos += 10
+                if flags2 & 0x80:  # 局部调色板
+                    pos += 3 * (2 ** ((flags2 & 0x07) + 1))
+                pos += 1  # LZW min code size
+                while pos < len(data) and data[pos] != 0:
+                    pos += data[pos] + 1
+                pos += 1
+            elif block == 0x3B:  # trailer
+                break
+            else:
+                pos += 1
         self.assertGreater(frames, 10, "对比叙事需要多帧动画")
 
     def test_both_readmes_reference_it_up_top(self):

@@ -26,6 +26,8 @@ psutil==7.2.2
 # 运行时代码与 tests/ 均不导入；而其传递依赖 pillow 13.0.0 触发
 # GHSA-rr9w-vmjp-9cg9（CVE-2026-137940）——上游无修复版发布
 # （PyPI 最新 13.0.0 即 last_affected），会把 pip-audit --strict
-# 打红且无法通过升级解决。需生成报告时手动安装：
-#   pip install "matplotlib; python_version >= '3.11'" reportlab
+# 打红且无法通过升级解决。需生成报告 / GIF 时手动安装（manual install，
+# 不入审计面；scripts/make_demo_gif.py、make_before_after_gif.py 需要
+# pillow，benchmarks/generate_report.py 需要 matplotlib + reportlab）：
+#   pip install "matplotlib; python_version >= '3.11'" reportlab pillow
 # pillow 上游发布修复版后可重新评估是否收回（manual install，不入审计面）。

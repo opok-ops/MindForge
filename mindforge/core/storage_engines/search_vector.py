@@ -1243,7 +1243,7 @@ class SearchVectorMixin:
             cand_query += " LIMIT ? OFFSET ?"
             query_params.extend([candidate_limit, safe_offset])
         else:
-            cand_query += " OFFSET ?"
+            cand_query += " LIMIT -1 OFFSET ?"
             query_params.append(safe_offset)
 
         scanned_holder = {"n": 0}

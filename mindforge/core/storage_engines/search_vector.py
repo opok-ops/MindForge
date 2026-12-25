@@ -1112,7 +1112,7 @@ class SearchVectorMixin:
             sql += " LIMIT ? OFFSET ?"
             params.extend([candidate_limit, safe_offset])
         else:
-            sql += " OFFSET ?"
+            sql += " LIMIT -1 OFFSET ?"
             params.append(safe_offset)
 
         cur = conn.execute(sql, params)

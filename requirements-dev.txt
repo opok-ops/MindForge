@@ -31,3 +31,10 @@ psutil==7.2.2
 # pillow，benchmarks/generate_report.py 需要 matplotlib + reportlab）：
 #   pip install "matplotlib; python_version >= '3.11'" reportlab pillow
 # pillow 上游发布修复版后可重新评估是否收回（manual install，不入审计面）。
+
+# v6.9.28：让 tests/test_v694_packaging_dashboard.py 的 wheel 构建内容对账
+# 在本地与 CI 真实执行、不再因缺少 python-build 而 skip；setuptools/wheel 与
+# pyproject.toml [build-system] requires 的 pin 保持一致。
+build==1.6.1
+setuptools==84.2.1
+wheel==0.48.0

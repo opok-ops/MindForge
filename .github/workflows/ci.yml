@@ -118,26 +118,37 @@ jobs:
       - name: Run tests
         run: |
           # F11：覆盖率口径从 core/modules 扩到整个 mindforge 包（含 CLI/MCP/API）。
-          # v6.9.27（O17）：取消 --cov-fail-under=0。本机 Windows 全量实测总覆盖率
-          # 63.27%（21800/34458 语句），保守设为 55（留跨 Python 版本/Linux 平台余量）；
-          # encryption.py 本机实测行覆盖率 88.13%（Linux 无 icacls 分支略低），单独门禁不低于 60。
+          # v6.9.28 Wave 2：本机 Windows 全量实测总覆盖率 79.01%（28004/35443 语句），
+          # 按「实测 - 3.0pp 向下取整」上限 76，取 75 留 4.0pp 跨 Python 版本/Linux 平台余量；
+          # encryption.py 本机实测 93.33%、fusion.py 100%、backup_retention.py 97.14%，
+          # 单独门禁分别不低于 85 / 85 / 85（行覆盖率）。
           python -m pytest tests/ -v --tb=short \
             --cov=mindforge \
             --cov-report=term-missing \
             --cov-report=html:htmlcov \
             --cov-report=json:coverage.json \
-            --cov-fail-under=55
+            --cov-fail-under=75
 
       - name: Encryption coverage gate
         run: |
           python -c "
           import json
           data = json.load(open('coverage.json', encoding='utf-8'))
-          matches = [v for k, v in data['files'].items() if k.replace(chr(92), '/').endswith('mindforge/core/encryption.py')]
+          files = {k.replace(chr(92), '/'): v for k, v in data['files'].items()}
+          matches = [v for k, v in files.items() if k.endswith('mindforge/core/encryption.py')]
           assert len(matches) == 1, 'encryption.py not found in coverage.json'
           pct = matches[0]['summary']['percent_covered']
-          print('encryption.py line coverage: %.2f%% (gate >= 60%%)' % pct)
-          assert pct >= 60.0, 'encryption.py coverage %.2f%% < 60%%' % pct
+          print('encryption.py line coverage: %.2f%% (gate >= 85%%)' % pct)
+          assert pct >= 85.0, 'encryption.py coverage %.2f%% < 85%%' % pct
+          for rel, label in (
+              ('mindforge/core/fusion.py', 'fusion.py'),
+              ('mindforge/core/backup_retention.py', 'backup_retention.py'),
+          ):
+              sub = [v for k, v in files.items() if k.endswith(rel)]
+              assert len(sub) == 1, '%s not found in coverage.json' % label
+              spct = sub[0]['summary']['percent_covered']
+              print('%s line coverage: %.2f%% (gate >= 85%%)' % (label, spct))
+              assert spct >= 85.0, '%s coverage %.2f%% < 85%%' % (label, spct)
           "
 
       - name: Upload coverage report
@@ -348,6 +359,7 @@ jobs:
 
       - name: Type check (converged scope)
         # F17/Q1：取消 job 级与命令尾双重放行；mypy.ini 固定到已收敛模块，
-        # 注入类型错误即失败。v6.9.27（O17）：scope 扩至 5 个核心边界模块
-        # （types/encryption/filelock/lang/version）。TODO: 继续扩大 files。
+        # 注入类型错误即失败。v6.9.28（O17）：scope 扩至 10 个核心边界模块
+        # （types/encryption/filelock/paths/version + lang/ports/fusion/query/module_defaults）。
+        # TODO: 继续扩大 files。
         run: mypy --config-file mypy.ini

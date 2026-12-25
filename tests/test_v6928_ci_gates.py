@@ -406,10 +406,12 @@ class TestWorkflowYaml:
         run_texts = [s.get("run", "") for s in steps]
         assert any("docker build -t mindforge:ci ." in t for t in run_texts)
         assert any("scripts/docker_smoke.py mindforge:ci" in t for t in run_texts)
-        # 不动既有覆盖率/mypy 门禁与 needs 链
+        # 不动既有 mypy 门禁与 needs 链；覆盖率门禁不低于 v6.9.28 上调后的 75
+        import re
         assert jobs["smoke-wheel"]["needs"] == ["test"]
         test_run = "\n".join(s.get("run", "") for s in jobs["test"]["steps"])
-        assert "--cov-fail-under=55" in test_run
+        cov_m = re.search(r"--cov-fail-under=(\d+)", test_run)
+        assert cov_m is not None and int(cov_m.group(1)) >= 75
         typecheck_run = "\n".join(s.get("run", "") for s in jobs["typecheck"]["steps"])
         assert "mypy==1.14.1" in typecheck_run and "mypy --config-file mypy.ini" in typecheck_run
 

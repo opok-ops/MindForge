@@ -71,7 +71,9 @@ MindForge REST API Server
 
 import json
 import logging
+import math
 import re
+import socket
 import sys
 import os
 import time
@@ -243,6 +245,18 @@ def _normalize_ip(ip: str) -> str:
     return ip
 
 
+def _resolve_http_read_timeout() -> float:
+    """解析 MINDFORGE_HTTP_READ_TIMEOUT（秒）：默认 15.0，非有限/非正数/非法值回退 15.0。"""
+    raw = os.environ.get("MINDFORGE_HTTP_READ_TIMEOUT", "")
+    try:
+        val = float(raw)
+    except (ValueError, TypeError):
+        return 15.0
+    if not math.isfinite(val) or val <= 0:
+        return 15.0
+    return val
+
+
 # P0-003: 限制最大并发线程数的 HTTP 服务器
 class BoundedThreadingHTTPServer(ThreadingHTTPServer):
     """带最大并发线程数限制的 HTTP 服务器
@@ -253,12 +267,25 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
 
     max_threads = 50
     daemon_threads = True
+    request_queue_size = 128
+    request_timeout = 15.0
 
     def __init__(self, *args, **kwargs):
+        # 实例化时重读环境变量（类属性亦提供默认值，兼容仅检查类属性的场景）
+        self.request_timeout = _resolve_http_read_timeout()
         super().__init__(*args, **kwargs)
         self._active_threads = 0
         self._thread_lock = threading.Lock()
         self._max_threads = self.__class__.max_threads
+
+    def handle_error(self, request, client_address):
+        """慢连接超时/断连只记简短日志，不输出含敏感上下文的大堆栈。"""
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (socket.timeout, TimeoutError, ConnectionError)):
+            logger.warning(
+                "HTTP 连接异常断开 (%s) client=%s", type(exc).__name__, client_address)
+            return
+        super().handle_error(request, client_address)
 
     def process_request(self, request, client_address):
         """覆盖 process_request 以限制并发线程数"""
@@ -333,9 +360,11 @@ def _safe_int(value, default=10, min_val=1, max_val=10000):
 
 
 def _safe_float(value, default=0.3, min_val=0.0, max_val=1.0):
-    """v5.4.7 修复 H-1：安全解析浮点参数"""
+    """v5.4.7 修复 H-1：安全解析浮点参数；非有限值（NaN/±inf）回退 default。"""
     try:
         v = float(value)
+        if not math.isfinite(v):
+            return default
         return max(min_val, min(max_val, v))
     except (ValueError, TypeError):
         return default
@@ -464,6 +493,17 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
     # 避免 HSTS pinning 攻击把浏览器钉死在某个不支持 HTTPS 的主机上。
     _trust_proxy = False
 
+    def setup(self):
+        """建立连接后立即设置读超时，防止慢 header/body 客户端无限占用并发槽位。"""
+        super().setup()
+        timeout = getattr(self.server, "request_timeout", 15.0)
+        if timeout is None:
+            timeout = 15.0
+        try:
+            self.connection.settimeout(timeout)
+        except Exception:
+            pass
+
     def _send_json(self, data, status=200):
         body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(status)
@@ -565,6 +605,11 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
             # 读掉有限量剩余数据（避免 Broken pipe），但声明大 body 却不
             # 发送的客户端（挂起攻击）在短超时后立即得到 413，不阻塞。
             drained = 0
+            prev_timeout = None
+            try:
+                prev_timeout = self.connection.gettimeout()
+            except Exception:
+                prev_timeout = None
             try:
                 self.connection.settimeout(2.0)
                 cap = min(content_length, MAX_BODY_SIZE + 1_048_576)
@@ -576,8 +621,15 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             finally:
+                # 恢复 drain 前的超时（而非 None 无限阻塞），无记录时回退 server.request_timeout
+                restore_timeout = (
+                    prev_timeout if prev_timeout is not None
+                    else getattr(self.server, "request_timeout", 15.0)
+                )
+                if restore_timeout is None:
+                    restore_timeout = 15.0
                 try:
-                    self.connection.settimeout(None)
+                    self.connection.settimeout(restore_timeout)
                 except Exception:
                     pass
             self._send_json(
@@ -590,7 +642,17 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
             return self._BODY_RESPONSE_SENT
         if content_length < 0:
             return None
-        raw = self.rfile.read(content_length)
+        try:
+            raw = self.rfile.read(content_length)
+        except (socket.timeout, TimeoutError) as exc:
+            # 慢客户端 body 读取超时：回 408 并关闭连接，复用哨兵防调用方二次发包
+            logger.warning("HTTP 请求体读取超时 (%s)，返回 408 并关闭连接", type(exc).__name__)
+            self.close_connection = True
+            try:
+                self._send_json({"error": "Request body read timed out"}, 408)
+            except Exception:
+                pass
+            return self._BODY_RESPONSE_SENT
         try:
             # P2 #23 修复：外部输入用安全 JSON 解析（深度+大小限制）
             from mindforge.core.storage import _safe_json_loads
@@ -598,6 +660,89 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
             return _safe_json_loads(raw.decode("utf-8"))
         except (ValueError, json.JSONDecodeError, UnicodeDecodeError):
             return None
+
+    def _filter_audit_readable(self, entries, caller: str, session_id: str):
+        """只读批量过滤当前调用者可见的记忆审计条目。
+
+        替代原逐条 `mf.get(...)`：绝不调用 `mf.get`、不解密正文、不触发自动过期写库或
+        `_update_access`（不改 access_count / last_accessed_at）。可见性判定与 `mf.get`
+        等价（排除 trash、排除已过期的 expires_at、`privacy_engine.check_access`、
+        压缩摘要源所有权链路检查），并保持审计条目原有倒序顺序。
+        """
+        if not caller or not entries:
+            return entries
+        mf = self.mindforge
+        storage = getattr(mf, "storage", None) or getattr(mf, "_storage", None)
+        privacy = getattr(mf, "privacy_engine", None)
+        if (storage is None or privacy is None
+                or not hasattr(storage, "_get_conn")
+                or not hasattr(storage, "_row_to_entry")):
+            return list(entries)
+
+        now = time.time()
+        entry_cache = {}  # memory_id -> Optional[MemoryEntry]
+        fetch_queue = []
+
+        def _flush_fetch():
+            ids = sorted({mid for mid in fetch_queue if mid and mid not in entry_cache})
+            fetch_queue.clear()
+            if not ids:
+                return
+            conn = storage._get_conn()
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT * FROM memories WHERE category != 'trash' AND id IN ({placeholders})",
+                    tuple(chunk),
+                ).fetchall()
+                for row in rows:
+                    entry_cache[row["id"]] = storage._row_to_entry(row)
+            for mid in ids:
+                entry_cache.setdefault(mid, None)
+
+        fetch_queue.extend(e.get("memory_id") for e in entries if e.get("memory_id"))
+        _flush_fetch()
+
+        def _readable(entry, depth=0):
+            if entry is None:
+                return False
+            exp = getattr(entry, "expires_at", 0) or 0
+            if exp and exp > 0 and exp <= now:
+                return False
+            ok, _reason = privacy.check_access(entry, caller, session_id)
+            if not ok:
+                return False
+            meta = getattr(entry, "metadata", None)
+            if (isinstance(meta, dict) and meta.get("is_compression_summary")
+                    and (caller or session_id)):
+                if depth >= 4:
+                    return False
+                cluster_id = meta.get("cluster_id")
+                if not cluster_id:
+                    return False
+                try:
+                    row = storage._get_conn().execute(
+                        "SELECT source_ids FROM compressions WHERE cluster_id = ?",
+                        (cluster_id,),
+                    ).fetchone()
+                    source_ids = json.loads(row[0]) if row and row[0] else []
+                except Exception:
+                    return False
+                if not isinstance(source_ids, list) or not source_ids:
+                    return False
+                missing = [sid for sid in source_ids if sid not in entry_cache]
+                if missing:
+                    fetch_queue.extend(missing)
+                    _flush_fetch()
+                return all(_readable(entry_cache.get(sid), depth + 1)
+                           for sid in source_ids)
+            return True
+
+        return [
+            e for e in entries
+            if not e.get("memory_id") or _readable(entry_cache.get(e["memory_id"]))
+        ]
 
     def _extract_mem_id(self, path: str, prefix: str = "/api/memories/") -> str:
         """从路径中安全提取记忆 ID（v5.6.2 安全修复：防路径遍历/注入）
@@ -982,7 +1127,9 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 )
                 since = 0.0
                 try:
-                    since = float(qs.get("since", ["0"])[0])
+                    parsed_since = float(qs.get("since", ["0"])[0])
+                    if math.isfinite(parsed_since) and parsed_since >= 0:
+                        since = parsed_since
                 except (ValueError, TypeError):
                     since = 0.0
                 caller = self._extract_actor(qs)
@@ -990,10 +1137,8 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 entries = self.mindforge.export_audit(
                     limit=limit, since=since, actor=caller)
                 if caller:
-                    entries = [entry for entry in entries
-                               if not entry.get("memory_id") or
-                               self.mindforge.get(entry["memory_id"], actor=caller,
-                                                  session_id=session_id) is not None]
+                    entries = self._filter_audit_readable(
+                        entries, caller, session_id)
                 self._send_json({"count": len(entries), "entries": entries})
 
             elif path == "/api/tags":

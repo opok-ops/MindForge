@@ -122,6 +122,7 @@ class TestValidAt(unittest.TestCase):
     """Bi-temporal as-of 查询"""
 
     def setUp(self):
+        self._env_snapshot = os.environ.copy()
         self.mf, self.tmp = _make_mf()
         self.mf.add("事实A：用户住在盐城", category="fact",
                     valid_from=1000.0, valid_to=5000.0)
@@ -130,8 +131,12 @@ class TestValidAt(unittest.TestCase):
         self.mf.add("事实C：无窗口", category="other")
 
     def tearDown(self):
-        self.mf.close()
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        try:
+            self.mf.close()
+            shutil.rmtree(self.tmp, ignore_errors=True)
+        finally:
+            os.environ.clear()
+            os.environ.update(self._env_snapshot)
 
     def test_as_of_inside_window(self):
         res = self.mf.valid_at(timestamp=3000.0)
@@ -174,11 +179,16 @@ class TestSupersede(unittest.TestCase):
     """事实取代：自动失效而非删除"""
 
     def setUp(self):
+        self._env_snapshot = os.environ.copy()
         self.mf, self.tmp = _make_mf()
 
     def tearDown(self):
-        self.mf.close()
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        try:
+            self.mf.close()
+            shutil.rmtree(self.tmp, ignore_errors=True)
+        finally:
+            os.environ.clear()
+            os.environ.update(self._env_snapshot)
 
     def test_supersede_closes_old_and_creates_new(self):
         old = self.mf.add("公司在北京", category="fact", tags=["company"])
@@ -255,13 +265,18 @@ class TestCLI(unittest.TestCase):
 
     def setUp(self):
         from mindforge.cli.main import main
+        self._env_snapshot = os.environ.copy()
         self.main = main
         self.tmp = tempfile.mkdtemp(prefix="mf_v576_cli_", dir=_REPO)
         os.environ["MINDFORGE_DB"] = os.path.join(self.tmp, "cli.db")
         os.environ.pop("MINDFORGE_PASSWORD", None)
 
     def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        try:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+        finally:
+            os.environ.clear()
+            os.environ.update(self._env_snapshot)
 
     def _run(self, argv):
         try:
@@ -298,6 +313,13 @@ class TestCLI(unittest.TestCase):
 class TestMCP(unittest.TestCase):
     """MCP：工具数 48 + memory_supersede / memory_valid_at"""
 
+    def setUp(self):
+        self._env_snapshot = os.environ.copy()
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self._env_snapshot)
+
     def test_tools_list_count_and_new_tools(self):
         import sys
         sys.path.insert(0, _REPO)
@@ -328,6 +350,13 @@ class TestMCP(unittest.TestCase):
 
 class TestAPI(unittest.TestCase):
     """REST API：POST/PUT valid_from/valid_to + GET /api/valid-at"""
+
+    def setUp(self):
+        self._env_snapshot = os.environ.copy()
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self._env_snapshot)
 
     def test_valid_at_endpoint_and_write_fields(self):
         from mindforge.api.server import start_api_server

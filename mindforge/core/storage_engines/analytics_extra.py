@@ -1380,8 +1380,16 @@ class AnalyticsExtraMixin:
         if from_aid == to_aid:
             return {"error": "不能共享给自身"}
 
-        # 查询源 Agent 的记忆
-        query = "SELECT id, content, category, tags, importance, privacy, layer FROM memories WHERE source_agent = ? AND category != 'trash'"
+        # v6.9.29：加密库下源记忆 content 为空串、明文存于密文列，必须按
+        # _row_to_entry + _plaintext_for_index 解密正文做去重比对；共享新行
+        # 重新加密落库（encrypted=1，content=''，绝不写明文 FTS），并在同一
+        # 事务内同步盲索引（若 ready），保持 enc_cnt == total 加密库不变量，
+        # 不污染后续 reset/rekey 预检。明文库保持原有行为契约完全不变。
+        use_crypto = bool(self.encrypted and self.encryption)
+        if use_crypto:
+            query = "SELECT * FROM memories WHERE source_agent = ? AND category != 'trash'"
+        else:
+            query = "SELECT id, content, category, tags, importance, privacy, layer FROM memories WHERE source_agent = ? AND category != 'trash'"
         params: list = [from_aid]
 
         if categories:
@@ -1397,50 +1405,94 @@ class AnalyticsExtraMixin:
         if not rows:
             return {"from_agent": from_aid, "to_agent": to_aid, "shared_count": 0, "details": []}
 
-        # 批量去重：一次性获取目标 Agent 已有内容（避免 N+1 查询）
-        existing_contents = set(
-            r[0] for r in conn.execute(
-                "SELECT content FROM memories WHERE source_agent = ?", (to_aid,)
-            ).fetchall()
-        )
+        # 批量去重：一次性获取目标 Agent 已有内容（加密库解密建明文集合，避免 N+1 查询）
+        if use_crypto:
+            existing_contents = set()
+            for _er in conn.execute(
+                "SELECT * FROM memories WHERE source_agent = ?", (to_aid,)
+            ).fetchall():
+                _plain = self._plaintext_for_index(self._row_to_entry(_er))
+                if _plain:
+                    existing_contents.add(_plain)
+        else:
+            existing_contents = set(
+                r[0] for r in conn.execute(
+                    "SELECT content FROM memories WHERE source_agent = ?", (to_aid,)
+                ).fetchall()
+            )
 
         shared = 0
         details = []
         now = time.time()
+        blind_items: List[Tuple[str, str]] = []
 
         for r in rows:
-            mem_id, content, category, tags, importance, privacy, layer = r
+            if use_crypto:
+                mem_id = r["id"]
+                content = self._plaintext_for_index(self._row_to_entry(r))
+                if not content:
+                    continue  # 密文损坏/解密失败不共享，避免产出空正文共享行
+                category, tags = r["category"], r["tags"]
+                importance, privacy, layer = r["importance"], r["privacy"], r["layer"]
+            else:
+                mem_id, content, category, tags, importance, privacy, layer = r
             # 检查目标 Agent 是否已有相同内容（O(1) 查找）
             if content in existing_contents:
                 continue
 
             if not dry_run:
                 new_id = str(uuid.uuid4())
-                conn.execute("""
-                    INSERT INTO memories (
-                        id, content, category, tags, importance, privacy, memory_type, layer,
-                        source_agent, created_at, updated_at, last_accessed_at,
-                        access_count, consolidation_count, forgetting_score, strength,
-                        starred, pinned, metadata, encrypted
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'text', ?, ?, ?, ?, ?, 0, 0, 0, 1.0, 0, 0, '{}', 0)
-                """, (
-                    new_id, content, category or "general", tags or "[]",
-                    importance or "MEDIUM", privacy or "INTERNAL", layer or "short_term",
-                    to_aid, now, now, now
-                ))
-                # 同步 FTS（失败时记录日志）
-                try:
+                if use_crypto:
+                    _blob = self.encryption.encrypt(content)
+                    _cols = [
+                        "id", "content", "ciphertext", "nonce", "salt",
+                        "category", "tags", "importance", "privacy",
+                        "memory_type", "layer", "source_agent",
+                        "created_at", "updated_at", "last_accessed_at",
+                        "access_count", "consolidation_count",
+                        "forgetting_score", "strength", "starred", "pinned",
+                        "metadata", "encrypted",
+                    ]
+                    _vals = [
+                        new_id, "", _blob.ciphertext, _blob.nonce, _blob.salt,
+                        category or "general", tags or "[]",
+                        importance or "MEDIUM", privacy or "INTERNAL", "text",
+                        layer or "short_term", to_aid, now, now, now,
+                        0, 0, 0, 1.0, 0, 0, "{}", 1,
+                    ]
                     conn.execute(
-                        "INSERT INTO memory_fts (rowid, content, category, tags) "
-                        "VALUES ((SELECT rowid FROM memories WHERE id = ?), ?, ?, ?)",
-                        (new_id, content, category or "general", tags or "[]")
+                        f"INSERT INTO memories ({', '.join(_cols)}) "
+                        f"VALUES ({', '.join(['?'] * len(_cols))})",
+                        _vals,
                     )
-                except Exception as e:
-                    logger.warning("FTS sync failed for shared memory %s: %s", new_id, e)
-                # 审计记录
+                    blind_items.append((new_id, content))
+                    # 加密库与 add_memory 一致：不写明文 FTS，靠盲索引检索
+                else:
+                    conn.execute("""
+                        INSERT INTO memories (
+                            id, content, category, tags, importance, privacy, memory_type, layer,
+                            source_agent, created_at, updated_at, last_accessed_at,
+                            access_count, consolidation_count, forgetting_score, strength,
+                            starred, pinned, metadata, encrypted
+                        ) VALUES (?, ?, ?, ?, ?, ?, 'text', ?, ?, ?, ?, ?, 0, 0, 0, 1.0, 0, 0, '{}', 0)
+                    """, (
+                        new_id, content, category or "general", tags or "[]",
+                        importance or "MEDIUM", privacy or "INTERNAL", layer or "short_term",
+                        to_aid, now, now, now
+                    ))
+                    # 同步 FTS（失败时记录日志）
+                    try:
+                        conn.execute(
+                            "INSERT INTO memory_fts (rowid, content, category, tags) "
+                            "VALUES ((SELECT rowid FROM memories WHERE id = ?), ?, ?, ?)",
+                            (new_id, content, category or "general", tags or "[]")
+                        )
+                    except Exception as e:
+                        logger.warning("FTS sync failed for shared memory %s: %s", new_id, e)
+                # 审计记录（并入本方法末尾统一 commit 的事务）
                 # v5.5.5 fix: 审计日志记录真实隐私级别
                 self._add_audit("share", new_id, to_aid, "",
-                                 privacy if privacy else "")
+                                 privacy if privacy else "", commit=False)
 
             shared += 1
             existing_contents.add(content)  # 更新去重集合
@@ -1451,6 +1503,8 @@ class AnalyticsExtraMixin:
             })
 
         if not dry_run and shared > 0:
+            if blind_items:
+                self._blind_index_sync_tx(conn, blind_items)
             conn.commit()
 
         return {

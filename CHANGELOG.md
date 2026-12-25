@@ -7,7 +7,7 @@ All notable changes to MindForge will be documented in this file.
 
 🏗️ 架构与可靠性大项落地版：存储物理拆包（968 行外观 + 11 mixin）、core→modules 依赖清零、标准 RRF 主路径融合、加密盲索引与流式向量检索、可选密钥托管恢复（escrow）闭环与 CI 门禁全面升级。
 
-- **全量 2299 项通过**（占位，待 Tessa 覆盖率测试合并后更新为实测终值）
+- **全量 2317 项通过**（pytest 2317 collected：2300 passed / 17 skipped / 0 failed，含 wheel 真构建对账 6/6 实跑；本机 Windows 实测）
 
 ### Breaking / 行为变化
 
@@ -40,7 +40,7 @@ All notable changes to MindForge will be documented in this file.
 - **mypy 1.14.1 门禁扩至 10 模块**：在原有 5 个基础上新增 `lang.py`、`ports.py`、`fusion.py`、`query.py`、`module_defaults.py`，0 error 且未加 `disable_error_code`。
 - **CI 新增真实 Docker job**：`ci.yml` 新增 `docker` job（`docker (build & smoke)`）在 `ubuntu-latest` 真实 `docker build` 并跑 `scripts/docker_smoke.py`（非 root、无挂载与 named volume 两种 `/data` 可写、`MindForge-mcp --help`、Content-Length 帧 MCP stdio `initialize` / `tools/list` 90 工具、Healthcheck/User 元数据）。Docker 真实构建与容器冒烟由 CI `docker` job 执行验证（本机无 docker daemon，以 GitHub Actions 该 job 通过结果为准）。
 - **发布门禁防竞态**：`release.yml` 门禁改为 `scripts/release_gate.py` 轮询（最长 45 分钟，有已完成 success 即放行、有进行中 run 等待、全失败/无运行立即拒、已完成红 CI 连 `--force` 也不豁免），修复同 SHA 同时推 master+tag 时 Release 误拒。
-- **构建依赖与覆盖率门禁**：`requirements-dev.txt` 补 `build==1.6.1`、`setuptools==84.2.1`、`wheel==0.48.0`，使 wheel 构建对账测试不再 skip；CI 总覆盖率与 `encryption.py` 覆盖率门禁上调（具体门禁百分比以最终 `.github/workflows/ci.yml` 配置为准，收口占位值 64%）。
+- **构建依赖与覆盖率门禁**：`requirements-dev.txt` 补 `build==1.6.1`、`setuptools==84.2.1`、`wheel==0.48.0`，使 wheel 构建对账测试不再 skip；CI 覆盖率门禁上调至总覆盖率 `--cov-fail-under=75`（≥75%）与 `encryption.py` 行覆盖率 ≥85%（85.0），并新增 `fusion.py` 与 `backup_retention.py` 行覆盖率门禁均 ≥85%；本机 Windows 全量实测总覆盖率 **79.01%**、`encryption.py` **93.33%**、`fusion.py` **100%**、`backup_retention.py` **97.14%**。
 - **工具脚本修复**：`scripts/release.py` 的 `PIN_TEST_FILES` 补齐 `test_v694_packaging_dashboard.py` 与 `test_v6928_storage_split.py`，测试计数扫描支持 4 位及以上与逗号分隔数字，`apply_bump` 改为精确点位替换避免污染历史条目并覆盖全部 5 处官网计数与 `CITATION.cff`。
 
 ## [6.9.27] - 2026-12-25

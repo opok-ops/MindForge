@@ -17,7 +17,7 @@
 5. **加密向量检索取消默认 10 万条硬顶（R3）**：改为流式分块扫描 + 有界最小堆，内存复杂度 **O(top_k)**，100,050 条规模实测最老目标向量可正常召回；可选 `max_scan` 参数按需限量，排序保持确定。顺带修复硬删加密记忆时对 contentless FTS5 执行 delete 导致的 `database disk image is malformed` 错误。
 6. **可选密钥托管与遗忘口令恢复（R8 闭环）**：`encryption.py` 新增 `generate_recovery_key` / `create_key_escrow` / `recover_key_from_escrow` / `recover_engine_from_escrow` / `reset_password_with_recovery_key`；CLI 新增 `key-recovery create` 与 `key-recovery reset-password`。Escrow 用恢复密钥（`MFREC1-...`）经 AES-256-GCM（AAD 固定 `MFRESCROW1`）加密保护 DEK，0600 原子写；重置走预写 `.rekey-tmp` → 全库/归档/`MFENC1` 事务重加密 → `.bak` 备份 → 原子替换 → **同一恢复密钥更新 escrow**（同一恢复密钥可多次找回）。**默认不开启托管**。详见 [RUNBOOK_RECOVERY_KEY.md](RUNBOOK_RECOVERY_KEY.md)。
 7. **备份轮转可控（Y5）**：新增 `mindforge/core/backup_retention.py` 的 `rotate_backups`（`keep>=1` 校验、白名单文件名模式、防 symlink/子目录/冷备份/隐藏文件误删、支持 `dry_run`）。CLI `backup` 与 `db-backup` 支持 `--keep N` 与环境变量 `MINDFORGE_BACKUP_KEEP`；默认未设或为 `0` 不自动删保持兼容，显式 `--keep<1` 或轮转删除失败返回 **rc=2**（新备份保留不损）。详见 [BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md)。
-8. **CI、类型与发布门禁加固**：mypy 1.14.1 门禁从 5 个扩到 **10 个模块**（新增 `lang.py`、`ports.py`、`fusion.py`、`query.py`、`module_defaults.py`），0 error 且未加 `disable_error_code`；CI 新增真实 `docker` job（`docker (build & smoke)`）与 `release.yml` 的 `release_gate.py` 轮询门禁（修复同 SHA 同时推 master+tag 的 Release 误拒）；`requirements-dev.txt` 补齐 `build`/`setuptools`/`wheel` 固定版本使 wheel 对账测试不再 skip；CI 总覆盖率与 `encryption.py` 覆盖率门禁上调。详见 [ADR-002](ADR-002-layering-and-ports.md) 与 [UPGRADE_AND_MIGRATION.md](UPGRADE_AND_MIGRATION.md)。
+8. **CI、类型与发布门禁加固**：mypy 1.14.1 门禁从 5 个扩到 **10 个模块**（新增 `lang.py`、`ports.py`、`fusion.py`、`query.py`、`module_defaults.py`），0 error 且未加 `disable_error_code`；CI 新增真实 `docker` job（`docker (build & smoke)`）与 `release.yml` 的 `release_gate.py` 轮询门禁（修复同 SHA 同时推 master+tag 的 Release 误拒）；`requirements-dev.txt` 补齐 `build`/`setuptools`/`wheel` 固定版本使 wheel 对账测试不再 skip；CI 总覆盖率门禁上调至 ≥75%（`--cov-fail-under=75`）、`encryption.py` 行覆盖率门禁上调至 ≥85%，并新增 `fusion.py` 与 `backup_retention.py` 行覆盖率门禁均 ≥85%。详见 [ADR-002](ADR-002-layering-and-ports.md) 与 [UPGRADE_AND_MIGRATION.md](UPGRADE_AND_MIGRATION.md)。
 
 ## 2. Breaking 与行为变化及迁移建议
 
@@ -54,12 +54,11 @@ MindForge --db-path ~/.MindForge/data/store/memory.db --json stats
 - 若要开启可选口令托管，在升级解锁状态下执行 `MindForge key-recovery create --db-path ~/.MindForge/data/store/memory.db` 并妥善离线保存输出的 `MFREC1-...` 恢复密钥。
 - 详细升级与 schema 迁移步骤见 [UPGRADE_AND_MIGRATION.md](UPGRADE_AND_MIGRATION.md)；密钥/口令问题分别见 [RUNBOOK_RECOVERY_KEY.md](RUNBOOK_RECOVERY_KEY.md)（恢复密钥托管找回）与 [RUNBOOK_KEY_RECOVERY.md](RUNBOOK_KEY_RECOVERY.md)（rekey/`.rekey-tmp`/`.bak` 恢复）。
 
-## 4. 验证数据（占位，待最终替换）
+## 4. 验证数据
 
-> **收口占位提示**：以下测试收集/通过与覆盖率门禁数字当前为占位值，待 Tessa 覆盖率测试合并与全量跑测后由主理人提供终值统一替换。
-
-- **测试规模**：当前全量收集数占位 **2299**（占位，待 Tessa 新增 `test_v6928_coverage_*.py` 合并后更新为实测收集数与 `passed + skipped` 明细）。
+- **测试规模**：全量收集 **2317** 项（pytest 2317 collected：**2300 passed / 17 skipped / 0 failed**，含 wheel 真构建对账 6/6 实跑；本机 Windows 实测）。
 - **静态检查与类型门禁**：Ruff 0 豁免通过；mypy 1.14.1 覆盖 **10 个核心模块**、0 error（无 `disable_error_code`）。
-- **覆盖率门禁**：CI 总覆盖率与 `encryption.py` 覆盖率门禁上调（总覆盖率门禁占位 **64%**，`encryption.py` 门禁终值待主理人同步；实测终值以 CI 报告为准）。
+- **本机全量实测覆盖率（Windows）**：总覆盖率 **79.01%**，`encryption.py` 行覆盖率 **93.33%**，`fusion.py` **100%**，`backup_retention.py` **97.14%**。
+- **CI 覆盖率门禁（`.github/workflows/ci.yml` 强制）**：总覆盖率 `--cov-fail-under=75`（**≥75%**）；`encryption.py` 行覆盖率门禁 **≥85%**（`85.0`）；新增 `fusion.py` 与 `backup_retention.py` 行覆盖率门禁均 **≥85%**（Linux 无 `icacls` 分支略低，以 GitHub Actions CI 实测通过为准）。
 - **Docker 验证口径**：Docker 真实构建与容器冒烟由 CI `docker` job 执行验证（本机无 docker daemon，以 GitHub Actions 该 job 通过结果为准）——冒烟覆盖非 root 运行（无挂载与 named volume 两种 `/data` 可写）、`MindForge-mcp --help`、Content-Length 帧 MCP stdio `initialize` / `tools/list`（90 工具）及 Healthcheck / User 元数据。
 - **LoCoMo 判分**：本版未重跑外部 LLM judge；最新全量独立复跑判分仍为 **75.78%**（1,505/1,986，j3），v6.8.8 差分协议最优基线为 **75.83%**（1,506/1,986）。

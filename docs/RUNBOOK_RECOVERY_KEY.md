@@ -1,6 +1,6 @@
 # MindForge 恢复密钥（Escrow）应急运维手册
 
-> 自 **v6.9.28** 起支持：`mindforge key-recovery` 子命令提供加密恢复密钥托管（escrow）创建与遗忘旧口令后的口令重置。
+> 自 **v6.9.28** 起支持：`MindForge key-recovery` 子命令提供加密恢复密钥托管（escrow）创建与遗忘旧口令后的口令重置。
 > 相关底层能力由 `mindforge.core.encryption.create_key_escrow` 与 `reset_password_with_recovery_key` 提供。
 
 ---
@@ -31,7 +31,7 @@
 
 ## 2. 路径解析约定（与 `rekey` 一致）
 
-- `--db-path`：可放在顶层子命令之前（`mindforge --db-path /data/memory.db key-recovery ...`），也可放在 `key-recovery` 之后；均省略时使用 CLI 默认库路径（`MINDFORGE_DB_PATH` 或 `~/.MindForge/data/store/memory.db`）。
+- `--db-path`：可放在顶层子命令之前（`MindForge --db-path /data/memory.db key-recovery ...`），也可放在 `key-recovery` 之后；均省略时使用 CLI 默认库路径（`MINDFORGE_DB_PATH` 或 `~/.MindForge/data/store/memory.db`）。
 - `--key-file`：省略时调用项目统一 `resolve_key_file(db_path, None)`，默认解析为**数据库同目录 `.key`**（并兼容 legacy `./data/.key`），不会抛出 `TypeError`。
 - `--escrow-path`：省略时默认为 **`<解析后的 key_file>.recovery.json`**，例如：
   - `key_file = /data/.key` → `escrow_path = /data/.key.recovery.json`。
@@ -47,17 +47,17 @@
 ```bash
 # Linux / macOS / 容器环境（建议通过 secret 管理器或受控 shell 注入）
 export MINDFORGE_PASSWORD='你的当前口令'
-mindforge --db-path /data/memory.db key-recovery create
+MindForge --db-path /data/memory.db key-recovery create
 
 # 自定义 escrow 存放位置（例如离线挂载点）
-mindforge --db-path /data/memory.db key-recovery create \
+MindForge --db-path /data/memory.db key-recovery create \
   --escrow-path /mnt/offline-escrow/prod.recovery.json
 ```
 
 ### 3.2 推荐方式 B：交互终端隐藏输入（不进入 shell history）
 
 ```bash
-mindforge --db-path /data/memory.db key-recovery create
+MindForge --db-path /data/memory.db key-recovery create
 # 终端提示：请输入当前加密口令:  （输入时不回显，仅 TTY 下生效）
 ```
 
@@ -66,7 +66,7 @@ mindforge --db-path /data/memory.db key-recovery create
 `--password` 会暴露在进程列表与 shell history 中，CLI 会打印 stderr 警告；仅在临时、受控的测试环境使用：
 
 ```bash
-mindforge --db-path /data/memory.db key-recovery create --password '当前口令'
+MindForge --db-path /data/memory.db key-recovery create --password '当前口令'
 ```
 
 如需使用外部生成的高强度自定义恢复密钥，可传 `--recovery-key '...'`（省略则由底层自动生成随机 `MFREC1-...`）。自定义密钥必须有足够熵，否则离线猜测风险由使用者承担。
@@ -93,7 +93,7 @@ CLI 在 stdout 输出：
 ```bash
 export MINDFORGE_RECOVERY_KEY='MFREC1-...粘贴你的恢复密钥...'
 export MINDFORGE_NEW_PASSWORD='你的高强度新口令'
-mindforge --db-path /data/memory.db key-recovery reset-password --yes
+MindForge --db-path /data/memory.db key-recovery reset-password --yes
 unset MINDFORGE_RECOVERY_KEY MINDFORGE_NEW_PASSWORD
 ```
 
@@ -101,13 +101,13 @@ unset MINDFORGE_RECOVERY_KEY MINDFORGE_NEW_PASSWORD
 
 ```bash
 MINDFORGE_RECOVERY_KEY='...' MINDFORGE_NEW_PASSWORD='...' \
-  mindforge --db-path /data/memory.db key-recovery reset-password --yes
+  MindForge --db-path /data/memory.db key-recovery reset-password --yes
 ```
 
 ### 4.2 推荐方式 B：交互终端（全部隐藏提示输入）
 
 ```bash
-mindforge --db-path /data/memory.db key-recovery reset-password
+MindForge --db-path /data/memory.db key-recovery reset-password
 # 1) Recovery key: ...        （TTY 隐藏输入）
 # 2) 请输入新口令: ...         （隐藏输入）
 # 3) 请再次输入新口令: ...     （二次确认一致才继续）
@@ -139,7 +139,7 @@ mindforge --db-path /data/memory.db key-recovery reset-password
 3. **Escrow 自动更新**：`escrow_updated` 表示 escrow 是否已用**同一恢复密钥**同步更新到新密钥文件状态。
    - 正常为 `True`（是）：同一个恢复密钥以后可再次执行 `reset-password`（二次重置），无需重新抄写新恢复密钥。
    - 若出现 `escrow_updated=False`：请立刻用**新口令**再执行一次 `key-recovery create --escrow-path <同一escrow路径>` 刷新托管文件（若换新恢复密钥，务必替换旧记录）。
-4. **立即验证**：执行一次带 `MINDFORGE_PASSWORD=新口令` 的 `mindforge stats` 或 `search`，确认数据完整可读。
+4. **立即验证**：执行一次带 `MINDFORGE_PASSWORD=新口令` 的 `MindForge stats` 或 `search`，确认数据完整可读。
 
 ---
 

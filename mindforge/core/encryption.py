@@ -720,7 +720,7 @@ def init_engine(password: str, key_file: str = "./data/.key") -> EncryptionEngin
                 import logging as _logging
                 _logging.getLogger("core.encryption").warning(
                     "检测到 legacy 密钥文件（无 verify_blob）。为避免密码校验失效，"
-                    "已跳过自动格式升级；如需升级请运行 `mindforge rekey`。"
+                    "已跳过自动格式升级；如需升级请运行 `MindForge rekey`。"
                 )
         else:
             # 新密钥文件：使用当前推荐的 KDF 参数（v6.3.1 起为 scrypt）

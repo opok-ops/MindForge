@@ -68,6 +68,8 @@ packages = [
     "mindforge.bench",
     # v6.9.25：插件生态包（loader + 内置官方插件 + registry）
     "mindforge.plugins",
+    # v6.9.28 O11：StorageEngine 领域 mixin 拆分子包
+    "mindforge.core.storage_engines",
 ]
 py-modules = ["MindForge"]
 

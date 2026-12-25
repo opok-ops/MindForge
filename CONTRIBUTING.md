@@ -33,7 +33,7 @@ First off, thank you for considering contributing to MindForge! 🎉
 Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `security`
 
 Examples:
-- `feat(search): add cross-encoder reranking`
+- `perf(search): tune lexical reranking feature weights` (note: MindForge's built-in reranker is a CPU heuristic, not a neural cross-encoder — only use the `cross-encoder` term if a real cross-encoder model is added)
 - `fix(storage): fix FTS5 index cleanup on soft delete`
 - `security(encryption): remove HMAC-XOR fallback path`
 
@@ -44,7 +44,7 @@ Before submitting a bug report:
 2. Check the [Changelog](CHANGELOG.md) for known issues
 
 When filing a bug, include:
-- MindForge version (`pip show MindForge`)
+- MindForge version (`pip show mindforge-memory` — PyPI distribution name; import package is `mindforge`)
 - Python version and OS
 - Steps to reproduce
 - Expected vs actual behavior

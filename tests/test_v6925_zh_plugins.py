@@ -58,7 +58,7 @@ class EnvTestCase(unittest.TestCase):
     """用户插件目录固定指到仓内临时目录，隔离真实 ~/.mindforge。"""
 
     def setUp(self):
-        self._plug_root = tempfile.mkdtemp(prefix="mf_v6925_plug_", dir=_REPO)
+        self._plug_root = tempfile.mkdtemp(prefix="mf_v6925_plug_")
         self.addCleanup(lambda: shutil.rmtree(self._plug_root, True))
         self._old = os.environ.get("MINDFORGE_PLUGINS_DIR")
         os.environ["MINDFORGE_PLUGINS_DIR"] = self._plug_root
@@ -218,7 +218,7 @@ class TestEndToEndRecall(EnvTestCase):
     def setUpClass(cls):
         from mindforge.core.mindforge import MindForge
         from mindforge.core.types import MemoryConfig
-        cls._tmp = tempfile.mkdtemp(prefix="mf_v6925_mf_", dir=_REPO)
+        cls._tmp = tempfile.mkdtemp(prefix="mf_v6925_mf_")
         mf = MindForge(config=MemoryConfig(
             db_path=os.path.join(cls._tmp, "m.db"), encrypted=False))
         mf.add("仓库本季度存货清点没有差异", category="ops")

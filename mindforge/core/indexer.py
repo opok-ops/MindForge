@@ -9,6 +9,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 from collections import Counter, defaultdict
 from itertools import islice
 from typing import List, Dict, Tuple, Optional
@@ -329,6 +330,8 @@ class IndexEngine:
         # v6.4.9: FTS5 trigram df 进程内缓存（见 _prune_fts_query）
         self._fts_vocab_cache: Optional[Dict[str, int]] = None
         self._fts_vocab_rowid: int = -1
+        self._fts_vocab_cache_ts: float = 0.0
+        self._fts_vocab_overflow: bool = False
         self._fitted = False
         self._hydrated = False
         self._doc_texts: Dict[str, str] = {}
@@ -729,6 +732,9 @@ class IndexEngine:
 
     # v6.4.9: 高频短语剪枝比例（与 TF-IDF max_df 0.05 对齐）
     _FTS_MAX_DF_RATIO = 0.05
+    # v6.9.27 Y2：fts vocab 进程内缓存 TTL 与条目上限（防长期驻留陈旧 df / 超大词表占内存）
+    _FTS_VOCAB_TTL_SECONDS = 60.0
+    _FTS_VOCAB_MAX_ENTRIES = 200_000
 
     # v6.5.12: 检索停用词——疑问词/虚词在对话语料里 df 极高（LoCoMo
     # 300 turn 里 "when"/"did" 各命中 100+ 行），OR 连接下以多词 tf
@@ -767,6 +773,8 @@ class IndexEngine:
         """
         self._fts_vocab_cache = None
         self._fts_vocab_rowid = -1
+        self._fts_vocab_cache_ts = 0.0
+        self._fts_vocab_overflow = False
 
     def _prune_fts_query(self, conn: sqlite3.Connection, query: str,
                          escaped: str) -> str:
@@ -796,18 +804,53 @@ class IndexEngine:
             total = (row[0] or 0) if row else 0
             if total < 200:
                 return escaped  # 小库 df 语义不稳
+            now_mono = time.monotonic()
+            expired = (now_mono - self._fts_vocab_cache_ts) > self._FTS_VOCAB_TTL_SECONDS
             if (self._fts_vocab_cache is None
-                    or total != self._fts_vocab_rowid):
-                # v6.4.9: vocab 是流式虚拟表，逐 term 点查/IN 批查
-                # 都触发全表扫（combined 100k 45ms 回退的根因）——
-                # 全表读一次进 dict，之后纯内存点查。
-                conn.execute(
-                    "CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts_v "
-                    "USING fts5vocab('memory_fts', 'row')")
-                self._fts_vocab_cache = dict(
-                    conn.execute("SELECT term, doc FROM memory_fts_v"))
+                    or total != self._fts_vocab_rowid or expired):
+                # v6.9.27 Y2：读路径禁止 DDL——memory_fts_v 虚表由 StorageEngine
+                # 初始化/迁移阶段统一创建；此处只读 SELECT，带 TTL 与条目上限，
+                # 超出上限时对未命中词回退点查，绝不因截断缓存误判 df=0。
+                vocab: Dict[str, int] = {}
+                overflow = False
+                cur = None
+                try:
+                    cur = conn.execute("SELECT term, doc FROM memory_fts_v")
+                    for term, doc in cur:
+                        vocab[term] = int(doc or 0)
+                        if len(vocab) >= self._FTS_VOCAB_MAX_ENTRIES:
+                            overflow = True
+                            break
+                except sqlite3.OperationalError:
+                    # 外部独立连接未建 memory_fts_v 虚表（如纯 sqlite 测试连接）：
+                    # 读路径同样绝不执行 DDL，改为用 memory_fts 的 trigram MATCH
+                    # 按需统计本查询涉及的少量 trigram df（仅点查缓存，不扫全表）。
+                    needed = sorted({t[i:i + 3] for t in tokens if len(t) >= 3
+                                     for i in range(len(t) - 2)})
+                    for tg in needed:
+                        r = conn.execute(
+                            "SELECT COUNT(*) FROM memory_fts WHERE memory_fts MATCH ?",
+                            ('"' + tg.replace('"', '""') + '"',)).fetchone()
+                        vocab[tg] = int(r[0]) if r else 0
+                finally:
+                    if cur is not None:
+                        cur.close()
+                self._fts_vocab_cache = vocab
                 self._fts_vocab_rowid = total
+                self._fts_vocab_cache_ts = now_mono
+                self._fts_vocab_overflow = overflow
             df_map = self._fts_vocab_cache
+
+            def _term_df(term: str) -> int:
+                if term in df_map:
+                    return df_map[term]
+                if self._fts_vocab_overflow:
+                    r = conn.execute(
+                        "SELECT doc FROM memory_fts_v WHERE term = ?",
+                        (term,)).fetchone()
+                    return int(r[0]) if r else 0
+                return 0
+
             budget = self._FTS_MAX_DF_RATIO * total
             kept = []
             best, best_ub = None, None
@@ -815,7 +858,7 @@ class IndexEngine:
                 if len(tok) < 3:
                     ub = 0  # trigram 查不了短词，保留
                 else:
-                    ub = min(df_map.get(tok[i:i + 3], 0)
+                    ub = min(_term_df(tok[i:i + 3])
                              for i in range(len(tok) - 2))
                 if ub <= budget:
                     kept.append(tok)

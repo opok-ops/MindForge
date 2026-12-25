@@ -453,7 +453,12 @@ def cmd_init(args):
         if len(password) < 8:
             print(c("⚠️  警告：密码建议至少 8 位", "yellow"))
 
-    print("\n正在生成加密密钥（PBKDF2-SHA256，600000 次迭代）...")
+    from mindforge.core.encryption import KDFParams as _InitKDFParams
+    _kdf = _InitKDFParams()
+    print(
+        f"\n正在生成加密密钥（{_kdf.algorithm} "
+        f"N={_kdf.n:,} r={_kdf.r} p={_kdf.p}，内存硬限制 KDF）..."
+    )
 
     try:
         config = MemoryConfig(
@@ -1470,23 +1475,33 @@ def cmd_daemon(args):
     """
     from mindforge.daemon.server import run_daemon
 
-    # v6.6.2（F3）修复：加密库 fail-closed。key_file 存在即视为加密库
-    # （判定与 _get_memory 一致），而 daemon 主循环不支持密码解锁；此前
-    # 静默以 encrypted=False 打开加密库——查询全部走明文列返回空结果，
-    # 表现为「数据丢失」且无任何报错，若此时 add 还会产生明文/混杂数据。
+    # v6.9.27（O3）：加密库支持经 MINDFORGE_PASSWORD（或 TTY getpass）解锁；
+    # 无密码时保持 fail-closed（返回 1，绝不以 encrypted=False 静默强开）。
     from mindforge.core.paths import encryption_config
-    key_file, encrypted = encryption_config(args.db_path, args.key_file)
-    if encrypted:
+    try:
+        key_file, encrypted = encryption_config(args.db_path, args.key_file)
+    except ValueError:
+        key_file = args.key_file
+        encrypted = bool(key_file and Path(key_file).is_file())
+    password = os.environ.get("MINDFORGE_PASSWORD", "") or None
+    if encrypted and not password and sys.stdin.isatty():
+        import getpass as _gp
+
+        try:
+            password = _gp.getpass("请输入加密密码（daemon 解锁）：") or None
+        except (EOFError, OSError):
+            password = None
+    if encrypted and not password:
         print(c(
-            f"❌ 检测到加密数据库或密钥文件（{key_file}）：daemon 模式暂不支持密码解锁。",
+            f"❌ 检测到加密数据库或密钥文件（{key_file}），未提供解锁密码，daemon 拒绝启动。",
             "red",
         ))
         print(c(
-            "   为避免静默以明文模式打开加密库（查询空结果/混杂数据），已拒绝启动。",
+            "   请设置环境变量 MINDFORGE_PASSWORD（或在交互终端输入密码）后重试；",
             "yellow",
         ))
         print(c(
-            "   请改用其他子命令（会提示输入密码），或显式指定其他明文数据库路径。",
+            "   已保持 fail-closed，不会静默以明文模式打开加密库（避免空结果/混杂数据）。",
             "yellow",
         ))
         return 1
@@ -1494,6 +1509,8 @@ def cmd_daemon(args):
     return run_daemon(
         db_path=args.db_path,
         key_file=key_file,
+        encrypted=encrypted,
+        password=password,
     )
 
 
@@ -4566,6 +4583,12 @@ def main(argv=None):
         default=None,
         help="解密导入：加密导出时使用的密码（v5.7.3 新增）",
     )
+    p_import_json.add_argument(
+        "--batch-size",
+        type=int,
+        default=1000,
+        help="分批导入的批大小（默认 1000；单文件超过 100MB 仍拒绝全量内存导入）",
+    )
 
     # v5.4.6 新增
     p_import_csv = sub.add_parser("import-csv", help="从 CSV 导入记忆（v5.4.6 新增）")
@@ -4631,6 +4654,22 @@ def main(argv=None):
 
     p_doctor = sub.add_parser("doctor", help="全面诊断数据库（v5.1.8 新增）")
     p_doctor.add_argument("--fix", action="store_true", help="自动修复可修复的问题")
+    p_doctor.add_argument(
+        "--yes",
+        action="store_true",
+        help="非交互确认 doctor --fix 的写入修复（脚本/CI 场景必须显式指定）",
+    )
+
+    p_memory_report = sub.add_parser(
+        "memory-report", help="记忆库容量/FTS/运行健康报告（v6.9.27 新增）"
+    )
+    p_memory_report.add_argument(
+        "--json",
+        action="store_true",
+        dest="json_output",
+        default=argparse.SUPPRESS,
+        help="JSON 格式输出",
+    )
 
     # v6.7.1 P4：端侧部署自检（面向中小企业与独立开发者的一键本地化）
     p_deploy = sub.add_parser(
@@ -7921,6 +7960,7 @@ def _main_dispatch(args, parser=None):
         "backup": cmd_backup,
         "restore": cmd_restore,
         "doctor": cmd_doctor,
+        "memory-report": cmd_memory_report,
         "deploy": cmd_deploy,
         "audit-prune": cmd_audit_prune,
         "find": cmd_find,
@@ -9134,11 +9174,29 @@ def cmd_import_json(args):
         input_path = _safe_import_path(args.input)
     except ValueError as e:
         print(c(f"❌ 路径校验失败: {e}", "red"))
+        print(c("   单文件超过 100MB 上限时已拒绝全量内存导入，请先拆分文件后重试。", "yellow"))
         cm.close()
         return 1
 
     if not input_path.exists():
         print(c(f"\n❌ 文件不存在: {input_path}", "red"))
+        cm.close()
+        return 1
+
+    # v6.9.27（R8）：>100MB 文件在 read_text 前拦截，避免全量载入内存
+    try:
+        file_size = input_path.stat().st_size
+    except OSError as e:
+        print(c(f"\n❌ 无法读取文件信息: {e}", "red"))
+        cm.close()
+        return 1
+    if file_size > 100 * 1024 * 1024:
+        print(c(
+            f"\n❌ 文件大小 {file_size // (1024 * 1024)}MB 超过 100MB 单次导入上限，"
+            "已拒绝全量内存导入；请拆分为 ≤100MB 的文件后重试",
+            "red",
+        ))
+        cm.close()
         return 1
 
     try:
@@ -9146,9 +9204,10 @@ def cmd_import_json(args):
         # P2 #23 修复：外部文件用安全 JSON 解析
         from mindforge.core.storage import _safe_json_loads
 
-        data = _safe_json_loads(content)
+        data = _safe_json_loads(content, max_depth=32, max_size=100 * 1024 * 1024)
     except (json.JSONDecodeError, ValueError, OSError, IOError) as e:
         print(c(f"\n❌ JSON 解析失败: {e}", "red"))
+        cm.close()
         return 1
 
     if not isinstance(data, dict):
@@ -9210,7 +9269,7 @@ def cmd_import_json(args):
         return 1
 
     memories = data.get("memories", [])
-    if not memories:
+    if not isinstance(memories, list) or not memories:
         print(c("⚠️  未找到可导入的记忆", "yellow"))
         cm.close()
         return 0
@@ -9218,6 +9277,8 @@ def cmd_import_json(args):
     if not args.force:
         print(c(f"\n🔍 将导入 {len(memories)} 条记忆：", "cyan"))
         for mem in memories[:5]:
+            if not isinstance(mem, dict):
+                continue
             content_preview = (mem.get("content") or "")[:60]
             category = mem.get("category") or "general"
             print(f"   - [{category}] {content_preview}...")
@@ -9231,12 +9292,18 @@ def cmd_import_json(args):
 
     # v5.4.6 智能去重（加密导入走逐条导入，不支持去重）
     dedup_threshold = getattr(args, "dedup_threshold", 0.0) or 0.0
+    try:
+        batch_size = int(getattr(args, "batch_size", 1000) or 1000)
+    except (TypeError, ValueError):
+        batch_size = 1000
+    batch_size = max(1, min(100000, batch_size))
 
     if dedup_threshold > 0 and not encrypted_mode:
         stats = cm.import_json(
             str(input_path),
             skip_duplicates=not args.force,
             dedup_threshold=dedup_threshold,
+            progress_interval=batch_size,
         )
         print(c("\n✅ JSON 导入完成（智能去重）", "green"))
         print(f"   成功导入：{c(str(stats['imported']), 'green')} 条")
@@ -9246,19 +9313,27 @@ def cmd_import_json(args):
     else:
         imported = 0
         skipped = 0
-        for mem in memories:
-            try:
-                cm.add(
-                    content=mem.get("content", ""),
-                    category=mem.get("category", "general"),
-                    tags=mem.get("tags", []),
-                    privacy=PrivacyLevel.from_string(mem.get("privacy", "internal")),
-                    importance=Importance.from_string(mem.get("importance", "medium")),
-                    layer=MemoryLayer.from_string(mem.get("layer", "short_term")),
-                )
-                imported += 1
-            except (ValueError, TypeError):
-                skipped += 1
+        for start in range(0, len(memories), batch_size):
+            batch = memories[start:start + batch_size]
+            for mem in batch:
+                if not isinstance(mem, dict):
+                    skipped += 1
+                    continue
+                try:
+                    content_val = mem.get("content", "")
+                    if not isinstance(content_val, str):
+                        raise TypeError("content 必须是 str")
+                    cm.add(
+                        content=content_val,
+                        category=mem.get("category", "general"),
+                        tags=mem.get("tags", []),
+                        privacy=PrivacyLevel.from_string(mem.get("privacy", "internal")),
+                        importance=Importance.from_string(mem.get("importance", "medium")),
+                        layer=MemoryLayer.from_string(mem.get("layer", "short_term")),
+                    )
+                    imported += 1
+                except (ValueError, TypeError):
+                    skipped += 1
 
         print(c("\n✅ JSON 导入完成", "green"))
         print(f"   成功导入：{c(str(imported), 'green')} 条")
@@ -9687,15 +9762,25 @@ def cmd_rekey(args):
 
     # 先拿到配置判断加密状态
     # v5.6.8 修复：原调用 `_build_config(args)`，该函数从未定义（NameError）。
-    # 改为与 _get_memory 完全一致的配置构造：key_file 存在即视为加密库。
+    # v6.9.27（R4）修复：args.key_file 默认 None 时不再直接 Path(None) 抛
+    # TypeError；改用项目统一解析函数 resolve_key_file（默认解析到库同目录
+    # .key，兼容 legacy ./data/.key）。
+    from mindforge.core.paths import resolve_key_file
+
+    resolved_key = resolve_key_file(args.db_path, getattr(args, "key_file", None))
+    key_exists = Path(resolved_key).is_file()
+    if not key_exists:
+        print(c(
+            f"❌ 密钥文件不存在: {resolved_key}（默认查找数据库同目录 .key，"
+            "可用 --key-file 指定；若尚未启用加密请先 init）",
+            "red",
+        ))
+        return 1
     config = MemoryConfig(
         db_path=args.db_path,
-        key_file=args.key_file,
-        encrypted=Path(args.key_file).exists(),
+        key_file=resolved_key,
+        encrypted=True,
     )
-    if not config.encrypted:
-        print(c("❌ 加密未启用，无法执行 rekey", "red"))
-        return 1
 
     # 检查密钥文件是否存在
     key_params = get_key_params(config.key_file)
@@ -9811,7 +9896,6 @@ def cmd_rekey(args):
                 new_password=new_password,
                 new_iterations=args.iterations,
             )
-            cm.close()
         except Exception as e:
             print(c(f"❌ rekey 失败：{e}", "red"))
             print(
@@ -9821,6 +9905,13 @@ def cmd_rekey(args):
                 )
             )
             return 1
+        finally:
+            try:
+                close_fn = getattr(cm, "close", None)
+                if close_fn is not None:
+                    close_fn()
+            except Exception:
+                pass
     finally:
         os.environ.pop("MINDFORGE_PASSWORD", None)
 
@@ -9847,6 +9938,8 @@ def cmd_rekey(args):
     print(f"  密钥备份:        {result['backup_path']}")
     print()
     print(c("💡 建议：确认一切正常后可手动删除 .key.bak 备份文件", "cyan"))
+    print(c("🔑 恢复提醒：请离线、分地保管新的密钥文件（.key）与加密口令，", "yellow"))
+    print(c("   口令与密钥文件分离备份；口令丢失无法找回，二者缺一不可恢复数据。", "yellow"))
 
     return 0
 
@@ -9864,10 +9957,16 @@ def cmd_backup(args):
 
     try:
         result = cm.backup(output_path=args.output)
-        cm.close()
     except Exception as e:
         print(c(f"❌ 备份失败：{e}", "red"))
         return 1
+    finally:
+        try:
+            cm.close()
+        except Exception:
+            pass
+
+    recovery_hint = "请将备份文件与密钥文件(.key)、口令离线分地保管，三者按各自恢复路径隔离存放"
 
     if _json_mode:
         _json_out(
@@ -9879,6 +9978,7 @@ def cmd_backup(args):
                 "memory_count": result["memory_count"],
                 "encrypted": result["encrypted"],
                 "version": result["version"],
+                "recovery_hint": recovery_hint,
             }
         )
         return 0
@@ -9899,6 +9999,7 @@ def cmd_backup(args):
         print(c("请像保管密码一样保管此备份文件。", "yellow"))
         print()
     print(c("💡 建议：将备份文件存储到离线/异地位置，确保灾备安全", "cyan"))
+    print(c(f"🔑 恢复提醒：{recovery_hint}。", "yellow"))
 
     return 0
 
@@ -10105,10 +10206,22 @@ def cmd_deploy(args):
         _add("sqlite_fts5_trigram", False, f"失败: {e}",
              "Python 自带 SQLite 缺 FTS5/trigram，需更换编译带 --enable-fts5 的解释器")
 
-    # 磁盘
+    # 磁盘（v6.9.27 R8：检查记忆库所在卷而非 cwd 所在卷）
     try:
-        free_mb = _shutil.disk_usage(os.getcwd()).free / 1024 / 1024
-        _add("disk", free_mb >= 100, f"可用 {free_mb:.0f}MB",
+        raw_db = (
+            getattr(args, "db_path", None)
+            or os.environ.get("MINDFORGE_DB_PATH")
+            or os.path.join(os.getcwd(), "memory.db")
+        )
+        target_dir = os.path.dirname(os.path.abspath(os.path.expanduser(str(raw_db))))
+        probe_dir = target_dir
+        while probe_dir and not os.path.exists(probe_dir):
+            parent = os.path.dirname(probe_dir)
+            if parent == probe_dir:
+                break
+            probe_dir = parent
+        free_mb = _shutil.disk_usage(probe_dir or os.getcwd()).free / 1024 / 1024
+        _add("disk", free_mb >= 100, f"可用 {free_mb:.0f}MB（库目录 {target_dir}）",
              "" if free_mb >= 100 else "建议预留 ≥100MB（记忆库+WAL+备份）")
     except Exception as e:
         _add("disk", False, str(e))
@@ -10123,10 +10236,10 @@ def cmd_deploy(args):
             _add("crypto", True, "cryptography 可用（AES-256-GCM 端侧加密就绪）")
         else:
             _add("crypto", False, "未安装 cryptography",
-                 "pip install mindforge-memory[full] 或 pip install cryptography")
+                 "pip install -e .[embedding] 或 pip install cryptography")
     except ImportError:
         _add("crypto", False, "cryptography 探测失败（依赖损坏）",
-             "pip install mindforge-memory[full] 或 pip install cryptography")
+             "pip install -e .[embedding] 或 pip install cryptography")
 
     # 嵌入引擎（可选增强，缺失=降级三路检索）
     try:
@@ -10164,151 +10277,270 @@ def cmd_deploy(args):
 
 
 def cmd_doctor(args):
-    """全面诊断数据库（v5.1.8 新增）"""
+    """全面诊断数据库（v5.1.8 新增；v6.9.27 R6 增加 --fix 安全护栏）"""
     cm = _get_memory(args)
-    print_banner()
-    print(c("🔧 MindForge 全面诊断", "bold"))
-    print("=" * 50)
+    fix = bool(getattr(args, "fix", False))
+    assume_yes = bool(getattr(args, "yes", False))
 
-    issues = []
-    fixes_applied = 0
-
-    # 1. 完整性检查
-    print(c("\n[1/7] 数据库完整性...", "cyan"))
-    health = cm.health_check()
-    if health["integrity_check"] == "ok":
-        print("  ✅ 完整性校验通过")
-    else:
-        print(f"  🚨 完整性校验失败: {health['integrity_check']}")
-        issues.append("数据库完整性校验失败，可能存在损坏")
-
-    # 2. FTS 孤立记录
-    print(c("\n[2/7] FTS 索引一致性...", "cyan"))
-    if health["fts_orphans"] == 0:
-        print("  ✅ FTS 索引无孤立记录")
-    else:
-        print(f"  ⚠️  发现 {health['fts_orphans']} 条孤立 FTS 记录")
-        if args.fix:
-            cm.rebuild_fts()
-            print("  ✅ 已重建 FTS 索引")
-            fixes_applied += 1
-        else:
-            # v6.1.3 文案修复：此前建议「运行 vacuum 命令」是错误指引，
-            # --fix 的实际修复动作是 rebuild_fts()
-            issues.append("存在孤立 FTS 记录，加 --fix 可重建 FTS 索引")
-
-    # 3. 索引检查
-    print(c("\n[3/7] 数据库索引...", "cyan"))
-    idx = health["indexes"]
-    if idx["found"] == idx["expected"]:
-        print(f"  ✅ 索引完整 ({idx['found']}/{idx['expected']})")
-    else:
-        print(f"  ⚠️  索引缺失: {idx['found']}/{idx['expected']}")
-        if idx["missing"]:
-            print(f"     缺失: {', '.join(idx['missing'])}")
-        issues.append("存在缺失索引，可能影响查询性能")
-
-    # 4. 加密一致性
-    print(c("\n[4/7] 加密一致性...", "cyan"))
-    if health["encrypted_inconsistent"] == 0:
-        print("  ✅ 加密状态一致")
-    else:
-        print(f"  🚨 {health['encrypted_inconsistent']} 条记忆加密状态异常")
-        issues.append("存在加密不一致的记忆")
-
-    # 5. 数据库版本
-    # v6.7.6 F1：get_db_version() 现在返回真实值；不再恒 1 假绿灯。
-    print(c("\n[5/7] 数据库版本...", "cyan"))
     try:
-        current_ver = cm.storage.get_db_version()
-        latest_ver = cm.storage.get_latest_db_version()
-        version_detail = cm.storage.get_db_version_detail()
-        if not version_detail.get("table_exists") or current_ver == 0:
-            print("  ⚠️  版本表缺失/未初始化（v0），请执行 migrate")
-            if args.fix:
-                result = cm.storage.migrate_to_latest()
-                print(f"  ✅ 已迁移到 v{result['final_version']}")
-                fixes_applied += 1
-            else:
-                issues.append("数据库版本表缺失/未初始化，建议运行 migrate")
-        elif current_ver >= latest_ver:
-            print(f"  ✅ 版本最新 (v{current_ver})")
-        else:
-            print(f"  ⚠️  schema v{current_ver} 落后于 v{latest_ver}，请执行 migrate")
-            if args.fix:
-                result = cm.storage.migrate_to_latest()
-                print(f"  ✅ 已迁移到 v{result['final_version']}")
-                fixes_applied += 1
-            else:
-                issues.append("数据库版本落后，建议运行 migrate --force")
-    except (sqlite3.OperationalError, ValueError) as e:
-        print(f"  ⚠️  无法获取版本: {e}")
+        print_banner()
+        print(c("🔧 MindForge 全面诊断", "bold"))
+        print("=" * 50)
 
-    # 6. 孤儿数据（v6.1.3 新增：图谱失效引用 + 子表孤儿行）
-    # 背景：v6.1.2 之前级联删除存在 4 处 bug（kg_edges 表名错误等），
-    # 历史硬删除留下的脏数据不会自愈，此项检查并可选修复。
-    print(c("\n[7/7] 孤儿数据一致性...", "cyan"))
-    try:
-        rep = cm._storage.repair_orphaned_data(dry_run=not args.fix)
-        g = rep["graph"]
-        orphan_total = sum(rep["orphans"].values())
-        stale = g["stale_refs_removed"]
-        deleted_rels = g["relations_deleted"]
-        if stale == 0 and orphan_total == 0:
-            print("  ✅ 图谱引用与子表记录无孤儿数据")
+        issues = []
+        fixes_applied = 0
+
+        # 1. 完整性检查
+        print(c("\n[1/7] 数据库完整性...", "cyan"))
+        health = cm.health_check()
+        integrity_bad = health.get("integrity_check") != "ok"
+        if not integrity_bad:
+            print("  ✅ 完整性校验通过")
         else:
-            print(f"  ⚠️  发现孤儿数据：图谱失效引用 {stale} 处"
-                  f"（涉及关系 {deleted_rels} 条已无支撑记忆），"
-                  f"子表孤儿行 {orphan_total} 行")
-            for table, cnt in rep["orphans"].items():
-                print(f"     - {table}: {cnt} 行引用不存在的记忆")
-            if args.fix:
-                print("  ✅ 已修复：失效引用已移除，空关系与孤儿行已删除"
-                      "（孤儿嵌入一并清理，不留派生数据）")
+            print(f"  🚨 完整性校验失败: {health['integrity_check']}")
+            issues.append("数据库完整性校验失败，可能存在损坏")
+
+        # --fix 安全护栏状态（惰性初始化：仅在真正发生写修复前做强制备份）
+        destructive_blocked = [False]
+        backup_done = [False]
+
+        def _allow_fix_write(action_desc: str, skip_issue: str | None = None) -> bool:
+            if not fix:
+                return False
+            # 护栏 1：integrity_check 非 ok 或加密不一致时拒绝一切破坏性修复，
+            # 防止 rebuild/清理把尚可恢复的数据二次破坏，提示离线恢复。
+            if destructive_blocked[0] or integrity_bad or health.get("encrypted_inconsistent", 0) > 0:
+                if not destructive_blocked[0]:
+                    destructive_blocked[0] = True
+                    print(c(
+                        "  ⛔ 数据库完整性或加密一致性未通过：拒绝执行 --fix 写入修复！\n"
+                        "     请先离线备份库文件（及 .key），通过备份离线恢复后再重跑 doctor。",
+                        "red",
+                    ))
+                if skip_issue and skip_issue not in issues:
+                    issues.append(skip_issue)
+                return False
+            # 护栏 2：写修复前强制在线备份；备份失败一律拒绝修复
+            if not backup_done[0]:
+                try:
+                    storage_obj = getattr(cm, "_storage", None) or cm.storage
+                    bk = storage_obj.create_backup()
+                    if not isinstance(bk, dict) or not bk.get("success"):
+                        raise RuntimeError(str((bk or {}).get("error", "备份未成功")))
+                    backup_done[0] = True
+                    print(f"  💾 修复前安全备份已完成：{bk.get('path')}")
+                except Exception as e:
+                    destructive_blocked[0] = True
+                    print(c(f"  ⛔ 修复前自动备份失败（{e}），已拒绝执行写修复", "red"))
+                    if skip_issue and skip_issue not in issues:
+                        issues.append(skip_issue)
+                    return False
+            # 护栏 3：确认——TTY 下交互询问；非交互必须显式 --yes，严禁阻塞 input()
+            if assume_yes:
+                return True
+            stdin_tty = bool(getattr(sys.stdin, "isatty", lambda: False)())
+            if stdin_tty:
+                try:
+                    answer = input(f"  确认执行「{action_desc}」？[y/N]: ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    answer = ""
+                if answer in ("y", "yes"):
+                    return True
+                print(f"  ⏭ 已取消 {action_desc}")
+                if skip_issue and skip_issue not in issues:
+                    issues.append(skip_issue)
+                return False
+            print(f"  ⏭ 非交互环境未指定 --yes，跳过「{action_desc}」（脚本确认请显式加 --yes）")
+            if skip_issue and skip_issue not in issues:
+                issues.append(skip_issue)
+            return False
+
+        # 2. FTS 孤立记录
+        print(c("\n[2/7] FTS 索引一致性...", "cyan"))
+        if health["fts_orphans"] == 0:
+            print("  ✅ FTS 索引无孤立记录")
+        else:
+            print(f"  ⚠️  发现 {health['fts_orphans']} 条孤立 FTS 记录")
+            if _allow_fix_write(
+                "重建 FTS 索引（rebuild_fts）",
+                "存在孤立 FTS 记录，可加 --fix --yes 重建 FTS 索引",
+            ):
+                cm.rebuild_fts()
+                print("  ✅ 已重建 FTS 索引")
                 fixes_applied += 1
             else:
-                issues.append(
+                # v6.1.3 文案修复：--fix 的实际修复动作是 rebuild_fts()
+                if not fix:
+                    issues.append("存在孤立 FTS 记录，加 --fix 可重建 FTS 索引")
+        # 加密不一致时也拒绝 schema 写入迁移
+        enc_bad = health.get("encrypted_inconsistent", 0) > 0
+
+        # 3. 索引检查
+        print(c("\n[3/7] 数据库索引...", "cyan"))
+        idx = health["indexes"]
+        if idx["found"] == idx["expected"]:
+            print(f"  ✅ 索引完整 ({idx['found']}/{idx['expected']})")
+        else:
+            print(f"  ⚠️  索引缺失: {idx['found']}/{idx['expected']}")
+            if idx["missing"]:
+                print(f"     缺失: {', '.join(idx['missing'])}")
+            issues.append("存在缺失索引，可能影响查询性能")
+
+        # 4. 加密一致性
+        print(c("\n[4/7] 加密一致性...", "cyan"))
+        if not enc_bad:
+            print("  ✅ 加密状态一致")
+        else:
+            print(f"  🚨 {health['encrypted_inconsistent']} 条记忆加密状态异常")
+            issues.append("存在加密不一致的记忆")
+
+        # 5. 数据库版本
+        # v6.7.6 F1：get_db_version() 现在返回真实值；不再恒 1 假绿灯。
+        print(c("\n[5/7] 数据库版本...", "cyan"))
+        try:
+            current_ver = cm.storage.get_db_version()
+            latest_ver = cm.storage.get_latest_db_version()
+            version_detail = cm.storage.get_db_version_detail()
+            if not version_detail.get("table_exists") or current_ver == 0:
+                print("  ⚠️  版本表缺失/未初始化（v0），请执行 migrate")
+                if _allow_fix_write("数据库版本迁移（migrate_to_latest）"):
+                    result = cm.storage.migrate_to_latest()
+                    print(f"  ✅ 已迁移到 v{result['final_version']}")
+                    fixes_applied += 1
+                elif not fix:
+                    issues.append("数据库版本表缺失/未初始化，建议运行 migrate")
+            elif current_ver >= latest_ver:
+                print(f"  ✅ 版本最新 (v{current_ver})")
+            else:
+                print(f"  ⚠️  schema v{current_ver} 落后于 v{latest_ver}，请执行 migrate")
+                if _allow_fix_write("数据库版本迁移（migrate_to_latest）"):
+                    result = cm.storage.migrate_to_latest()
+                    print(f"  ✅ 已迁移到 v{result['final_version']}")
+                    fixes_applied += 1
+                elif not fix:
+                    issues.append("数据库版本落后，建议运行 migrate --force")
+        except (sqlite3.OperationalError, ValueError) as e:
+            print(f"  ⚠️  无法获取版本: {e}")
+
+        # 6. 孤儿数据（v6.1.3 新增：图谱失效引用 + 子表孤儿行）
+        # 背景：v6.1.2 之前级联删除存在 4 处 bug（kg_edges 表名错误等），
+        # 历史硬删除留下的脏数据不会自愈，此项检查并可选修复。
+        print(c("\n[6/7] 孤儿数据一致性...", "cyan"))
+        try:
+            # 先 dry_run 统计，确认授权后再真正清理（不再 --fix 即无确认直接删）
+            rep = cm._storage.repair_orphaned_data(dry_run=True)
+            g = rep["graph"]
+            orphan_total = sum(rep["orphans"].values())
+            stale = g["stale_refs_removed"]
+            deleted_rels = g["relations_deleted"]
+            if stale == 0 and orphan_total == 0:
+                print("  ✅ 图谱引用与子表记录无孤儿数据")
+            else:
+                print(f"  ⚠️  发现孤儿数据：图谱失效引用 {stale} 处"
+                      f"（涉及关系 {deleted_rels} 条已无支撑记忆），"
+                      f"子表孤儿行 {orphan_total} 行")
+                for table, cnt in rep["orphans"].items():
+                    print(f"     - {table}: {cnt} 行引用不存在的记忆")
+                orphan_issue = (
                     f"孤儿数据：图谱失效引用 {stale} 处 / 子表孤儿 "
-                    f"{orphan_total} 行，加 --fix 可修复")
-    except Exception as e:
-        print(f"  ⚠️  孤儿数据检查失败: {e}")
+                    f"{orphan_total} 行，加 --fix --yes 可修复")
+                if _allow_fix_write("清理孤儿数据（repair_orphaned_data）", orphan_issue):
+                    cm._storage.repair_orphaned_data(dry_run=False)
+                    print("  ✅ 已修复：失效引用已移除，空关系与孤儿行已删除"
+                          "（孤儿嵌入一并清理，不留派生数据）")
+                    fixes_applied += 1
+                elif not fix:
+                    issues.append(orphan_issue)
+        except Exception as e:
+            print(f"  ⚠️  孤儿数据检查失败: {e}")
 
-    # 7. 审计日志增长（v6.2.0 新增：搜索流水是 audit_log 主要膨胀源）
-    print(c("\n[7/7] 审计日志增长...", "cyan"))
+        # 7. 审计日志增长（v6.2.0 新增：搜索流水是 audit_log 主要膨胀源）
+        print(c("\n[7/7] 审计日志增长...", "cyan"))
+        try:
+            conn = cm._storage._get_conn()
+            total_audit = conn.execute(
+                "SELECT COUNT(*) FROM audit_log").fetchone()[0]
+            search_audit = conn.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE action='search'").fetchone()[0]
+            if total_audit <= 50000:
+                print(f"  ✅ 审计日志规模健康（{total_audit} 行，其中搜索流水 {search_audit}）")
+            else:
+                pct = search_audit * 100 // max(total_audit, 1)
+                print(f"  ⚠️  审计日志 {total_audit} 行，搜索流水占 {pct}%")
+                print("     建议: mindforge audit-prune --days 90 释放历史搜索流水")
+                print("     （合规类审计（写/删/导出）默认保留，不受影响）")
+                issues.append(
+                    f"审计日志增长至 {total_audit} 行（搜索流水 {search_audit}），"
+                    "可用 audit-prune 裁剪")
+        except Exception as e:
+            print(f"  ⚠️  审计日志检查失败: {e}")
+
+        # 汇总
+        print(c("\n" + "=" * 50, "reset"))
+        if not issues:
+            print(c("🎉 诊断完成，未发现问题！", "green"))
+        else:
+            print(c(f"⚠️  发现 {len(issues)} 个问题:", "yellow"))
+            for i, issue in enumerate(issues, 1):
+                print(f"   {i}. {issue}")
+            if fix:
+                print(c(f"\n✅ 已自动修复 {fixes_applied} 个问题", "green"))
+            else:
+                print(c("\n💡 加 --fix 参数自动修复可修复的问题（脚本场景加 --fix --yes）", "cyan"))
+
+        return 0 if not issues else 1
+    finally:
+        try:
+            cm.close()
+        except Exception:
+            pass
+
+
+def cmd_memory_report(args):
+    """记忆库容量/FTS/健康报告（v6.9.27 新增 CLI 入口，封装 cm.memory_report()）"""
+    cm = _get_memory(args)
     try:
-        conn = cm._storage._get_conn()
-        total_audit = conn.execute(
-            "SELECT COUNT(*) FROM audit_log").fetchone()[0]
-        search_audit = conn.execute(
-            "SELECT COUNT(*) FROM audit_log WHERE action='search'").fetchone()[0]
-        if total_audit <= 50000:
-            print(f"  ✅ 审计日志规模健康（{total_audit} 行，其中搜索流水 {search_audit}）")
-        else:
-            pct = search_audit * 100 // max(total_audit, 1)
-            print(f"  ⚠️  审计日志 {total_audit} 行，搜索流水占 {pct}%")
-            print("     建议: mindforge audit-prune --days 90 释放历史搜索流水")
-            print("     （合规类审计（写/删/导出）默认保留，不受影响）")
-            issues.append(
-                f"审计日志增长至 {total_audit} 行（搜索流水 {search_audit}），"
-                "可用 audit-prune 裁剪")
-    except Exception as e:
-        print(f"  ⚠️  审计日志检查失败: {e}")
+        rep = cm.memory_report()
+    finally:
+        cm.close()
+    if _json_mode or getattr(args, "json_output", False):
+        _json_out(rep)
+        return 0
 
-    # 汇总
-    print(c("\n" + "=" * 50, "reset"))
-    if not issues:
-        print(c("🎉 诊断完成，未发现问题！", "green"))
-    else:
-        print(c(f"⚠️  发现 {len(issues)} 个问题:", "yellow"))
-        for i, issue in enumerate(issues, 1):
-            print(f"   {i}. {issue}")
-        if args.fix:
-            print(c(f"\n✅ 已自动修复 {fixes_applied} 个问题", "green"))
-        else:
-            print(c("\n💡 加 --fix 参数自动修复可修复的问题", "cyan"))
-
-    cm.close()
-    return 0 if not issues else 1
+    print(c("\n📊 MindForge 记忆库报告（memory-report）", "bold"))
+    print("=" * 56)
+    print(f"版本:          {rep.get('version', '-')}")
+    print(f"静态加密:      {'是' if rep.get('encrypted_at_rest') else '否'}")
+    print(f"总记忆数:      {rep.get('total_memories', 0)}")
+    print(f"回收站数量:    {rep.get('trash_count', 0)}")
+    size_info = rep.get("size_bytes") or {}
+    content_bytes = (
+        size_info.get("content_bytes", 0) + size_info.get("ciphertext_bytes", 0)
+        if isinstance(size_info, dict) else (size_info or 0)
+    )
+    print(f"内容字节合计:  {content_bytes} bytes")
+    db_info = rep.get("database") or {}
+    if isinstance(db_info, dict) and db_info.get("page_count"):
+        db_bytes = db_info["page_count"] * db_info.get("page_size", 4096)
+        print(f"数据库页体积:  {round(db_bytes / (1024 * 1024), 2)} MB"
+              f"（WAL {round(db_info.get('wal_bytes', 0) / 1024, 1)} KB）")
+    layers = rep.get("layers") or {}
+    if layers:
+        print(c("\n层级分布", "cyan"))
+        for k, v in layers.items():
+            print(f"  {k:<14} {v}")
+    fts = rep.get("fts") or {}
+    if fts:
+        print(c("\nFTS 索引", "cyan"))
+        print(f"  一致(consistent): {fts.get('consistent')}")
+        if "rows" in fts:
+            print(f"  rows: {fts['rows']}")
+    if isinstance(db_info, dict) and db_info:
+        print(c("\n数据库状态", "cyan"))
+        for k in ("journal_mode", "schema_version", "page_count", "page_size"):
+            if k in db_info:
+                print(f"  {k}: {db_info[k]}")
+    return 0
 
 
 def cmd_find(args):
@@ -10874,7 +11106,9 @@ def cmd_db_restore(args):
             cm.close()
             return 0
 
-    result = cm.restore_backup(
+    # 注意：MindForge.restore_backup 为 ZIP 备份静态恢复方法；
+    # db-restore 针对 .db 文件备份，应调用 StorageEngine.restore_backup。
+    result = cm.storage.restore_backup(
         backup_path=str(backup_file),
         create_backup_before=not args.no_pre_backup,
     )

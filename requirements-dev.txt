@@ -13,7 +13,7 @@ pytest-timeout==2.4.0
 # High 级 0 → 0，门禁档无新增；新增 2 条 Low 级 B105 误报
 # （token_estimate / auth_secret 键名启发式，值为 0 / None），低于 -lll 阈值。
 # 惯例不变：后续再升级 bandit 仍须单独提交并复核 bandit -lll 输出。
-# security job 使用未固定安装的 bandit，不受此 pin 影响。
+# security job 安装 requirements-dev.txt，bandit 使用该 pin 版本。
 bandit==1.9.4
 pip-audit==2.10.1
 # v6.9.21：Ruff lint 门禁入 CI（选择器固化在 pyproject.toml [tool.ruff]）

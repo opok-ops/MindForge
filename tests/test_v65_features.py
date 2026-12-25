@@ -13,8 +13,9 @@ import math
 import random
 import sys
 import unittest
+from pathlib import Path
 
-sys.path.insert(0, "/home/z/my-project/MindForge")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mindforge.core.embedding import (
     EmbeddingEngine,

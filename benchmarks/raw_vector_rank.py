@@ -5,12 +5,26 @@
 若裸向量也低 -> BGE-small 嵌入质量受限。
 """
 import json
+import os
 import re
 import sys
+from pathlib import Path
 import numpy as np
 
-sys.path.insert(0, "/home/z/my-project/MindForge")
-DATA = "/home/z/my-project/tmp/locomo/locomo-main/data/locomo10.json"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+
+def _data_arg() -> str:
+    args = sys.argv[1:]
+    for i, a in enumerate(args):
+        if a == "--data" and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith("--data="):
+            return a.split("=", 1)[1]
+    return os.environ.get("MF_LOCOMO_DATA", "locomo10.json")
+
+
+DATA = _data_arg()
 
 STOP = set("""a an the and or but if so of to in on at by for with from about into
 over after before between out during without within is are was were be been being

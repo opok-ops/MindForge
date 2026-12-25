@@ -18,8 +18,8 @@ MindForge v6.0.0 功能 1：一键导入记忆（ChatGPT / Claude 对话记录�
 
 from __future__ import annotations
 
-import json
 import logging
+import math
 import re
 import time
 from pathlib import Path
@@ -152,6 +152,29 @@ def is_user_signal(text: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+class ParsedMessageList(list):
+    """统一消息列表（list 子类，向后兼容既有 isinstance/相等性断言）。
+
+    额外携带 ``truncated`` 标记：当遍历时达到 MAX_IMPORT_MESSAGES 提前截断时
+    置 True，供 import_chat_history 统计与审计识别（v6.9.27 O6/Y8）。
+    """
+
+    def __init__(self, iterable=(), truncated: bool = False):
+        super().__init__(iterable)
+        self.truncated = bool(truncated)
+
+
+def _safe_ts(value: Any) -> float:
+    """安全解析时间戳：拒绝 NaN/inf/bool/非数值字符串，异常统一回落 0.0。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return 0.0
+    try:
+        ts = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return ts if math.isfinite(ts) else 0.0
+
+
 def _extract_text_from_part(part: Any) -> str:
     """从 ChatGPT mapping node 的 message.content.parts 提取纯文本"""
     if not isinstance(part, dict):
@@ -180,7 +203,7 @@ def parse_chatgpt_export(data: Any) -> List[Dict[str, Any]]:
 
     返回 [{"role","text","ts"}]，按会话时间排序。
     """
-    messages: List[Dict[str, Any]] = []
+    messages: ParsedMessageList = ParsedMessageList()
     if isinstance(data, list):
         convs = [c for c in data if isinstance(c, dict)]
     elif isinstance(data, dict):
@@ -194,23 +217,30 @@ def parse_chatgpt_export(data: Any) -> List[Dict[str, Any]]:
             continue
 
         for _node_id, node in mapping.items():
+            # v6.9.27（O6/Y8）：达到条数上限立即截断遍历，避免超大导出撑爆内存
+            if len(messages) >= MAX_IMPORT_MESSAGES:
+                messages.truncated = True
+                logger.warning(
+                    "ChatGPT 导出消息数达到上限 %d，剩余消息已截断",
+                    MAX_IMPORT_MESSAGES,
+                )
+                break
             if not isinstance(node, dict):
                 continue
             msg = node.get("message")
             if not isinstance(msg, dict):
                 continue
-            role = msg.get("author", {}).get("role", "")
-            if role not in ("user", "assistant"):
+            author = msg.get("author")
+            role = author.get("role") if isinstance(author, dict) else ""
+            if not isinstance(role, str) or role not in ("user", "assistant"):
                 continue
             text = _extract_text_from_part(msg)
             if not text.strip():
                 continue
-            ts = msg.get("create_time") or 0.0
-            try:
-                ts = float(ts)
-            except (TypeError, ValueError):
-                ts = 0.0
+            ts = _safe_ts(msg.get("create_time"))
             messages.append({"role": role, "text": text, "ts": ts})
+        if messages.truncated:
+            break
 
     messages.sort(key=lambda m: m["ts"])
     return messages
@@ -225,7 +255,7 @@ def parse_claude_export(data: Any) -> List[Dict[str, Any]]:
 
     返回统一消息列表。
     """
-    messages: List[Dict[str, Any]] = []
+    messages: ParsedMessageList = ParsedMessageList()
     if isinstance(data, list):
         conv_iter = [c for c in data if isinstance(c, dict)]
     elif isinstance(data, dict):
@@ -255,9 +285,19 @@ def parse_claude_export(data: Any) -> List[Dict[str, Any]]:
         if not isinstance(chat, list):
             continue
         for m in chat:
+            # v6.9.27（O6/Y8）：达到条数上限立即截断遍历
+            if len(messages) >= MAX_IMPORT_MESSAGES:
+                messages.truncated = True
+                logger.warning(
+                    "Claude 导出消息数达到上限 %d，剩余消息已截断",
+                    MAX_IMPORT_MESSAGES,
+                )
+                break
             if not isinstance(m, dict):
                 continue
             role = m.get("sender") or m.get("role") or ""
+            if not isinstance(role, str):
+                continue
             # Claude 导出用 human/assistant；统一为 user/assistant
             role = {"human": "user", "assistant": "assistant"}.get(role, role)
             if role not in ("user", "assistant"):
@@ -265,12 +305,10 @@ def parse_claude_export(data: Any) -> List[Dict[str, Any]]:
             text = m.get("text") or m.get("content") or ""
             if not isinstance(text, str) or not text.strip():
                 continue
-            ts = m.get("timestamp") or m.get("created_at") or 0.0
-            try:
-                ts = float(ts)
-            except (TypeError, ValueError):
-                ts = 0.0
+            ts = _safe_ts(m.get("timestamp") or m.get("created_at"))
             messages.append({"role": role, "text": text, "ts": ts})
+        if messages.truncated:
+            break
     messages.sort(key=lambda m: m["ts"])
     return messages
 
@@ -363,10 +401,20 @@ def load_export_file(path_str: str) -> Any:
       `..` 成员的 .json 跳过（zip-slip 防护）；所有候选都不可读时抛
       ValueError（中文文案，CLI 直接展示）。
     """
+    # v6.9.27（O6/Y8）：非 ZIP 与 ZIP 分支统一走带深度/大小护栏的 _safe_json_loads
+    from mindforge.core.storage import _safe_json_loads
+
     path = Path(path_str)
     if path.suffix.lower() != ".zip":
+        size_bytes = path.stat().st_size
+        if size_bytes > MAX_EXPORT_SIZE:
+            raise ValueError(export_size_error(size_bytes) or "导出文件超过大小上限")
         with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+            raw_text = f.read(MAX_EXPORT_SIZE + 1)
+        if len(raw_text) > MAX_EXPORT_SIZE:
+            raise ValueError(export_size_error(len(raw_text)) or "导出文件超过大小上限")
+        return _safe_json_loads(
+            raw_text, max_depth=32, max_size=MAX_EXPORT_SIZE + 1)
 
     import zipfile
     with zipfile.ZipFile(path) as zf:
@@ -396,7 +444,11 @@ def load_export_file(path_str: str) -> Any:
                 "ZIP 内导出文件超过 %d MB 上限（MAX_EXPORT_SIZE），已拒绝解析"
                 % (MAX_EXPORT_SIZE // (1024 * 1024)))
         try:
-            return json.loads(raw.decode("utf-8"))
+            return _safe_json_loads(
+                raw.decode("utf-8"),
+                max_depth=32,
+                max_size=MAX_EXPORT_SIZE + 1,
+            )
         except (ValueError, UnicodeDecodeError) as e:
             raise ValueError(
                 f"ZIP 内 {target.filename} 不是合法 JSON 导出文件: {e}") from e
@@ -428,6 +480,7 @@ def import_chat_history(mf, data: Any, dry_run: bool = False,
         "success": True,
         "platform": platform,
         "messages_parsed": len(messages),
+        "messages_truncated": bool(getattr(messages, "truncated", False)),
         "memories_candidate": len(payloads),
         "imported": 0,
         # 命名说明（v6.1.2 校正）：本字段是「解析出的消息数 − 实际生成的候选记忆数」，
@@ -457,5 +510,6 @@ def import_chat_history(mf, data: Any, dry_run: bool = False,
     stats["imported"] = imported
     mf._storage._add_audit(
         "import_chat", "", actor or "", session_id or "", "",
-        {"platform": platform, "parsed": len(messages), "imported": imported})
+        {"platform": platform, "parsed": len(messages), "imported": imported,
+         "truncated": stats["messages_truncated"]})
     return stats

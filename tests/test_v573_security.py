@@ -179,7 +179,7 @@ class TestLegacyKeyFileNoAutoUpgrade(unittest.TestCase):
                     {
                         "version": "5.4",
                         "kdf": "PBKDF2-SHA256",
-                        "iterations": 1000,
+                        "iterations": 60000,
                         "salt": base64.b64encode(salt).decode(),
                         "data": base64.b64encode(b"legacy-blob").decode(),
                     },

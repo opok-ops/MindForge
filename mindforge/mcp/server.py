@@ -5,6 +5,12 @@ Implements MCP 2024-11-05 over stdio JSON-RPC.
 Launch options:
   python -m MindForge.mcp.server --db-path ./memory.db
   MindForge-mcp --db-path ./memory.db
+  MindForge-mcp --db-path ./enc.db --password <pwd>   # or MINDFORGE_PASSWORD
+
+Tool governance (v6.9.27):
+  - MINDFORGE_READONLY=1: only read-only whitelisted tools are allowed.
+  - MINDFORGE_MCP_DISABLED_TOOLS=name1,name2: block specific tools by name
+    (independent of MINDFORGE_READONLY; TOOL_SCHEMAS / HANDLERS stay at 90).
 """
 from __future__ import annotations
 
@@ -1372,8 +1378,28 @@ def h_memory_list(mf, args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def h_memory_stats(mf, args: Dict[str, Any]) -> Dict[str, Any]:
-    return _clean(mf.stats(
+    stats = _clean(mf.stats(
         actor=_caller(args), session_id=str(args.get("session_id") or "")))
+    # v6.9.27（O15）：附加 memory_report 关键健康摘要（仅聚合统计，
+    # 不含明文/tags；不新增工具、不改动原 stats 返回字段）。
+    if isinstance(stats, dict):
+        try:
+            rep = mf.memory_report()
+            fts = rep.get("fts") or {}
+            dbinfo = rep.get("database") or {}
+            stats["memory_report"] = {
+                "total_memories": int(rep.get("total_memories", 0) or 0),
+                "trash_count": int(rep.get("trash_count", 0) or 0),
+                "expired_ttl_count": int(rep.get("expired_ttl_count", 0) or 0),
+                "fts_consistent": bool(fts.get("consistent", False))
+                if isinstance(fts, dict) else False,
+                "encrypted_at_rest": bool(rep.get("encrypted_at_rest", False)),
+                "journal_mode": str(dbinfo.get("journal_mode", "unknown"))
+                if isinstance(dbinfo, dict) else "unknown",
+            }
+        except Exception as e:  # 摘要不可用时降级省略，不影响原 stats
+            _log(f"memory_report summary unavailable: {type(e).__name__}")
+    return stats
 
 
 def _caller(args: Dict[str, Any]) -> str:
@@ -2654,8 +2680,18 @@ _READONLY_TOOLS = frozenset({
 
 
 def _readonly_enabled() -> bool:
+    """MINDFORGE_READONLY=1 时仅允许 _READONLY_TOOLS 白名单工具。
+
+    叠加 MINDFORGE_MCP_DISABLED_TOOLS（逗号分隔工具名）：无论只读开关如何，
+    列名工具一律拒绝（权限策略，优先级高于白名单；不改变 TOOL_SCHEMAS 90 个）。
+    """
     return os.environ.get("MINDFORGE_READONLY", "0").strip().lower() in (
         "1", "true", "yes", "on")
+
+
+def _disabled_tools() -> frozenset:
+    raw = os.environ.get("MINDFORGE_MCP_DISABLED_TOOLS", "") or ""
+    return frozenset(n.strip() for n in raw.split(",") if n.strip())
 
 
 def _handle_tools_call(mf, request: Dict[str, Any], actor: str = "") -> Dict[str, Any]:
@@ -2671,6 +2707,14 @@ def _handle_tools_call(mf, request: Dict[str, Any], actor: str = "") -> Dict[str
         arguments = {}
     if name not in HANDLERS:
         raise _JsonRpcError(-32602, f"Unknown tool: {name}")
+    if name in _disabled_tools():
+        # v6.9.27（Y14）：细粒度工具禁用，写 stderr 审计日志（不记录参数明文）
+        _log(f"audit: tool '{name}' blocked by MINDFORGE_MCP_DISABLED_TOOLS "
+             f"(actor={actor or '-'})")
+        raise _JsonRpcError(
+            -32601,
+            f"Method not found / disabled: tool '{name}' disabled by server policy",
+        )
     if _readonly_enabled() and name not in _READONLY_TOOLS:
         # 只读实例：非白名单工具按工具层失败返回（isError），不执行副作用
         return {
@@ -2701,7 +2745,9 @@ def _handle_tools_call(mf, request: Dict[str, Any], actor: str = "") -> Dict[str
 
 
 def _parse_args(argv: List[str]) -> Dict[str, Any]:
-    cfg: Dict[str, Any] = {"db_path": None, "key_file": None, "auth_secret": None}
+    cfg: Dict[str, Any] = {
+        "db_path": None, "key_file": None, "auth_secret": None, "password": None,
+    }
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -2723,20 +2769,55 @@ def _parse_args(argv: List[str]) -> Dict[str, Any]:
         elif a.startswith("--auth-secret="):
             cfg["auth_secret"] = a.split("=", 1)[1]
             i += 1
+        elif a == "--password" and i + 1 < len(argv):
+            cfg["password"] = argv[i + 1]
+            i += 2
+        elif a.startswith("--password="):
+            cfg["password"] = a.split("=", 1)[1]
+            i += 1
         else:
             i += 1
     return cfg
 
 
+def _auth_error_code(msg: Dict[str, Any], expected_secret: str):
+    """返回 None（认证通过）或 (code, message)。畸形参数 -32602，认证失败 -32001。"""
+    params = msg.get("params")
+    if params is not None and not isinstance(params, dict):
+        return (-32602, "Invalid params: expected object")
+    if isinstance(params, dict) and params.get("_meta") is not None \
+            and not isinstance(params["_meta"], dict):
+        return (-32602, "Invalid params: _meta must be object")
+    if isinstance(params, dict) and isinstance(params.get("_meta"), dict) \
+            and params["_meta"].get("authSecret") is not None \
+            and not isinstance(params["_meta"]["authSecret"], str):
+        return (-32602, "Invalid params: authSecret must be string")
+    if _check_auth(msg, expected_secret):
+        return None
+    return (-32001, "Authentication failed")
+
+
 def _check_auth(msg: Dict[str, Any], expected_secret: str) -> bool:
-    """认证检查：initialize 请求须携带 _meta.authSecret，与 shared-secret 比对"""
+    """认证检查：initialize 请求须携带 _meta.authSecret，与 shared-secret 比对。
+
+    v6.9.27（O6）：params / _meta / authSecret 类型畸形时返回 False（绝不抛
+    AttributeError），由调用方回 -32001 认证失败，连接保持存活。
+    """
     if not expected_secret:
         return True
-    params = msg.get("params") or {}
-    meta = params.get("_meta") or {}
+    if not isinstance(msg, dict):
+        return False
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return False
+    meta = params.get("_meta")
+    if not isinstance(meta, dict):
+        return False
     client_secret = meta.get("authSecret", "")
+    if not isinstance(client_secret, str):
+        return False
     import hmac as _hmac
-    return _hmac.compare_digest(str(client_secret), expected_secret)
+    return _hmac.compare_digest(client_secret, expected_secret)
 
 
 # v5.6.5 P2 #17：认证态改为下方加锁的 _AuthState 持有者（不再用裸全局 bool）
@@ -2784,7 +2865,8 @@ class _AuthState:
 
 
 def serve_forever(db_path: Optional[str] = None, key_file: Optional[str] = None,
-                  auth_secret: Optional[str] = None) -> int:
+                  auth_secret: Optional[str] = None,
+                  password: Optional[str] = None) -> int:
     from mindforge import MindForge
     if not db_path:
         # v5.6.5 P2 #18：与 CLI 统一默认数据库路径（core.paths 单点真值）
@@ -2793,11 +2875,34 @@ def serve_forever(db_path: Optional[str] = None, key_file: Optional[str] = None,
     _log(f"db: {db_path}")
     from mindforge.core.paths import encryption_config
     resolved_key, encrypted = encryption_config(db_path, key_file)
+    mf = None
     if encrypted:
-        _log("ERROR: encrypted database requires password unlocking; MCP refuses "
-             "to open it as plaintext. Use the CLI instead.")
-        return 2
-    mf = MindForge(db_path=db_path, key_file=resolved_key, encrypted=False)
+        # v6.9.27（O3）：支持加密库经标准 init_with_password 解锁启动。
+        # 口令优先级与 CLI 一致：MINDFORGE_PASSWORD > --password 参数；
+        # 无口令或口令错误一律 fail-closed（退出码 2），绝不按明文库打开。
+        pwd = os.environ.get("MINDFORGE_PASSWORD", "") or password or ""
+        if not pwd:
+            _log("ERROR: encrypted database requires password unlocking. "
+                 "Set MINDFORGE_PASSWORD or pass --password. Refusing to start.")
+            return 2
+        try:
+            mf = MindForge(db_path=db_path, key_file=resolved_key, encrypted=True)
+            mf.init_with_password(pwd)
+            if getattr(mf, "_pending_encryption", False):
+                raise RuntimeError("encryption engine not ready after unlock")
+        except Exception as exc:
+            _log(f"ERROR: failed to unlock encrypted database ({type(exc).__name__}). "
+                 "Check password / key file. Refusing to start.")
+            if mf is not None:
+                try:
+                    mf.close()
+                except Exception:
+                    pass
+            return 2
+        pwd = ""
+        _log("encrypted database unlocked via init_with_password")
+    else:
+        mf = MindForge(db_path=db_path, key_file=resolved_key, encrypted=False)
 
     # v5.6.5 P2 #17：认证状态收敛到加锁的 _AuthState 持有者
     _auth = _AuthState()
@@ -2876,13 +2981,18 @@ def serve_forever(db_path: Optional[str] = None, key_file: Optional[str] = None,
             method = msg.get("method", "")
             try:
                 if method == "initialize":
-                    if _check_auth(msg, expected_secret):
-                        _auth.login(_time.monotonic())
-                        _respond(msg, _handle_initialize(msg))
-                    else:
+                    # v6.9.27（O6）：非对象 params / _meta / 非字符串 authSecret
+                    # 明确回 -32602（不抛 AttributeError、不崩溃连接）；
+                    # 缺失凭证或口令字符串不匹配回 -32001。
+                    auth_err = _auth_error_code(msg, expected_secret)
+                    if auth_err is not None:
                         _auth.reset()
                         if rid is not None:
-                            _respond_error(msg, code=-32001, message="Authentication failed")
+                            code, message = auth_err
+                            _respond_error(msg, code=code, message=message)
+                    else:
+                        _auth.login(_time.monotonic())
+                        _respond(msg, _handle_initialize(msg))
                 elif method == "notifications/initialized":
                     pass
                 elif expected_secret and not _auth.is_authed():
@@ -2947,7 +3057,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     cfg = _parse_args(argv)
     return serve_forever(db_path=cfg.get("db_path"), key_file=cfg.get("key_file"),
-                         auth_secret=cfg.get("auth_secret"))
+                         auth_secret=cfg.get("auth_secret"),
+                         password=cfg.get("password"))
 
 
 if __name__ == "__main__":

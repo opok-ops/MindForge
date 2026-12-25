@@ -14,16 +14,29 @@
 裁判：gold 证据 token 覆盖率 ev>=0.5 占比（与判官正确率强相关）
 """
 import json
+import os
 import re
 import sys
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, "/home/z/my-project/MindForge")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from mindforge.core.embedding import create_backend  # noqa: E402
 
-DATA = "/home/z/my-project/tmp/locomo/locomo-main/data/locomo10.json"
+
+def _data_arg() -> str:
+    args = sys.argv[1:]
+    for i, a in enumerate(args):
+        if a == "--data" and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith("--data="):
+            return a.split("=", 1)[1]
+    return os.environ.get("MF_LOCOMO_DATA", "locomo10.json")
+
+
+DATA = _data_arg()
 K = 5
 POOL = 60  # 每路取前 POOL 条进融合池
 

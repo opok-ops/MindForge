@@ -1,8 +1,10 @@
-# MindForge API 命名规范（制定于 v5.5.8）
+# MindForge API 命名规范（历史草案，制定于 v5.5.8）
 
-## 现状问题
+> ⚠️ **历史草案，勿作现状 API 契约引用**：本文制定于 v5.5.8，记录当时的命名不一致问题与分批迁移建议（其中多处复数别名、MCP 工具改名建议并未执行，也不应执行——现有 MCP 工具名保持向后兼容）。**当前真实公开 API 签名、返回类型与路由以代码（`mindforge/core/mindforge.py`、`query.py`、`storage.py`）、[REST_API.md](REST_API.md) 与 [MCP_TOOLS.md](MCP_TOOLS.md) 为准。**
 
-当前三层架构（Facade / Storage / Query）的命名存在四类不一致：
+## 当时（v5.5.8）的现状问题
+
+制定时三层架构（Facade / Storage / Query）的命名存在四类不一致：
 
 1. **Facade 省略 `_memory` 后缀**：`add()` vs `add_memory()`、`get()` vs `get_memory()`
 2. **Storage 内部前缀不统一**：`get_memory()` / `get_stats()` 有 `get_`，`add_memory()` / `list_memories()` 没有
@@ -37,12 +39,12 @@
 
 ### 3. 查询方法命名
 
-| 方法 | 语义 | 返回 |
+| 方法 | 语义 | 返回（已按当前代码核正） |
 |---|---|---|
-| `search()` | 多路融合主搜索（TF-IDF + Fuzzy + Vector） | `List[Dict]` |
-| `fuzzy_search()` | 纯模糊近似匹配（子串 + SequenceMatcher） | `List[Dict]` |
-| `search_by_tag()` | 标签精确过滤 | `List[MemoryEntry]` |
-| `vector_search()` | 纯向量相似度（Storage 层，暂不暴露 Facade） | `List[Dict]` |
+| `search()` | 多路融合主搜索（TF-IDF + Fuzzy + Vector 等） | **`RecallResult`**（`mindforge/core/query.py` 中的 dataclass，**不是** `List[Dict]`）。字段：`chunks: List[MemoryChunk]`、`total_found: int`、`query_time_ms: float`、`strategy_used: str`、`token_estimate: int`、`layers_used: list`、`approximate: bool`、`warnings: list`、`retrieval_meta: dict`、`hydration_truncated` / `fuzzy_candidate_truncated` 等 |
+| `list()` | Facade 列表接口（带 actor 隐私过滤） | `List[MemoryEntry]`（`mindforge/core/storage.py`） |
+| `fuzzy_search()` | 模糊近似匹配 | 以当前 `mindforge.py` / `storage.py` 签名为准（历史草案写作 `List[Dict]` 未经逐一核正） |
+| `vector_search()` | 向量相似度 | 以当前 `storage.py` 实现与暴露面为准 |
 
 ### 4. 统计 / 元数据方法
 

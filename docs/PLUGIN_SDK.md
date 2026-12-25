@@ -1,6 +1,7 @@
-# Memrizon 插件 SDK（v1）
+# MindForge 插件 SDK（v1）
 
-> v6.9.25 落地。生态初步版：先立契约与安全边界，再扩钩子面。
+> v6.9.25 落地；v6.9.27 更新加载时机与安全契约。生态初步版：先立契约与安全边界，再扩钩子面。
+> （历史说明：项目早期内部代号 `Memrizon` 曾在部分旧注释中出现，v6.9.27 代码 docstring 已统一清理为 **MindForge**；正式产品与包名为 **MindForge / `mindforge-memory`**。）
 
 ## 一个插件是什么
 
@@ -51,19 +52,30 @@ MindForge plugin uninstall <name>         # 卸载用户插件（内置插件不
 MindForge plugin search <关键词>          # 查 registry（随包分发的目录）
 ```
 
-用户插件目录：`~/.mindforge/plugins/`，可用环境变量 `MINDFORGE_PLUGINS_DIR`
+用户插件目录：`~/.mindforge/plugins/`（全小写 `.mindforge`），可用环境变量 `MINDFORGE_PLUGINS_DIR`
 覆盖（多实例 / 测试隔离）。
+> 注意大小写区分：插件目录默认是 **`~/.mindforge/plugins/`**（小写），而默认数据库目录是 **`~/.MindForge/data/store/memory.db`**（大写 M）。两者是不同目录，不要混用。
+
+## 加载时机与运行期重载（v6.9.27 O7/O22）
+
+- **初始化阶段加载一次**：插件在 `MindForge` 引擎初始化时（普通库在构造函数末尾；加密库在 `init_with_password()` 解锁成功后且尚未加载时）通过 `MindForge.load_plugins()` 自动加载并缓存词表。
+  - 自动加载开关：环境变量 **`MINDFORGE_PLUGIN_AUTOLOAD`**（`0/false/no/off` 关闭，`1/true/yes/on` 开启）优先于配置项 **`config.auto_load_plugins`**（默认 `True`）。
+- **检索热路径不执行代码**：搜索时只读内存中已缓存的同义词/缩写词表，**不再在首次检索热路径隐式 `exec_module`**。
+- **运行期安装或修改插件后**：已打开的引擎实例不会自动重读磁盘，需调用 `m.load_plugins(force=True)` 显式强制重载，或**重启宿主进程**。`load_plugins()` 默认幂等（已有加载结果且未传 `force=True` 时直接复用缓存）。
+- **事件订阅副作用**：`ctx.subscribe` 会挂到 EventBus；强制重载或多次加载第三方插件前，确认插件 `setup()` 幂等，避免重复订阅回调。
 
 ## 安全面（如实告知）
 
-- **插件是可信代码**：加载即执行，没有沙箱。这与 VS Code / pytest 等一切
-  Python 插件体系相同。防线是：
-  - manifest 契约校验：缺字段 / api_version 不符 / 入口不符 → 拒绝加载；
-  - 目录白名单：只发现内置 `builtin/` 与用户插件目录，其余路径不碰；
-  - 有界隔离：单个插件加载失败记录原因并跳过，不影响主进程与其余插件；
-  - 安装路径过 CLI 路径校验体系（防路径遍历 / symlink）。
-- **远程安装 v1 不做**：拉取远程代码执行风险明确大于收益，registry 只做
-  目录检索。远程安装如做，会先立签名/哈希校验契约。
+- **插件是可信代码**：加载即执行 Python 代码，**没有沙箱、不隔离文件系统/网络/环境变量权限**。这与 VS Code / pytest 等 Python 插件体系相同。防线是：
+  - **manifest 契约校验**：缺字段 / `api_version` 不符（当前只接受 `1`）/ 入口缺失或不符（`entry` 须为存在的普通文件）/ `name` 正则不符 → 拒绝加载；
+  - **目录白名单**：只发现内置 `builtin/` 与用户插件目录（及显式 `extra_dirs`），其余路径不碰；
+  - **安装包安全检查（v6.9.27 代码已落地，`install_plugin`）**：
+    - **严格拒绝一切符号链接**：源目录本身若是 symlink 直接拒绝；遍历源目录时任何子目录或文件为 symlink 也一律拒绝（修正了 `shutil.copytree(symlinks=False)` 默认是「跟随并复制链接内容」而非拒绝链接的陷阱）；非普通文件（如设备/FIFO）同样拒绝；
+    - **体积与条目上限**：默认包总体积 **`max_bytes = 20 MB`（`20 * 1024 * 1024` 字节）**、文件数 **`max_files = 200`**（超出即抛 `ValueError`；Python API 可用关键字参数调整，CLI 使用默认上限）；
+    - 预检全部通过后才执行 `copytree`，目标插件目录已存在时拒绝覆盖（先 `uninstall` 再装）；
+    - 安装路径仍过 CLI 路径校验体系（防路径遍历）。
+  - **有界隔离**：单个插件加载/执行异常被捕获并记入 `errors`（`plugin list` / `load_plugins` 报告可见），不崩宿主进程与其余插件。
+- **远程安装 v1 不做**：拉取远程代码执行风险明确大于收益，registry 只做目录检索。远程安装如做，会先立签名/哈希校验契约。
 
 ## 发布你的插件（初步流程）
 

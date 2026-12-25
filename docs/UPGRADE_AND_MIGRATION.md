@@ -1,0 +1,132 @@
+# 升级与数据库迁移指南（Upgrade & Migration）
+
+MindForge 有两类「版本」概念，升级时**千万不要混淆**：
+
+| 概念 | 存放位置 | 当前取值（以代码为准） | 说明 |
+|---|---|---|---|
+| 软件版本 | `mindforge/core/version.py` 的 `__version__`（`pyproject.toml` dynamic version 读取） | 当前版本 `6.9.27` | PyPI 包版本（包名 `mindforge-memory`），如 `6.9.27` |
+| Schema 迁移版本 | SQLite `schema_version` 表（`id=1` 的 `value`） | `StorageEngine._LATEST_DB_VERSION = 2`（SQL 脚本 `0001_baseline`、`0002_v676`） | SQL 迁移脚本编号（1 → 2），**不是 6.x 软件版本号** |
+
+此外，除了 `0001`/`0002` 这类带版本号 SQL 迁移，MindForge 在打开旧库时还会执行幂等的结构兼容补列（例如历史版本的 `valid_from`/`valid_to` 等 `ALTER TABLE ... ADD COLUMN` 与 `CREATE INDEX IF NOT EXISTS`）。因此「从很老的版本升级」既包含软件包替换，也包含首次打开时的自动补列与显式 SQL 版本迁移。
+
+## 升级前必读（硬性约束）
+
+1. **先备份，再升级**：
+   - 升级前用 `backup` 做一份**完整 ZIP 备份**（含 DB 快照与 `.key`）：
+     ```bash
+     export MINDFORGE_PASSWORD='你的加密库口令'   # 加密库必设
+     MindForge --db-path /path/to/memory.db backup -o /safe/path/pre_upgrade_$(date +%Y%m%d).zip
+     ```
+   - 原因：迁移内部自动备份只写 `.db` 快照（不含 `.key`），且旧版本代码**不保证能读新版本写入的新格式**（回滚软件包版本需要同时回滚数据库与 `.key`）。
+2. **单库单写进程**：升级与迁移期间必须停掉所有访问该 DB 的 MCP、REST、daemon 和其他 Python 脚本。并发写不仅可能锁库，v6.9.27 的 `key_generation` 校验还会让持有旧密钥缓存的进程在写入/rekey 时 fail-closed 抛 `SecurityError`。
+3. **特别注意 v5.5.7 及更早的实验性 HMAC-XOR 库**：实验性降级加密（`EXPERIMENTAL_HMAC_XOR`）自 v5.5.7 已移除且不再可解。若极老库曾开启过它，必须在能读它的老版本环境里先导出明文 JSON 再用新版本导入。
+4. **注意 Python 依赖版本**：`pyproject.toml` 要求 Python ≥3.10、`cryptography>=50.0.2,<52`；要语义向量检索需额外装 `pip install "mindforge-memory[embedding]"`。
+5. **区分默认 DB 路径**：CLI/MCP 默认 `~/.MindForge/data/store/memory.db`；Python `MemoryConfig` 默认 `./data/memory.db`。升级命令务必显式传 `--db-path`（放在子命令之前）或 `db_path=`。
+
+## 标准升级步骤（PyPI 安装）
+
+```bash
+# 0) 记录当前版本（包名是 mindforge-memory，不是 MindForge）
+pip show mindforge-memory
+
+# 1) 备份（全局 --db-path 放在子命令前）
+export MINDFORGE_PASSWORD='你的加密库口令'
+MindForge --db-path /path/to/memory.db backup -o /safe/path/pre_upgrade.zip
+
+# 2) 停掉 MCP / REST / daemon 常驻进程（见宿主 systemd / supervisor / 客户端配置）
+
+# 3) 在目标虚拟环境中升级固定版本包
+python -m pip install --upgrade "mindforge-memory==<目标版本>"
+# 若需要向量扩展：
+python -m pip install --upgrade "mindforge-memory[embedding]==<目标版本>"
+
+# 4) 预览数据库 schema 迁移（Python API dry_run=True，纯读不改库、不建备份）
+python - <<'PY'
+import os
+from mindforge import MindForge
+m = MindForge(db_path="/path/to/memory.db", encrypted=True, key_file="/path/to/.key")
+m.init_with_password(os.environ["MINDFORGE_PASSWORD"])
+preview = m.storage.migrate_to_latest(dry_run=True)
+print("current schema:", preview["from_version"], "target schema:", preview["to_version"])
+for item in preview["applied"]:
+    print("pending:", item["version"], item["script"])
+m.close()
+PY
+
+# 5) 执行迁移（CLI：不加 --force 只打印版本并退出 1；加 --force 才真正执行）
+MindForge --db-path /path/to/memory.db migrate
+MindForge --db-path /path/to/memory.db migrate --force
+
+# 6) 升级后验证
+MindForge --db-path /path/to/memory.db --json stats
+MindForge --db-path /path/to/memory.db doctor
+```
+
+### Python 迁移入口说明
+
+- 预览：`m.storage.migrate_to_latest(dry_run=True)` → 返回 `from_version`、`to_version`、`final_version`（dry_run 时等于 `current`）、`applied`（含 `version`/`script`/`direction`/`ddl` 预览文本）、`scripts_applied`、`backup_path=None`、`dry_run=True`、`duration_ms`。
+- 执行升级：`m.storage.migrate_to_latest(dry_run=False)`（或 `m.storage.migrate_to_latest()`）→ 返回同样的汇总结构，`final_version` 更新为目标 schema 版本，`backup_path` 记录迁移前自动备份的 `.db` 路径。
+- 版本降级（仅回退 schema SQL 迁移，**不等于**软件包降级）：
+  - Python：`m.storage.migrate_down_to(target_version)`（`target_version` 必须严格小于当前 schema 版本，否则抛 `ValueError`）。没有对应 CLI 子命令（`MindForge migrate` 只走 `migrate_to_latest`）。
+
+## 迁移的事务与失败保护机制
+
+`_apply_migration_batch`（`mindforge/core/storage.py`）行为：
+
+1. 若当前连接存在未提交事务（`conn.in_transaction`），直接抛 `RuntimeError` 拒绝迁移，避免半提交状态。
+2. 建表幂等保护：`CREATE TABLE IF NOT EXISTS schema_version`（v0 老库没有该表时先建表，但真实版本值仍记 0）。
+3. **迁移前强制备份**：调用 `self.backup(<db目录>/backups)` 生成在线备份 `.db` 快照（并自动轮转保留 10 份）。备份阶段若抛异常，直接中止迁移（fail-closed），不执行任何 SQL 脚本。注意备份失败但 `self.backup` 内部返回 `Path` 的情况：只要 `_online_backup_to` 或路径校验抛错即中止。
+4. `BEGIN` 开启单事务，按版本顺序（降级时按降序）执行 `.up.sql` / `.down.sql`，每个脚本完成后把 `schema_version` 盖章为对应版本（down 为 `script_version - 1`）。
+5. **迁移审计与迁移同事务**：写入 `action="schema_migration"` 的审计行（`commit=False`）。若审计写入失败或任一 SQL 脚本失败，整批 `conn.rollback()`，数据库内容与 `schema_version` 一起回到起点。
+6. 提交后返回 `applied` 列表与实际耗时 `duration_ms`。
+
+SQL 脚本文件位置：`mindforge/core/migrations/`（当前随包包含 `0001_baseline.up.sql`/`down.sql` 与 `0002_v676.up.sql`/`down.sql`）。可用 `--no-deps`/离线环境检查时确认 `importlib.resources` 能读取这些包内资源（正常 pip wheel 安装均已打包）。
+
+## 跨版本回滚步骤（Rollback）
+
+升级后若新版本出现严重问题需要回退：
+
+**场景 1：schema 未变或仅执行过向下兼容的幂等补列，需要回退软件包**
+
+1. 停掉所有访问该库的进程。
+2. 安装旧版包：`python -m pip install "mindforge-memory==<旧版本>"`。
+3. 用旧版本打开库并跑 `stats` 和抽样 `search` 验证（旧代码一般能容忍新增的 nullable 列/新表）。
+4. 若旧版本启动报缺列/表结构错误（no such column / no such table），说明 schema 不兼容旧代码 → 转场景 2。
+
+**场景 2：schema 迁移已执行且与旧版本不兼容，或需彻底还原升级前状态**
+
+优先用升级前 ZIP 完整恢复（能把 DB 与 `.key` 成对还原）：
+
+```bash
+# 确保恢复目标无其他进程占用
+MindForge backup-restore /safe/path/pre_upgrade.zip \
+  --db-path /path/to/memory.db --key-file /path/to/.key --force --yes
+
+# 然后在干净虚拟环境装回旧包并验证
+python -m pip install "mindforge-memory==<升级前旧版本>"
+MindForge --db-path /path/to/memory.db --json stats
+```
+
+> 如果只有迁移自动备份出的 `.db` 文件（`<db目录>/backups/memory_backup_*.db`），恢复时要注意它与当前 `.key` 是否同代：升级过程中若没做 rekey，`.key` 一般仍匹配；但若中间做了 rekey，必须连当时的 `.key` 一起还原（见 [BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md)）。
+
+**不建议把 `migrate_down_to()` 当作跨大版本软件降级的主要手段**：down 迁移只回退 `0002_v676` 等显式脚本定义的 DDL，不会撤销历史代码运行期补上的兼容列，也可能丢失仅由新 schema 表达的数据。生产回滚请以「完整备份恢复」为准，`migrate_down_to` 仅用于受控测试或明确评估过 DDL 差异的场景。
+
+## 加密库的 KDF 升级（与 schema 迁移区分）
+
+- 从 PBKDF2 历史库升级到默认 scrypt（N=2^16, r=8, p=1）属于**密钥派生参数升级**，不是 SQL schema 迁移：
+  ```bash
+  export MINDFORGE_OLD_PASSWORD='旧口令'
+  export MINDFORGE_NEW_PASSWORD='新口令（或同口令配合 --upgrade-only）'
+  MindForge --db-path /path/to/memory.db rekey --upgrade-only --yes
+  ```
+- 前提：`rekey` 的派生向量 fail-closed 检查通过（`MINDFORGE_ENCRYPT_DERIVED` 开启或存在 v2 `MFv2` blob 时拒绝 rekey）。详见 [RUNBOOK_KEY_RECOVERY.md](RUNBOOK_KEY_RECOVERY.md) 与 [ADR-001-derived-data-encryption.md](ADR-001-derived-data-encryption.md)。
+
+## 升级失败如何求助
+
+收集以下信息（**脱敏**，不要贴口令或 `.key` 原文）给维护者：
+
+- `pip show mindforge-memory` 的版本、Python 版本（`python --version`）、操作系统。
+- `m.storage.get_db_version()` 与 `m.storage.get_latest_db_version()` 数值。
+- 迁移错误完整异常类型与消息（如 `OperationalError`、`ValueError`、审计写入异常）。
+- 迁移前自动备份路径是否生成（`<db目录>/backups/` 下最新 `memory_backup_*.db`）。
+- 完整复现步骤与自定义 `--key-file` 配置。

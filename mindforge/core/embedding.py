@@ -414,16 +414,94 @@ class HTTPBackend(EmbeddingBackend):
     通过 MINDFORGE_EMBEDDING_API_URL 指定端点 URL。
     端点需接受 POST {"texts": ["..."]} 并返回 {"embeddings": [[...]]}。
     可选设置 MINDFORGE_EMBEDDING_API_KEY 用于 Bearer 认证。
+
+    .. warning::
+        **远程 HTTP embedding 会把明文记忆内容发送到该端点**——调用本后端
+        等同于把原文交给远端推理服务（端到端加密库也会在推理时解密后外发）。
+        请仅指向你信任的 HTTPS 端点或本机回环服务，切勿用不可信公网明文端点。
+
+    SSRF 防护（v6.9.27 O14）：
+    - 默认放行本机回环（localhost / 127.0.0.1 / ::1），方便本地 TEI/vLLM；
+    - 私网/CGNAT 地址默认拦截，设置 ``MINDFORGE_HTTP_EMBEDDING_ALLOW_PRIVATE=1``
+      或构造参数 ``allow_private=True`` 可放行；
+    - 云元数据（169.254.169.254 等）与链路本地/未指定地址**始终拦截**，
+      不因私网放行开关而放开；URL 不允许携带 userinfo；
+    - 响应体流式限量读取（默认 16MB，``max_response_bytes`` 可覆盖），
+      超限即中止读取，防内存放大。
     """
 
     def __init__(self, api_url: str = "", api_key: str = "",
-                 model_name: str = "custom", dimension: int = 0):
+                 model_name: str = "custom", dimension: int = 0,
+                 allow_private: bool = False, allow_loopback: bool = True,
+                 max_response_bytes: int = 16 * 1024 * 1024):
         self._model_name = model_name
         self._api_url = api_url or os.environ.get("MINDFORGE_EMBEDDING_API_URL", "")
         self._api_key = api_key or os.environ.get("MINDFORGE_EMBEDDING_API_KEY", "")
         self._dimension = dimension or int(os.environ.get("MINDFORGE_EMBEDDING_DIM", "0"))
+        self._allow_private = bool(allow_private)
+        self._allow_loopback = bool(allow_loopback)
+        self._max_response_bytes = int(max_response_bytes)
         self._available = False
         self._load_attempted = False
+
+    def _validate_endpoint(self, url: str) -> None:
+        """校验 http(s) URL 及目标 IP 是否属于允许范围（SSRF 防护）。"""
+        import ipaddress
+        import socket
+        import urllib.parse
+        from mindforge.modules import connectors as _conn
+
+        _require_http_url(url)
+        parsed = urllib.parse.urlparse(url)
+        host = parsed.hostname or ""
+        if not host or parsed.username is not None:
+            raise ValueError(f"嵌入端点 URL 必须含合法主机名且不得含登录凭据: {url!r}")
+
+        allow_private = self._allow_private or (
+            os.environ.get("MINDFORGE_HTTP_EMBEDDING_ALLOW_PRIVATE", "")
+            .strip().lower() in ("1", "true", "yes", "on"))
+
+        # 优先复用 connectors 的公网 IP 解析器（全 A/AAAA 记录公网校验 + 防 CGNAT 等）
+        if not self._allow_loopback and not allow_private:
+            if _conn._resolve_safe_ip(host) is not None:
+                return
+
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except Exception as exc:
+            raise ValueError(f"嵌入端点主机解析失败: {host} ({exc})") from exc
+        if not infos:
+            raise ValueError(f"嵌入端点主机解析无结果: {host}")
+
+        cgnat = ipaddress.ip_network("100.64.0.0/10")
+        metadata_ips = {
+            ipaddress.ip_address("169.254.169.254"),  # AWS/GCP/OpenStack IMDS
+            ipaddress.ip_address("169.254.170.2"),    # ECS task metadata
+            ipaddress.ip_address("100.100.100.200"),  # Alibaba Cloud metadata
+        }
+        for info in infos:
+            try:
+                ip = ipaddress.ip_address(info[4][0])
+            except ValueError as exc:
+                raise ValueError(f"嵌入端点解析到非法 IP: {info[4][0]!r}") from exc
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            # 云元数据与链路本地/未指定地址：硬拦截（即使 allow_private=1 也不放行）
+            if ip in metadata_ips or ip.is_link_local or ip.is_unspecified:
+                raise ValueError(
+                    f"嵌入端点禁止指向云元数据/链路本地危险地址: {ip}（SSRF 防护）")
+            if ip.is_multicast or ip.is_reserved:
+                raise ValueError(f"嵌入端点禁止指向组播/保留地址: {ip}（SSRF 防护）")
+            if ip.is_loopback:
+                if not self._allow_loopback:
+                    raise ValueError(f"嵌入端点未允许回环地址: {ip}")
+                continue
+            if ip.is_private or ip in cgnat:
+                if not allow_private:
+                    raise ValueError(
+                        f"嵌入端点禁止指向内网地址: {ip}（如需内网推理服务，请设置 "
+                        "MINDFORGE_HTTP_EMBEDDING_ALLOW_PRIVATE=1）")
+                continue
 
     @property
     def is_available(self) -> bool:
@@ -463,20 +541,32 @@ class HTTPBackend(EmbeddingBackend):
         try:
             import urllib.request
             import urllib.error
+            from mindforge.modules import connectors as _conn
+
+            url = _require_http_url(self._api_url)
+            self._validate_endpoint(url)
 
             payload = json.dumps({"texts": texts}).encode("utf-8")
             headers = {"Content-Type": "application/json"}
 
             req = urllib.request.Request(
-                _require_http_url(self._api_url),
+                url,
                 data=payload,
                 headers=headers,
                 method="POST",
             )
             if self._api_key:
+                # unredirected_header：跨域重定向时 urllib 不会携带 Authorization
                 req.add_unredirected_header("Authorization", f"Bearer {self._api_key}")
+            # 保持 urlopen 入口（兼容代理环境与调用方对 urlopen 的 mock/拦截），
+            # 在打开前与跟随重定向后各做一次 SSRF 主机复核，并用 _read_limited
+            # 流式限量读取响应体（替代无上限 resp.read()）。
             with urllib.request.urlopen(req, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                final_url = getattr(resp, "geturl", lambda: url)() or url
+                if final_url != url:
+                    self._validate_endpoint(final_url)
+                raw = _conn._read_limited(resp, max_bytes=self._max_response_bytes)
+                data = json.loads(raw.decode("utf-8"))
             if isinstance(data, list):
                 return data
             return data.get("embeddings") or data.get("data")
@@ -703,6 +793,37 @@ class FakeBackend(EmbeddingBackend):
         return [self._vec(t) for t in texts]
 
 
+class NoneBackend(EmbeddingBackend):
+    """显式禁用向量嵌入的后端（v6.9.27 O9）。
+
+    注册名 ``"none"``，供零依赖/Dockerfile 最小镜像等无向量场景显式配置：
+    ``is_available`` 恒为 ``False``，``encode`` / ``encode_batch`` 恒返回
+    ``None``，不尝试 import 模型库、不抛错、不刷告警日志。
+    """
+
+    def __init__(self, model_name: str = "none", dimension: int = DEFAULT_DIMENSION):
+        self._model_name = model_name or "none"
+        self._dimension = int(dimension or DEFAULT_DIMENSION)
+
+    @property
+    def is_available(self) -> bool:
+        return False
+
+    @property
+    def dimension(self) -> int:
+        return self._dimension
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    def encode(self, text: str) -> Optional[List[float]]:
+        return None
+
+    def encode_batch(self, texts: List[str]) -> Optional[List[List[float]]]:
+        return None
+
+
 # ===== 后端工厂 =====
 
 _BACKEND_REGISTRY = {
@@ -712,6 +833,7 @@ _BACKEND_REGISTRY = {
     "http": HTTPBackend,
     "fastembed": FastEmbedBackend,  # v6.5.0：本地 ONNX 轻量后端
     "fake": FakeBackend,  # v5.7.8：确定性测试/评测后端
+    "none": NoneBackend,  # v6.9.27：显式关闭向量嵌入（零依赖降级）
 }
 
 
@@ -756,6 +878,10 @@ def create_backend(backend_name: str = "", model_name: str = "",
         dim = int(kwargs.pop("dimension", DEFAULT_DIMENSION))
         # fake 无真实模型名：忽略 DEFAULT_MODEL，统一为可辨识的确定性标识
         return cls(model_name="fake-bigram-" + str(seed), seed=seed, dimension=dim, **kwargs)
+    elif backend_name == "none":
+        # 显式降级后端：不使用默认模型名，也不加载任何第三方推理库
+        kwargs.pop("seed", None)
+        return cls(model_name="none", **kwargs)
     else:
         model = model_name or DEFAULT_MODEL
         return cls(model_name=model, **kwargs)
@@ -826,6 +952,8 @@ class EmbeddingEngine:
                 elif self._backend_name == "fastembed":
                     # v6.5.0：本地 ONNX 轻量后端默认模型
                     self._model_name = FastEmbedBackend.DEFAULT_FASTEMBED_MODEL
+                elif self._backend_name == "none":
+                    self._model_name = "none"
                 else:
                     self._model_name = DEFAULT_MODEL
             self._dimension = DEFAULT_DIMENSION

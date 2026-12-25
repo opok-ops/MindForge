@@ -19,7 +19,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-DATA = "/home/z/my-project/tmp/locomo/locomo-main/data/locomo10.json"
+DEFAULT_DATA = os.environ.get("MF_LOCOMO_DATA", "locomo10.json")
 
 STOP = set("""a an the and or but if so of to in on at by for with from about into
 over after before between out during without within is are was were be been being
@@ -42,13 +42,15 @@ def main():
     ap.add_argument("--embedding", default="")
     ap.add_argument("--expand", type=int, default=8,
                     help="检索池大小（取前 k 做命中分析）")
+    ap.add_argument("--data", default=DEFAULT_DATA,
+                    help="LoCoMo JSON 路径（默认读 MF_LOCOMO_DATA 或 ./locomo10.json）")
     args = ap.parse_args()
 
     if args.embedding:
         os.environ["MINDFORGE_EMBEDDING_BACKEND"] = args.embedding
         os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 
-    data = json.load(open(DATA, encoding="utf-8"))
+    data = json.load(open(args.data, encoding="utf-8"))
     from mindforge.core.mindforge import MindForge
     from mindforge.core.types import MemoryConfig
 

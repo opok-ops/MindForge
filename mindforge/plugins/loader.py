@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Memrizon 插件生态 v1（v6.9.25，初步版本）。
+"""MindForge 插件生态 v1（v6.9.25 初步版本，v6.9.27 安全加固）。
 
 设计口径（诚实边界）：
 - 插件 = 一个目录：manifest.json（声明）+ plugin.py（入口）。
@@ -244,20 +244,65 @@ def load_plugins(bus: Any = None,
     return registry
 
 
-def install_plugin(src_dir: Path, dest_root: Optional[Path] = None) -> Path:
-    """把插件目录安装进用户插件目录（校验 manifest 合法后才复制）。"""
+def _check_plugin_source_safety(src: Path, max_bytes: int,
+                                max_files: int) -> Tuple[int, int]:
+    """v6.9.27 (O7)：安装前遍历源目录，拒绝符号链接并限制体积/文件数。
+
+    注意：``shutil.copytree(..., symlinks=False)`` 的语义是「跟随并复制链接
+    指向的内容」，并不是拒绝符号链接——恶意包可通过指向外部敏感文件的
+    symlink 把宿主机文件带进插件目录。因此必须在这里显式遍历逐项拒绝。
+    """
+    if src.is_symlink():
+        raise ValueError(f"插件源目录本身是符号链接，已拒绝安装: {src}")
+    file_count = 0
+    total_bytes = 0
+    for root, dirnames, filenames in os.walk(src, followlinks=False):
+        # 先检查目录项（含 symlink 目录，防止目录 symlink 逃逸到外部）
+        for name in list(dirnames) + list(filenames):
+            entry = Path(root) / name
+            if entry.is_symlink():
+                raise ValueError(f"插件包内不允许符号链接（已拒绝）: {entry}")
+        for name in filenames:
+            fpath = Path(root) / name
+            if not fpath.is_file():
+                raise ValueError(f"插件包含非普通文件（已拒绝）: {fpath}")
+            file_count += 1
+            if file_count > max_files:
+                raise ValueError(
+                    f"插件文件数超过上限（{file_count} > {max_files}）")
+            try:
+                total_bytes += fpath.stat().st_size
+            except OSError as e:
+                raise ValueError(f"无法读取插件文件大小: {fpath} ({e})") from e
+            if total_bytes > max_bytes:
+                raise ValueError(
+                    f"插件包体积超过上限（{total_bytes} > {max_bytes} 字节）")
+    return file_count, total_bytes
+
+
+def install_plugin(src_dir: Path, dest_root: Optional[Path] = None,
+                   *, max_bytes: int = 20 * 1024 * 1024,
+                   max_files: int = 200) -> Path:
+    """把插件目录安装进用户插件目录（校验 manifest 与包安全后才复制）。
+
+    v6.9.27 (O7)：安装前显式遍历拒绝一切符号链接，并限制包体积（默认
+    ≤20MB）与文件数（默认 ≤200），均可由 ``max_bytes`` / ``max_files``
+    关键字参数覆盖。保留原有 manifest 契约校验。
+    """
     src = Path(src_dir)
     if not src.is_dir():
         raise ValueError(f"插件源目录不存在: {src}")
     manifest = _read_manifest(src)
     if not (src / manifest.entry).is_file():
         raise ValueError(f"插件缺少入口 {ENTRY_NAME}")
+    _check_plugin_source_safety(src, int(max_bytes), int(max_files))
     root = dest_root or user_plugins_dir()
     root.mkdir(parents=True, exist_ok=True)
     dest = root / manifest.name
     if dest.exists():
         raise ValueError(f"插件已存在（先 uninstall 再安装）: {dest}")
-    # manifest 校验通过后才复制；shutil.copytree 带 symlink 拒绝（防逃逸）
+    # manifest 与安全预检均已通过后才复制（源中已确认无任何符号链接，
+    # 这里的 symlinks=False 只是防御复制瞬间新增链接的兜底）。
     shutil.copytree(src, dest, symlinks=False)
     return dest
 

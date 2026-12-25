@@ -149,15 +149,21 @@ class TestBugDKeyFileBoundary(unittest.TestCase):
             # _get_memory 会构造 MindForge；空 key_file 应被当明文处理，
             # 不会进入"加密数据库需要密码"错误分支（构造允许失败于其他
             # 原因，但不得出现密码提示错误）
+            mf = None
             try:
-                cli_main._get_memory(args)
+                mf = cli_main._get_memory(args)
                 err = ""
             except Exception as e:
                 err = str(e)
             finally:
-                # v6.5.8：Windows 文件锁——_get_memory 构造的临时实例
-                # 未被显式 close，等 GC 会锁住 plain.db（WinError 32）；
-                # 强制 GC 释放全部句柄后再交还 TemporaryDirectory
+                # 显式 close 释放本测试实例的 SQLite 句柄（v6.9.27 起模块缓存
+                # 引用关系更复杂，仅靠 gc.collect() 不保证当次释放文件锁），
+                # 再辅以 gc.collect() 释放其余残余引用。
+                if mf is not None:
+                    try:
+                        mf.close()
+                    except Exception:
+                        pass
                 import gc as _gc
                 _gc.collect()
             self.assertNotIn("密码", err)

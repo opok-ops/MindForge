@@ -1,5 +1,9 @@
 # F1 技术方案：list() 隐私过滤统一守卫
 
+> ⚠️ **历史草案已归档，勿作现状引用**
+> 本文是制定于 v6.0 之前的**设计草案（Draft v0.1）**，原样归档副本见 `docs/archive/F1_list_privacy_filtering.md`（保留本文件仅为兼容外部历史链接、避免死链）。
+> 文中「`list()` / `/api/memories` ❌ 无过滤」描述的是**当时**的问题现状；F1 隐私过滤后续版本已落地（REST `/api/memories`、`/api/export`、`MindForge.list()` 等已按 actor 走隐私过滤）。当前真实认证与隐私规则请以代码及 [SECURITY.md](../SECURITY.md) 为准。
+
 > 版本：v0.1 Draft
 > 目标版本：v6.0
 > 关联：多 Agent 协作安全护栏

@@ -19,6 +19,7 @@ import re
 import socket
 import ipaddress
 import ssl
+import threading
 import urllib.parse
 import urllib.request
 
@@ -50,6 +51,8 @@ class BaseConnector(ABC):
 
 
 _CONNECTORS: Dict[str, Type[BaseConnector]] = {}
+# v6.9.27：注册表读写线程安全锁（仅保护字典并发访问，不改 SSRF/公开行为）
+_CONNECTORS_LOCK = threading.RLock()
 _allow_external_paths = ContextVar("connector_allow_external_paths", default=False)
 
 
@@ -57,22 +60,26 @@ def register_connector(cls: Type[BaseConnector]) -> Type[BaseConnector]:
     """注册连接器（可作装饰器使用）。"""
     if not getattr(cls, "name", ""):
         raise ValueError("连接器必须定义 name")
-    _CONNECTORS[cls.name.lower()] = cls
+    with _CONNECTORS_LOCK:
+        _CONNECTORS[cls.name.lower()] = cls
     return cls
 
 
 def get_connector(name: str) -> Optional[Type[BaseConnector]]:
     """按名称查找连接器（大小写不敏感）。"""
-    return _CONNECTORS.get(str(name or "").lower())
+    with _CONNECTORS_LOCK:
+        return _CONNECTORS.get(str(name or "").lower())
 
 
 def list_connector_names() -> List[str]:
-    return sorted(_CONNECTORS.keys())
+    with _CONNECTORS_LOCK:
+        return sorted(_CONNECTORS.keys())
 
 
 def list_connectors() -> List[Dict[str, str]]:
-    return [{"name": n, "description": _CONNECTORS[n].description}
-            for n in list_connector_names()]
+    with _CONNECTORS_LOCK:
+        return [{"name": n, "description": _CONNECTORS[n].description}
+                for n in list_connector_names()]
 
 
 # ---------------- 内置连接器 ----------------

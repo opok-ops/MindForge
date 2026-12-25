@@ -103,6 +103,58 @@ logger = logging.getLogger(__name__)
 MAX_BODY_SIZE = 10 * 1024 * 1024
 
 
+class _JsonLogFormatter(logging.Formatter):
+    """可选结构化 JSON 日志格式（v6.9.27）：json.dumps 自动转义换行/控制字符，防日志注入。"""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+
+def configure_logging() -> bool:
+    """按环境变量配置 API 模块日志（v6.9.27）。
+
+    默认（MINDFORGE_LOG_LEVEL 与 MINDFORGE_LOG_FILE 均未设置）不挂任何 handler、
+    不改级别，避免污染宿主应用日志配置。支持 MINDFORGE_LOG_JSON=1 输出 JSON 行。
+    """
+    level_name = (os.environ.get("MINDFORGE_LOG_LEVEL", "") or "").strip().upper()
+    log_file = (os.environ.get("MINDFORGE_LOG_FILE", "") or "").strip()
+    if not level_name and not log_file:
+        return False
+    level = getattr(logging, level_name, logging.INFO) if level_name else logging.INFO
+    if not isinstance(level, int):
+        level = logging.INFO
+    use_json = (os.environ.get("MINDFORGE_LOG_JSON", "0") or "").strip().lower() in (
+        "1", "true", "yes", "on")
+    logger.setLevel(level)
+    logger.propagate = False
+
+    for h in list(logger.handlers):
+        if getattr(h, "_mindforge_api_managed", False):
+            logger.removeHandler(h)
+            h.close()
+
+    def _make(h):
+        h._mindforge_api_managed = True  # type: ignore[attr-defined]
+        if use_json:
+            h.setFormatter(_JsonLogFormatter())
+        else:
+            h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        h.setLevel(level)
+        logger.addHandler(h)
+
+    if log_file:
+        _make(logging.FileHandler(log_file, encoding="utf-8"))
+    else:
+        _make(logging.StreamHandler(sys.stderr))
+    return True
+
+
 # v5.4.7 修复 H-7：简单速率限制器
 class _RateLimiter:
     """基于 IP 的请求速率限制
@@ -611,6 +663,94 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
         return not self._extract_actor({}) and not os.environ.get(
             "MINDFORGE_API_KEY", "").strip()
 
+    def _meta_admin_allowed(self) -> bool:
+        """v6.9.27：/meta 全局报表的独立管理员权限（与 _global_admin_allowed 解耦）。
+
+        - 配置 MINDFORGE_ADMIN_KEY：要求 X-Admin-Key 头或 Bearer == 管理密钥
+          （hmac.compare_digest 常量时间比较）；普通 MINDFORGE_API_KEY 不能替代。
+        - 未配置 MINDFORGE_ADMIN_KEY：仅显式 MINDFORGE_ALLOW_NOAUTH=1 本机模式
+          且无 API Key、无受信第三方 actor 时放行；否则 fail-closed。
+        """
+        admin_key = (os.environ.get("MINDFORGE_ADMIN_KEY", "") or "").strip()
+        if admin_key:
+            provided = (self.headers.get("X-Admin-Key", "") or "").strip()
+            if provided and hmac.compare_digest(provided, admin_key):
+                return True
+            auth_header = self.headers.get("Authorization", "") or ""
+            if auth_header.startswith("Bearer ") and hmac.compare_digest(
+                    auth_header[7:], admin_key):
+                return True
+            return False
+        api_key_set = bool((os.environ.get("MINDFORGE_API_KEY", "") or "").strip())
+        allow_noauth = (os.environ.get("MINDFORGE_ALLOW_NOAUTH", "0") or "").strip().lower() in (
+            "1", "true", "yes", "on")
+        return allow_noauth and not api_key_set and not self._extract_actor({})
+
+    def _check_host_and_origin(self) -> bool:
+        """Host / Origin 白名单校验（v6.9.27 O2：防 DNS rebinding 与跨站请求）。
+
+        - 真实浏览器/DNS rebinding 请求必带 Host 头；Host 头缺失时视为本地
+          非浏览器客户端/单元测试桩放行（HTTP/1.0 直连兼容）。
+        - Origin 头存在时必须是同源（与 Host 一致）或等于 MINDFORGE_CORS_ORIGIN。
+        """
+        headers = getattr(self, "headers", {}) or {}
+        host_hdr = (headers.get("Host", "") or "").strip().lower()
+        bound_hosts = {"127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1"}
+        srv = getattr(self, "server", None)
+        addr = getattr(srv, "server_address", None)
+        if isinstance(addr, (tuple, list)) and addr and isinstance(addr[0], str):
+            bound_hosts.add(addr[0].lower())
+        extra_host = getattr(self, "_bound_host", "") or ""
+        if extra_host:
+            bound_hosts.add(str(extra_host).lower())
+
+        if host_hdr:
+            if host_hdr.startswith("["):
+                end = host_hdr.find("]")
+                hostname = host_hdr[1:end] if end != -1 else ""
+            else:
+                hostname = host_hdr.split(":", 1)[0]
+            if hostname not in bound_hosts:
+                self._send_json({"error": "Invalid Host header"}, 403)
+                return False
+
+        origin = (headers.get("Origin", "") or "").strip()
+        if origin:
+            allowed_cors = (os.environ.get("MINDFORGE_CORS_ORIGIN", "") or "").strip().rstrip("/")
+            parsed_o = urlparse(origin)
+            origin_ok = False
+            if parsed_o.scheme in ("http", "https") and parsed_o.netloc:
+                if host_hdr and parsed_o.netloc.lower() == host_hdr:
+                    origin_ok = True
+                elif allowed_cors and origin.rstrip("/") == allowed_cors:
+                    origin_ok = True
+            if not origin_ok:
+                self._send_json({"error": "Origin not allowed"}, 403)
+                return False
+        return True
+
+    def _check_csrf_content_type(self) -> bool:
+        """写请求 CSRF 简单请求防护（v6.9.27 O2）。
+
+        无有效 Bearer 凭证时（尤其 MINDFORGE_ALLOW_NOAUTH=1 本机开放模式），
+        显式非 application/json 的 Content-Type（如 text/plain、表单编码）拒绝 415。
+        未带 Content-Type 的请求为兼容既有 http.client 调用方予以放行。
+        """
+        headers = getattr(self, "headers", {}) or {}
+        api_key = (os.environ.get("MINDFORGE_API_KEY", "") or "").strip()
+        auth_header = headers.get("Authorization", "") or ""
+        if api_key and auth_header.startswith("Bearer ") and hmac.compare_digest(
+                auth_header[7:], api_key):
+            return True
+        ct = (headers.get("Content-Type", "") or "").split(";", 1)[0].strip().lower()
+        if ct and ct != "application/json":
+            self._send_json(
+                {"error": "Content-Type must be application/json for unauthenticated write requests"},
+                415,
+            )
+            return False
+        return True
+
     def _check_auth(self):
         """验证 Bearer Token（通过 MINDFORGE_API_KEY 环境变量配置）
 
@@ -665,6 +805,8 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self):
         # v5.6.2 安全修复：OPTIONS 也走限流，防止 CORS Preflight DoS
+        if not self._check_host_and_origin():
+            return
         if not self._check_rate_limit():
             return
         self._send_json({"status": "ok"})
@@ -695,6 +837,9 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
+
+        if not self._check_host_and_origin():
+            return
 
         # v5.4.7 修复 H-7：速率限制
         if not self._check_rate_limit():
@@ -740,7 +885,14 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 # 因此无论是否配置 MINDFORGE_API_KEY，都只回最小化状态，绝不外泄
                 # total_memories / db_size_bytes / 缺失索引名 / recommendations 等指纹信息。
                 # 需要详细健康诊断请使用已认证的 /api/stats 等端点。
-                self._send_json({"status": result.get("status", "unknown")})
+                # v6.9.27（O15）：critical 返回 HTTP 503（healthy/warning 保持 200），
+                # 便于负载均衡/探针摘流；响应体保留最小状态详情。
+                status_val = str(result.get("status", "unknown") or "unknown")
+                code = 503 if status_val == "critical" else 200
+                self._send_json(
+                    {"status": status_val, "healthy": status_val == "healthy"},
+                    code,
+                )
 
             elif path == "/api/dashboard":
                 # v6.8.0：本地控制台聚合数据（需认证）。
@@ -798,15 +950,15 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 self._send_json(result)
 
             elif path == "/api/meta/report":
-                if not self._global_admin_allowed():
-                    self._send_json({"error": "Global report requires a trusted local administrator"}, 403)
+                if not self._meta_admin_allowed():
+                    self._send_json({"error": "Global report requires MINDFORGE_ADMIN_KEY (or MINDFORGE_ALLOW_NOAUTH=1 local admin mode)"}, 403)
                     return
                 # v5.9.0 记忆健康报告：仅统计与元数据，不含明文，位于鉴权网关之后
                 self._send_json(self.mindforge.memory_report())
 
             elif path == "/api/meta/privacy":
-                if not self._global_admin_allowed():
-                    self._send_json({"error": "Global privacy report requires a trusted local administrator"}, 403)
+                if not self._meta_admin_allowed():
+                    self._send_json({"error": "Global privacy report requires MINDFORGE_ADMIN_KEY (or MINDFORGE_ALLOW_NOAUTH=1 local admin mode)"}, 403)
                     return
                 # v5.9.2 隐私健康体检：仅统计与元数据，不含明文，位于鉴权网关之后
                 self._send_json(self.mindforge.privacy_report())
@@ -1239,6 +1391,9 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
 
+        if not self._check_host_and_origin():
+            return
+
         # v5.6.1: 写操作也加限流；v5.7.0 P2：写路径走更严配额
         if not self._check_rate_limit(write=True):
             return
@@ -1247,6 +1402,9 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
             return
 
         if not self._check_auth():
+            return
+
+        if not self._check_csrf_content_type():
             return
 
         try:
@@ -1675,6 +1833,9 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
 
+        if not self._check_host_and_origin():
+            return
+
         # v5.6.1: 写操作也加限流；v5.7.0 P2：写路径走更严配额
         if not self._check_rate_limit(write=True):
             return
@@ -1683,6 +1844,9 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
             return
 
         if not self._check_auth():
+            return
+
+        if not self._check_csrf_content_type():
             return
 
         try:
@@ -1758,6 +1922,9 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
 
+        if not self._check_host_and_origin():
+            return
+
         # v5.6.1: 写操作也加限流；v5.7.0 P2：写路径走更严配额
         if not self._check_rate_limit(write=True):
             return
@@ -1766,6 +1933,9 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
             return
 
         if not self._check_auth():
+            return
+
+        if not self._check_csrf_content_type():
             return
 
         try:
@@ -1832,6 +2002,8 @@ def start_api_server(
     v5.6.1 安全修复：新增 TLS 支持，通过 ssl_certfile / ssl_keyfile 启用 HTTPS，
     避免 Bearer Token 和记忆数据明文传输。
     """
+    configure_logging()
+
     # 每个监听器独立持有数据和 TLS 配置，启动失败也不能改变已有服务。
     class ServerHandler(MindForgeAPIHandler):
         mindforge = mindforge_instance
@@ -1864,6 +2036,7 @@ def start_api_server(
     ServerHandler._trust_proxy = os.environ.get(
         "MINDFORGE_TRUST_PROXY", "0"
     ).strip().lower() in ("1", "true", "yes", "on")
+    ServerHandler._bound_host = host
     if use_https:
         import ssl as _ssl
 
@@ -1884,9 +2057,39 @@ def start_api_server(
     print("  Endpoints: /api/memories, /api/search, /api/stats, /api/health, ...")
     print("  Press Ctrl+C to stop")
 
+    # v6.9.27（O15）：SIGTERM/SIGINT 优雅关闭。signal.signal 仅主线程可用，
+    # 非主线程启动（测试守护线程）跳过注册；signal handler 抛 KeyboardInterrupt
+    # 中断 serve_forever 的 select（避免 handler 内调 shutdown() 自死锁）。
+    import signal as _signal
+    prev_handlers = {}
+    is_main_thread = threading.current_thread() is threading.main_thread()
+
+    def _stop_handler(signum, frame):  # noqa: ARG001
+        raise KeyboardInterrupt()
+
+    if is_main_thread:
+        for sig_name in ("SIGTERM", "SIGINT"):
+            sig = getattr(_signal, sig_name, None)
+            if sig is not None:
+                try:
+                    prev_handlers[sig] = _signal.signal(sig, _stop_handler)
+                except (ValueError, OSError, RuntimeError):
+                    pass
+
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nAPI server stopped.")
     finally:
         server.server_close()
+        close_fn = getattr(mindforge_instance, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception as exc:
+                logger.warning("MindForge close on shutdown failed: %s", type(exc).__name__)
+        for sig, prev in prev_handlers.items():
+            try:
+                _signal.signal(sig, prev)
+            except (ValueError, OSError, RuntimeError):
+                pass

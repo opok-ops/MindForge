@@ -66,6 +66,18 @@ MindForge gdpr-erase --force           # 被遗忘权：一键全删（含备份
 
 导出的 JSON 可用 `MindForge import` 原样迁回——**换机器、换库、做备份，记忆跟着你走**。
 
+## 导出物安全边界（重要）
+
+数据库静态加密**不会自动继承到导出的文件**：
+
+- **导出文件是明文**：`export-md`、`export-obsidian`、`export`（JSON）、`export-csv` 写出的都是解密后的明文内容（即便源库开启加密，或加密库中 `MFENC1:` 保护的 `memory_notes` / `memory_evolutions` 文本在导出时已透明解密）。落盘后的 `.md` / `.csv` / `.json` 不含 AES 加密保护，请像保护密码本一样对待。
+- **文件权限有平台边界**：程序对导出/密钥类敏感文件尽量设置 `0600`（Unix 生效）；Windows 上通过 `icacls` best-effort 尝试，失败只告警不阻断。共享主机或多人共用的磁盘目录请自行用 NTFS ACL / 加密卷加固。
+- **派生元数据与图谱敏感级**：导出 JSON / CSV 可能包含 `tags`、`metadata`、来源 session、时间戳等元数据；知识图谱与审计明细在加密库中也可能是明文派生存储（见 [SECURITY.md](../SECURITY.md) 与 [ADR-001](ADR-001-derived-data-encryption.md)）。上传到第三方网盘、IM 或外部 LLM 之前务必先审查脱敏。
+- **备份文件与 `.key` 的关系**：
+  - `MindForge backup` 生成的 ZIP 备份默认**内含 `.key` 密钥文件**（成员位于 ZIP 根目录；`include_key=False` 可排除）——拿到含 `.key` 的 ZIP 就具备了离线解密所需的全部密钥材料（口令强度是唯一防线），传输/存放必须按最高敏感级处理。
+  - `MindForge db-backup` / Python `create_backup()` 只产出 `.db` 快照，**不含 `.key`**——这类备份离开对应代次的 `.key` 无法解密，但也绝不能因此把 `.key` 与 `.db` 放在同一公开位置。
+- **`gdpr-erase` 不覆盖外部导出物**：被遗忘权擦除只清理本库（17 张表）及擦除前自动生成的本机备份，**不会删除你已经导出到外部目录的 Markdown/CSV/JSON、Obsidian vault、外部备份卷或已外发的数据**。
+
 ## 诚实边界
 
 - ChatGPT / Claude 的导出内容以**对话消息**为主：MindForge 从中提炼用户画像信号成记忆，不是逐条复刻对方产品内部的 memory 对象（该数据官方导出并不包含）。

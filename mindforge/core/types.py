@@ -84,7 +84,25 @@ class MemoryLayer(Enum):
 
 @dataclass
 class MemoryConfig:
-    """记忆系统配置"""
+    """记忆系统配置
+
+    v6.9.27 (O21) 诚实口径说明——以下字段在全仓生产代码中经 grep 核实
+    没有 ``config.<field>`` 读取点（仅有字段定义或 dict 配置读取），自
+    v6.9.27 起标记 deprecated，未接线，勿依赖自动调度：
+      - ``auto_consolidate`` / ``consolidate_interval_hours``（自动巩固调度未接线）
+      - ``forget_curve_enabled``（遗忘曲线开关未读取本字段）
+      - ``max_short_term_items`` / ``sensory_buffer_size`` /
+        ``sensory_retention_seconds``（容量与感官层参数未读取本字段）
+      - ``webhooks`` / ``webhook_secret`` / ``event_bus_enabled``
+        （EventBus 走 ``EventBus.configure_from_dict`` 的字典参数而非本配置对象；
+        ``EventBus`` 本身在门面惰性使用，不受 ``event_bus_enabled`` 控制）
+      - ``vector_dim``（嵌入维度由实际后端模型输出决定，未读取本字段）
+
+    兼容性承诺：上述字段保留原默认值、不删除、不发 deprecation warning，
+    也不因未接线字段的值抛错（``__post_init__`` 仅保留原有 ``key_file``
+    锚定逻辑），仅在此显式标注「未接线」，调用方勿依赖其自动行为。
+    显式传参 ``webhooks`` 等如需生效请直接调用 EventBus 对应方法。
+    """
     db_path: str = "./data/memory.db"
     # v6.7.4 环境事故根治：旧默认 "./data/.key" 依赖 cwd——db 在临时目录而
     # key 落进 cwd/data 的错位曾致本地 8 例 CLI 测试误判加密态（CHANGELOG
@@ -95,28 +113,41 @@ class MemoryConfig:
     default_privacy: PrivacyLevel = PrivacyLevel.INTERNAL
     default_importance: Importance = Importance.MEDIUM
     default_layer: MemoryLayer = MemoryLayer.SHORT_TERM
+    # v6.9.27 起标记 deprecated，未接线，勿依赖自动调度（保留默认值，不告警）
     auto_consolidate: bool = True
-    # v5.7.9：add/update 后自动抽取实体/关系入知识图谱
+    # v5.7.9：add/update 后自动抽取实体/关系入知识图谱（此字段已接线）
     # v6.5.7 默认开启：图检索路（六路检索第 6 路）依赖 KG 数据，
     # 图空则该路空转——默认建图使六路开箱即用。正则抽取每条
     # 1-2ms 级，开销可忽略；显式置 False 可回到旧行为。
     auto_extract_graph: bool = True
+    # v6.9.27 起标记 deprecated，未接线，勿依赖自动调度（保留默认值，不告警）
     consolidate_interval_hours: int = 24
+    # v6.9.27 起标记 deprecated，未接线，勿依赖自动调度（保留默认值，不告警）
     forget_curve_enabled: bool = True
+    # v6.9.27 起标记 deprecated，未接线（维度由嵌入后端实际输出决定）
     vector_dim: int = 384
+    # v6.9.27 起标记 deprecated，未接线，勿依赖自动调度
     max_short_term_items: int = 100
+    # v6.9.27 起标记 deprecated，未接线（grep 核实生产无 config 读取点）
     sensory_buffer_size: int = 50
-    sensory_retention_seconds: int = 30
+    sensory_retention_seconds: int = 30  # 同上：v6.9.27 起标记 deprecated，未接线
     # v5.4.9 新增：Webhook / 事件通知配置
+    # v6.9.27 起标记 deprecated，未接线（事件配置请用 EventBus 方法或字典）
     webhooks: Optional[List[Dict[str, Any]]] = None
-    webhook_secret: str = ""
-    event_bus_enabled: bool = True
+    webhook_secret: str = ""  # 同上：v6.9.27 起标记 deprecated，未接线
+    event_bus_enabled: bool = True  # v6.9.27 起标记 deprecated，未接线
+    # v6.9.27 (O7/O22)：是否在初始化阶段自动加载插件并缓存词表（默认开启，
+    # 可用 MINDFORGE_PLUGIN_AUTOLOAD=0 关闭；检索热路径始终只读已缓存词表）。
+    auto_load_plugins: bool = True
     # v6.7.6 F5：派生数据（当前为向量 embedding）加密开关，默认关闭。
     # 仅对加密库生效；明文库即便显式开启也不生效（fail-safe）。
     encrypt_derived: bool = False
     key_file_explicit: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self):
+        # v6.9.27 (O21) 校验说明：O21 所列 deprecated/未接线字段刻意不做
+        # 抛错式强校验、不发 warning、不改默认值，避免破坏历史配置反序列化；
+        # 其「未接线」事实已在类 docstring 与各字段注释明确标注。
         # v6.7.4 环境事故根治：key_file 未显式指定时锚定 db_path 同目录。
         # 键文件与库文件同处是加密库的合理默认（错位会导致「key 找得到、
         # 库换位置就解不开」的 cwd 陷阱）；显式传参者行为不变。

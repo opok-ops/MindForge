@@ -81,6 +81,11 @@ class RecallResult:
     layers_used: List[str] = field(default_factory=list)
     # v5.7.0 P1：加密兜底启用时为 True，表示部分结果来自全量解密扫描
     approximate: bool = False
+    # v6.9.27 R2/R3：用户可见检索截断告警与候选覆盖元数据（默认兼容旧调用方）
+    warnings: List[str] = field(default_factory=list)
+    retrieval_meta: Dict[str, Any] = field(default_factory=dict)
+    hydration_truncated: bool = False
+    fuzzy_candidate_truncated: bool = False
 
 
 # v6.5.5：相对时间词归一化表（窗口扩展时就地换算为绝对日期）。
@@ -886,6 +891,11 @@ class QueryEngine:
                 strategy_used="none", token_estimate=0, layers_used=[],
             )
 
+        _warnings: List[str] = []
+        _retrieval_meta: Dict[str, Any] = {}
+        _hydration_truncated = False
+        _fuzzy_cand_truncated = False
+
         # v5.2.8 修复：CLI 等短生命周期进程中，内存 TF-IDF 索引为空，
         # 导致跨进程搜索永远返回 0 结果。搜索前先从持久层水合索引。
         if self.index.needs_hydration:
@@ -893,9 +903,16 @@ class QueryEngine:
             # v6.7.6 F19：storage 已在截断时告警；这里再暴露一次查询侧状态，
             # 兼容测试桩/旧 storage（无该方法时不改变既有行为）。
             if getattr(self.storage, "is_hydration_truncated", lambda: False)():
-                logger.warning(
-                    "查询前索引水化已截断，更老记忆未进入 TF-IDF/fuzzy 内存索引；"
-                    "加密库下 FTS 为空，这部分召回会真实缺失")
+                _hydration_truncated = True
+        elif getattr(self.storage, "is_hydration_truncated", lambda: False)():
+            _hydration_truncated = True
+        if _hydration_truncated:
+            _warn_msg = (
+                "索引水化截断（_hydration_truncated）：部分较老记忆未进入 TF-IDF 内存索引；"
+                "加密库下 FTS 为空时，老记忆召回可能不完整（依赖 fuzzy 候选扫描兜底）")
+            logger.warning(_warn_msg)
+            _warnings.append(_warn_msg)
+            _retrieval_meta["hydration_truncated"] = True
 
         # ===== 第一阶段：多路召回 =====
         # score_map: {memory_id: score}，多路结果按 id 合并取最高分
@@ -939,6 +956,18 @@ class QueryEngine:
                 or (not tfidf_effective and not tfidf_fallback)):
             fuzzy_hits = self.storage.fuzzy_search(
                 query, limit=max_results * 2, threshold=0.1)
+            # R2：读取 storage 侧 fuzzy 候选覆盖元数据并暴露到 RecallResult
+            _fm = getattr(self.storage, "_last_fuzzy_meta", None)
+            if isinstance(_fm, dict) and _fm:
+                _retrieval_meta["fuzzy"] = dict(_fm)
+                _fuzzy_cand_truncated = bool(_fm.get("candidate_truncated"))
+                if _fuzzy_cand_truncated:
+                    _warnings.append(
+                        f"fuzzy 候选预算截断：候选总数 {_fm.get('total_candidates')}，"
+                        f"本次扫描 {_fm.get('candidates_scanned')} 条"
+                        f"（覆盖率 {_fm.get('candidate_coverage', 0):.4f}）；"
+                        "可调大 candidate_limit 或分页 offset 获取完整覆盖")
+                    _retrieval_meta["fuzzy_candidate_truncated"] = True
             for item in fuzzy_hits:
                 entry = item["entry"]
                 s = min(0.95, float(item["score"]))
@@ -1320,6 +1349,10 @@ class QueryEngine:
             token_estimate=token_estimate,
             layers_used=used_layers,
             approximate=approximate,
+            warnings=_warnings,
+            retrieval_meta=_retrieval_meta,
+            hydration_truncated=_hydration_truncated,
+            fuzzy_candidate_truncated=_fuzzy_cand_truncated,
         )
 
 

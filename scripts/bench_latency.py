@@ -13,8 +13,9 @@ import statistics
 import sys
 import tempfile
 import time
+from pathlib import Path
 
-sys.path.insert(0, "/home/z/my-project/MindForge")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mindforge.core.types import MemoryConfig
 from mindforge.core.mindforge import MindForge

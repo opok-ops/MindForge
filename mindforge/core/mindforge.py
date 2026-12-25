@@ -13,6 +13,10 @@ from datetime import datetime, timezone
 import json
 import csv
 import logging
+import os
+import sqlite3
+import threading
+import weakref
 
 logger = logging.getLogger(__name__)
 
@@ -155,8 +159,77 @@ def _coerce_time(value, name: str) -> float:
                      f"得到 {type(value).__name__}")
 
 
+class ModuleRegistry:
+    """轻量惰性模块装配注册表（v6.9.27 O10 渐进分层解耦）。
+
+    把散落在门面各方法里的 ``mindforge.modules.*`` 函数内懒导入收口为
+    显式工厂注册 + ``get(name)`` 惰性实例化：首次访问才 import 与构造，
+    实例按名称缓存复用。不引入 DI 框架依赖、不改变任何公开方法签名。
+    """
+
+    def __init__(self):
+        self._factories: Dict[str, Callable[[], Any]] = {}
+        self._instances: Dict[str, Any] = {}
+        self._lock = threading.RLock()
+
+    def register(self, name: str, factory: Callable[[], Any]) -> None:
+        with self._lock:
+            self._factories[name] = factory
+
+    def get(self, name: str) -> Any:
+        with self._lock:
+            if name not in self._instances:
+                if name not in self._factories:
+                    raise KeyError(f"未注册的模块装配键: {name!r}")
+                self._instances[name] = self._factories[name]()
+            return self._instances[name]
+
+    def reset(self, name: Optional[str] = None) -> None:
+        with self._lock:
+            if name is None:
+                self._instances.clear()
+            else:
+                self._instances.pop(name, None)
+
+
+def _is_sensitive_backup_key_path(key_path: Path) -> bool:
+    """判断拟打包进 ZIP 的 .key 是否落在明显系统/凭据敏感位置（R5）。
+
+    仅拒绝明显敏感目标（系统目录、``.ssh`` 私钥、shadow 等凭证文件），
+    不再强制「必须在项目根内」——临时目录/外置数据目录中的合法 ``.key``
+    同样可以备份。
+    """
+    try:
+        rp = key_path.resolve()
+    except OSError:
+        rp = key_path.absolute()
+    parts_lower = {part.lower() for part in rp.parts}
+    if ".ssh" in parts_lower:
+        return True
+    name = rp.name.lower()
+    if name in {
+        "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "authorized_keys",
+        "shadow", "gshadow", "sam", "ntds.dit", "security.hiv", "passwd",
+    }:
+        return True
+    roots = ["/etc", "/boot", "/proc", "/sys", "/dev"]
+    win_root = os.environ.get("SystemRoot")
+    if win_root:
+        roots.append(win_root)
+    for root in roots:
+        r = str(root).lower().rstrip("/\\")
+        s = str(rp).lower()
+        if s == r or s.startswith(r + "\\") or s.startswith(r + "/"):
+            return True
+    return False
+
+
 class MindForge:
     """MindForge 主类 - AI Agent 终身记忆系统"""
+
+    # v6.9.27 (R7/O13)：进程内存活实例弱引用集（供静态 restore_backup
+    # 在覆盖 db 前幂等关闭本进程指向该库的连接，避免文件句柄占用/旧句柄写脏库）
+    _live_instances = weakref.WeakSet()
 
     def __init__(self, config: Optional[MemoryConfig] = None,
                  encrypt_derived: Optional[bool] = None, **kwargs):
@@ -170,6 +243,17 @@ class MindForge:
         self._encrypt_derived = bool(config.encrypt_derived) or (
             env_encrypt_derived() and not derived_explicit)
         self.config = config
+        # v6.9.27 (O12/O13/O10/O22)：关闭幂等锁、密钥代际缓存、模块装配器、
+        # 插件加载锁与缓存初始化。
+        self._close_lock = threading.Lock()
+        self._closed = False
+        self._key_generation: Optional[str] = None
+        self._plugin_registry = None
+        self._plugin_vocab_cache = None
+        self._plugin_load_lock = threading.RLock()
+        self._module_registry = ModuleRegistry()
+        self._register_module_factories()
+        MindForge._live_instances.add(self)
         self._encryption: Optional[EncryptionEngine] = None
         self._storage: Optional[StorageEngine] = None
         self._index: Optional[IndexEngine] = None
@@ -219,6 +303,13 @@ class MindForge:
             # 挂 guard：任何未豁免调用 → SecurityError 明示，而非哑谜。
             self._arm_pending_guard()
 
+        # v6.9.27 (O12)：缓存初始密钥代际（未加密/缺表默认 "1"）。
+        self._key_generation = self._read_db_key_generation()
+        # v6.9.27 (O7/O22)：插件在初始化阶段加载一次并缓存词表，
+        # 检索热路径（search_broad / search_enhanced）只读缓存，不再隐式 exec_module。
+        if self._plugin_autoload_enabled():
+            MindForge.load_plugins(self)
+
     # ------------------------------------------------------------------
     # v6.6.0 fix（bug #1）：加密 defer 状态的公开 API guard 接线
     # ------------------------------------------------------------------
@@ -231,6 +322,7 @@ class MindForge:
         "config_summary",       # 配置只读
         "init_status",          # 初始化状态查询
         "v6_status",            # 版本状态查询
+        "load_plugins",         # v6.9.27：插件词表加载不依赖存储引擎
     })
 
     def _arm_pending_guard(self):
@@ -323,6 +415,106 @@ class MindForge:
         if self._storage and self._index:
             self._query = QueryEngine(self._storage, self._index)
 
+    def _register_module_factories(self) -> None:
+        """v6.9.27 (O10)：集中注册 modules.* 懒加载装配工厂。
+
+        工厂首次被 ``ModuleRegistry.get`` 调用时才执行 import 与实例化，
+        并同步写回原有实例属性（如 ``self._kg``），保持既有行为与属性一致。
+        """
+        reg = self._module_registry
+
+        def _compressor_factory():
+            if getattr(self, "_compressor", None) is None:
+                from mindforge.modules.memory_compressor import MemoryCompressor
+                self._compressor = MemoryCompressor(
+                    self._storage, self._index,
+                    authorize=self._authorized_memory)
+            return self._compressor
+
+        def _adaptive_factory():
+            if getattr(self, "_adaptive_engine", None) is None:
+                from mindforge.modules.context_window import AdaptiveContextEngine
+                self._adaptive_engine = AdaptiveContextEngine(
+                    self._storage, self._index)
+            return self._adaptive_engine
+
+        def _kg_factory():
+            if self._kg is None:
+                from mindforge.modules.knowledge_graph import KnowledgeGraph
+                self._kg = KnowledgeGraph(storage=self._storage, auto_load=True)
+            return self._kg
+
+        def _event_bus_factory():
+            if self._event_bus is None:
+                from mindforge.modules.event_bus import EventBus
+                self._event_bus = EventBus()
+            return self._event_bus
+
+        def _intent_router_factory():
+            if self._intent_router is None:
+                from mindforge.modules.intent_router import IntentRouter
+                self._intent_router = IntentRouter()
+            return self._intent_router
+
+        def _multi_agent_factory():
+            if self._multi_agent is None:
+                from mindforge.modules.multi_agent import MultiAgentMemoryManager
+                self._multi_agent = MultiAgentMemoryManager(
+                    self._storage,
+                    authorizer=lambda memory_id, actor: self._authorized_memory(
+                        memory_id, actor))
+            return self._multi_agent
+
+        def _conflict_detector_factory():
+            from mindforge.modules.conflict_detector import ConflictDetector
+            return ConflictDetector()
+
+        reg.register("compressor", _compressor_factory)
+        reg.register("adaptive_engine", _adaptive_factory)
+        reg.register("knowledge_graph", _kg_factory)
+        reg.register("event_bus", _event_bus_factory)
+        reg.register("intent_router", _intent_router_factory)
+        reg.register("multi_agent", _multi_agent_factory)
+        reg.register("conflict_detector", _conflict_detector_factory)
+
+    # ------------------------------------------------------------------
+    # v6.9.27 (O12)：多进程密钥代际写保护
+    # ------------------------------------------------------------------
+    def _read_db_key_generation(self) -> str:
+        """从 mindforge_meta 读取 key_generation（缺行/缺表视为 '1'）。"""
+        if self._storage is None:
+            return "1"
+        try:
+            row = self._storage._get_conn().execute(
+                "SELECT value FROM mindforge_meta WHERE key = 'key_generation'"
+            ).fetchone()
+        except Exception:
+            return "1"
+        if not row or row[0] is None:
+            return "1"
+        s = str(row[0]).strip()
+        return s or "1"
+
+    def _check_key_generation(self) -> None:
+        """写路径轻量校验：DB key_generation 与实例缓存不一致则 fail-closed。
+
+        不一致意味着另一进程已执行 rekey，本进程仍持有旧密钥——继续写入
+        会产生当前/其他进程都难以解开的混合代际密文，必须要求重开引擎。
+        """
+        if self._storage is None:
+            return
+        cur = self._read_db_key_generation()
+        cached = getattr(self, "_key_generation", None)
+        if cached is None:
+            self._key_generation = cur
+            return
+        if cur != cached:
+            raise SecurityError(
+                f"密钥已被其他进程轮换（DB key_generation={cur}，本实例缓存 "
+                f"key_generation={cached}），拒绝继续写入/rekey。请关闭并重新"
+                "打开引擎（重新 init_with_password）后再操作。"
+            )
+
     # ------------------------------------------------------------------
     # v6.3.5：记忆压缩与自适应上下文（门面接线，懒加载）
     # ------------------------------------------------------------------
@@ -335,19 +527,12 @@ class MindForge:
             raise _SecErr("存储/检索引擎未初始化")
 
     def _get_compressor(self):
-        """懒加载 MemoryCompressor（v6.3.5 接线）"""
-        if getattr(self, "_compressor", None) is None:
-            from mindforge.modules.memory_compressor import MemoryCompressor
-            self._compressor = MemoryCompressor(
-                self._storage, self._index, authorize=self._authorized_memory)
-        return self._compressor
+        """懒加载 MemoryCompressor（v6.3.5 接线；v6.9.27 O10 收口 ModuleRegistry）"""
+        return self._module_registry.get("compressor")
 
     def _get_adaptive_engine(self):
-        """懒加载 AdaptiveContextEngine（v6.3.5 接线）"""
-        if getattr(self, "_adaptive_engine", None) is None:
-            from mindforge.modules.context_window import AdaptiveContextEngine
-            self._adaptive_engine = AdaptiveContextEngine(self._storage, self._index)
-        return self._adaptive_engine
+        """懒加载 AdaptiveContextEngine（v6.3.5 接线；v6.9.27 O10 收口 ModuleRegistry）"""
+        return self._module_registry.get("adaptive_engine")
 
     def compress_memories(self,
                           threshold: float = 0.75,
@@ -641,6 +826,12 @@ class MindForge:
             # 更新已有 query engine 的 storage 引用
             self._query.storage = self._storage
 
+        # v6.9.27 (O12/O22)：密码解锁后同步密钥代际缓存；若尚未加载插件且
+        # 配置开启自动加载，在此阶段完成一次加载并缓存词表。
+        self._key_generation = self._read_db_key_generation()
+        if self._plugin_autoload_enabled() and self._plugin_registry is None:
+            MindForge.load_plugins(self)
+
     def rekey(self, old_password: str, new_password: str,
               new_iterations: Optional[int] = None) -> dict:
         """更换加密密钥（密码变更或 KDF 参数升级）
@@ -649,11 +840,13 @@ class MindForge:
         rekey 时第二个在此排队；若第一个已换走密钥，第二个的旧密码
         校验在持锁后如实失败（旧密码错误），不再伪装成「数据损坏」。
 
-        安全流程：
-        1. 用旧密码和旧 KDF 参数验证并解密
-        2. 生成新密钥（新密码 + 新 KDF 参数 + 新盐）
-        3. 原子更新密钥文件（带备份）
-        4. 批量重加密所有记忆数据（事务保障，失败回滚）
+        安全流程（v6.9.27 O10 修正过时描述，与 _rekey_locked 实现一致）：
+        1. 验证旧密码并派生新密钥（不立即写正式密钥文件）
+        2. 预写临时密钥文件（.rekey-tmp）
+        3. 数据库事务内批量重加密（失败自动回滚并删 tmp）
+        4. 原子替换正式密钥文件（备份旧 key）并切换引擎引用；
+           若崩溃发生在事务提交与替换之间，重启时由恢复钩子自动恢复；
+           多进程环境下先校验 key_generation，本进程切钥成功后同步缓存。
 
         Args:
             old_password: 旧密码
@@ -676,9 +869,12 @@ class MindForge:
         if self._pending_encryption:
             raise SecurityError("加密引擎未初始化，请先调用 init_with_password()")
 
+        # v6.9.27 (O12)：rekey 入口先校验密钥代际，避免基于过期密钥重加密
+        self._check_key_generation()
         from .filelock import exclusive_file_lock
         with self._rekey_lock, exclusive_file_lock(
                 Path(str(self.config.key_file) + ".lock")):
+            self._check_key_generation()
             return self._rekey_locked(old_password, new_password, new_iterations)
 
     def _rekey_locked(self, old_password: str, new_password: str,
@@ -799,6 +995,9 @@ class MindForge:
         try:
             if self._storage:
                 count = self._storage.rekey_memories(old_engine, new_engine)
+                # v6.9.27 (O12)：若底层 rekey_memories 在事务内递增了
+                # key_generation，此处同步本进程缓存，避免后续写入自误报
+                self._key_generation = self._read_db_key_generation()
         except Exception:
             try:
                 tmp_key.unlink()
@@ -824,6 +1023,7 @@ class MindForge:
             if self._storage:
                 try:
                     self._storage.rekey_memories(new_engine, old_engine)
+                    self._key_generation = self._read_db_key_generation()
                 except Exception as re_err:
                     logger.error("rekey 回滚重加密失败（库与旧密钥文件不一致，"
                                  "请勿删除备份 %s）: %s", backup_path, re_err)
@@ -925,6 +1125,8 @@ class MindForge:
             print(entry.id)          # 自动生成的 UUID
             print(entry.created_at)  # 创建时间戳
         """
+        # v6.9.27 (O12)：写路径密钥代际校验（多进程 rekey 后旧引擎 fail-closed）
+        self._check_key_generation()
         # v5.5.8: 修复 falsy 枚举值被默认值覆盖的 bug
         # 之前用 `or` 导致 PrivacyLevel.NONE 等有效 falsy 值被 default 替换
         privacy = privacy if privacy is not None else self.config.default_privacy
@@ -1018,11 +1220,8 @@ class MindForge:
 
     @property
     def _knowledge_graph(self):
-        """惰性加载知识图谱（持久化 + 自动恢复内存态）"""
-        if self._kg is None:
-            from mindforge.modules.knowledge_graph import KnowledgeGraph
-            self._kg = KnowledgeGraph(storage=self._storage, auto_load=True)
-        return self._kg
+        """惰性加载知识图谱（持久化 + 自动恢复内存态；v6.9.27 O10 收口装配器）"""
+        return self._module_registry.get("knowledge_graph")
 
     def extract_graph(self, memory_id: str = "", content: str = "",
                       actor: str = "", session_id: str = "") -> Dict[str, Any]:
@@ -1588,32 +1787,71 @@ class MindForge:
                                  max_results=max_results,
                                  min_relevance=min_relevance, **kwargs)
 
-    def _plugin_expansion_vocab(self):
-        """v6.9.25: 插件词表懒加载（实例内缓存一次）。
+    def _plugin_autoload_enabled(self) -> bool:
+        """v6.9.27 (O22)：判定初始化阶段是否自动加载插件。
 
-        加载内置官方插件（mindforge/plugins/builtin/）与用户插件目录
-        （~/.mindforge/plugins/ 或 MINDFORGE_PLUGINS_DIR），把插件注入的
-        同义词/缩写交给查询扩展器。任何失败有界隔离返回 (None, None)，
-        绝不影响检索主路径；插件 subscribe 的 EventBus 钩子在首次加载
-        时挂上（EventBus 惰性初始化）。
+        优先级：``MINDFORGE_PLUGIN_AUTOLOAD`` 环境变量 > 配置项
+        ``config.auto_load_plugins``（默认 True）。
+        """
+        env = os.environ.get("MINDFORGE_PLUGIN_AUTOLOAD", "").strip().lower()
+        if env in ("0", "false", "no", "off"):
+            return False
+        if env in ("1", "true", "yes", "on"):
+            return True
+        return bool(getattr(self.config, "auto_load_plugins", True))
+
+    def load_plugins(self, force: bool = False,
+                     extra_dirs: Optional[List[Path]] = None):
+        """显式加载插件并缓存词表（v6.9.27 O7/O22）。
+
+        加载内置官方插件（builtin/）与用户插件目录（``MINDFORGE_PLUGINS_DIR``
+        或 ``~/.mindforge/plugins``），把注入的同义词/缩写写入实例缓存。
+        默认在引擎初始化阶段自动调用一次；检索热路径只读缓存，不再隐式
+        执行 ``exec_module``。单个插件失败由 loader 隔离记录到 ``errors``，
+        整体异常也不影响宿主引擎。
+
+        Args:
+            force: True 时忽略已有加载结果强制重新加载（如运行期新装插件后）。
+            extra_dirs: 可选额外插件目录列表。
+
+        Returns:
+            loader.PluginRegistry 实例（含 loaded / errors / expansion_vocab()）。
+        """
+        with self._plugin_load_lock:
+            if (self._plugin_registry is not None and not force
+                    and extra_dirs is None):
+                if self._plugin_vocab_cache is None:
+                    syn, ab = self._plugin_registry.expansion_vocab()
+                    self._plugin_vocab_cache = (syn, ab) if (syn or ab) else (None, None)
+                return self._plugin_registry
+            from mindforge.plugins.loader import PluginRegistry, load_plugins as _lp
+            try:
+                bus = self._module_registry.get("event_bus")
+                reg = _lp(bus=bus, extra_dirs=extra_dirs)
+                syn, ab = reg.expansion_vocab()
+                vocab = (syn, ab) if (syn or ab) else (None, None)
+            except Exception as e:  # noqa: BLE001 —— 插件边界，宿主优先
+                logger.warning("load_plugins 整体异常已隔离: %s", e)
+                reg = PluginRegistry()
+                reg.errors.append(f"load_plugins host error: {type(e).__name__}: {e}")
+                vocab = (None, None)
+            self._plugin_registry = reg
+            self._plugin_vocab_cache = vocab
+            return reg
+
+    def _plugin_expansion_vocab(self):
+        """v6.9.27 (O22)：检索热路径只读插件词表缓存，绝不触发插件加载/exec。
+
+        插件在 ``__init__``（受 ``auto_load_plugins`` / ``MINDFORGE_PLUGIN_AUTOLOAD``
+        控制）或显式 ``mf.load_plugins()`` 阶段加载一次并缓存；本方法只返回
+        已缓存的 ``(extra_synonyms, extra_abbr)``（同一缓存元组保持对象 identity），
+        任何未加载/无词表情形返回 ``(None, None)``，不影响检索主路径。
         """
         cached = getattr(self, "_plugin_vocab_cache", None)
-        if cached is not None:
-            return cached
-        vocab = (None, None)
-        try:
-            from mindforge.plugins.loader import load_plugins
-            if self._event_bus is None:
-                from mindforge.modules.event_bus import EventBus
-                self._event_bus = EventBus()
-            reg = load_plugins(bus=self._event_bus)
-            syn, ab = reg.expansion_vocab()
-            if syn or ab:
-                vocab = (syn, ab)
-        except Exception as e:  # noqa: BLE001 —— 插件边界，检索优先
-            logger.debug("plugin vocab load failed: %s", e)
-        self._plugin_vocab_cache = vocab
-        return vocab
+        if cached is None:
+            cached = (None, None)
+            self._plugin_vocab_cache = cached
+        return cached
 
     def search_broad(self, query: str,
                      max_results: int = 10,
@@ -2004,6 +2242,7 @@ class MindForge:
         v5.5.6 新增 pinned 参数。
         v5.7.6 新增 valid_from/valid_to 参数（bi-temporal 事实有效窗口）。
         """
+        self._check_key_generation()
         # v6.9.5 F3：时间参数归一化（接受 datetime / ISO 字符串）。
         # None = 不修改该字段，保持原语义；仅对显式传入值做归一化。
         if valid_from is not None:
@@ -2131,11 +2370,16 @@ class MindForge:
         """导出全部个人数据（数据可携权，v5.7.6 新增）"""
         return self._storage.gdpr_export_all()
 
-    def gdpr_erase_all(self, backup: bool = True, actor: str = "gdpr_erase") -> Dict[str, Any]:
-        """删除权（被遗忘权）实现（v5.7.6 新增，不可逆）"""
+    def gdpr_erase_all(self, backup: bool = True, actor: str = "gdpr_erase",
+                       force: bool = False) -> Dict[str, Any]:
+        """删除权（被遗忘权）实现（v5.7.6 新增，不可逆）。
+
+        v6.9.27：新增 force 透传——默认备份/密钥副本失败即中止删除，
+        仅显式 force=True 时允许跳过备份失败继续删除。
+        """
         key_file = getattr(self.config, "key_file", None) or None
         return self._storage.gdpr_erase_all(backup=backup, actor=actor,
-                                            key_file=key_file)
+                                            key_file=key_file, force=force)
 
     # ===== Agent 记忆治理（v5.7.7 新增）=====
 
@@ -2233,6 +2477,7 @@ class MindForge:
     def delete(self, memory_id: str, actor: str = "",
                session_id: str = "", hard_delete: bool = False) -> bool:
         """删除记忆"""
+        self._check_key_generation()
         # v5.6.2 安全修复：隐私访问控制
         entry = self._storage.get_memory(memory_id, actor, session_id)
         if entry is None:
@@ -3002,15 +3247,21 @@ class MindForge:
         """获取审计日志"""
         return self._storage.get_audit_log(memory_id, actor, limit)
 
-    def backup(self, output_path: Optional[str] = None) -> dict:
-        """创建记忆库完整备份（v5.6.0 增强）
+    def backup(self, output_path: Optional[str] = None,
+               include_key: bool = True) -> dict:
+        """创建记忆库完整备份（v6.9.27 R5 一致性重写）
 
-        打包 SQLite 数据库、密钥文件和配置到单个 ZIP 归档，
-        用于灾备恢复或跨机器迁移。与 export-md 不同，
-        备份是二进制级别的完整快照（含加密数据）。
+        使用 SQLite 在线备份 API（``StorageEngine._online_backup_to`` /
+        ``Connection.backup``）在临时目录生成包含已提交 WAL 数据的一致
+        快照并执行 ``PRAGMA integrity_check``，再写入同目录 ``.tmp`` 文件
+        后原子 ``os.replace`` 到目标 ZIP，最后收紧权限为 0600。不再在
+        ``checkpoint()`` 后直接裸写在线 ``memory.db``。
 
         Args:
-            output_path: 输出 ZIP 路径，默认在 data/ 目录下生成带时间戳的文件名
+            output_path: 输出 ZIP 路径，默认在 db 同目录下生成带时间戳的文件名
+            include_key: 加密库备份是否包含 ``.key``（默认 True；设 False 时
+                只备份数据库，恢复时需自行提供匹配的密钥文件）。包含 ``.key``
+                时会写入审计记录与日志提示。
 
         Returns:
             dict with keys:
@@ -3022,8 +3273,10 @@ class MindForge:
                 - created_at: 备份时间戳
                 - version: MindForge 版本
         """
-        import zipfile
+        import tempfile
         import time
+        import uuid
+        import zipfile
         from datetime import datetime
 
         db_path = Path(self.config.db_path)
@@ -3042,8 +3295,9 @@ class MindForge:
         # 获取记忆总数
         stats = self._storage.get_stats() if self._storage else {"total": 0}
         memory_count = stats.get("total", 0)
+        include_key_now = bool(self.config.encrypted and include_key)
 
-        # 构建清单
+        # 构建清单与配置快照
         manifest = {
             "backup_version": "1.0",
             "mindforge_version": __version__,
@@ -3053,68 +3307,103 @@ class MindForge:
             "memory_count": memory_count,
             "files": {
                 "database": "memory.db",
-                "key_file": ".key" if self.config.encrypted else None,
+                "key_file": ".key" if include_key_now else None,
                 "config": "config.json",
                 "manifest": "manifest.json",
             },
         }
-
-        # 构建配置快照
         config_snapshot = {
             "db_path": self.config.db_path,
-            "key_file": self.config.key_file,
+            "key_file": self.config.key_file if include_key_now else None,
             "encrypted": self.config.encrypted,
             "default_privacy": self.config.default_privacy.value,
             "default_importance": self.config.default_importance.value,
             "default_layer": self.config.default_layer.value,
         }
 
-        # 确保数据库连接已刷新（WAL 模式下确保数据落盘）
-        if self._storage:
-            self._storage.checkpoint()
+        # 先解析并校验 key_file（在产生任何输出文件之前完成拒绝）
+        key_path = Path(self.config.key_file) if include_key_now else None
+        if key_path is not None:
+            if key_path.is_symlink() or not key_path.is_file():
+                raise ValueError(
+                    f"备份拒绝打包：key_file 不存在、不是普通文件或为符号链接: {key_path}"
+                )
+            _safe_path(str(key_path), must_exist=True)
+            # v6.9.27 R5：允许 db 同目录 / 标准默认目录 / 用户显式指定外部路径，
+            # 只拒绝系统敏感路径与私钥目录（同时保留旧环境变量的显式放行能力）。
+            if _is_sensitive_backup_key_path(key_path):
+                raise ValueError(
+                    f"backup() 拒绝打包敏感路径 key_file: {key_path}（疑似系统/私钥文件）"
+                )
 
-        # 写入 ZIP
-        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as zf:
-            # 1. 数据库文件
-            zf.write(db_path, "memory.db")
+        # SQLite 在线备份到独立临时目录的一致快照，再做完整性校验
+        with tempfile.TemporaryDirectory(prefix="mf_backup_snap_") as snap_dir:
+            snapshot_db = Path(snap_dir) / "memory.db"
+            if self._storage is not None and hasattr(
+                    self._storage, "_online_backup_to"):
+                self._storage._online_backup_to(snapshot_db)
+            else:
+                src_conn = sqlite3.connect(str(db_path))
+                dst_conn = sqlite3.connect(str(snapshot_db))
+                try:
+                    src_conn.backup(dst_conn)
+                finally:
+                    dst_conn.close()
+                    src_conn.close()
 
-            # 2. 密钥文件（仅加密模式）
-            if self.config.encrypted:
-                key_path = Path(self.config.key_file)
-                if key_path.exists():
-                    # P1 安全修复：校验 key_file 路径在预期位置，防 from_config 加载
-                    # 恶意 JSON 时将系统密钥文件打包进备份（路径遍历）
-                    _safe_path(str(key_path), must_exist=True)
-                    # P1-5 补强：_safe_path 只拦截 '..' 这类危险路径组件，并会豁免
-                    # Windows 盘符根（'C:\\' 形状）与 POSIX 绝对路径的根组件，
-                    # 因此 C:\\Users\\x\\.ssh\\id_rsa、/etc/shadow 这类路径都能通过，
-                    # 仍可被恶意 config 用于把系统密钥/凭证打包进可分发 ZIP。
-                    # 这里追加「必须位于项目根目录内」的包含性校验。
-                    # 确需使用外部路径时显式设置 MINDFORGE_ALLOW_EXTERNAL_KEY_FILE=1。
-                    import os as _os
-                    if _os.environ.get(
-                        "MINDFORGE_ALLOW_EXTERNAL_KEY_FILE", "0"
-                    ).strip().lower() not in ("1", "true", "yes", "on"):
-                        _project_root = Path(__file__).resolve().parent.parent
-                        try:
-                            key_path.resolve().relative_to(_project_root)
-                        except ValueError as exc:
-                            raise ValueError(
-                                f"backup() 拒绝打包：key_file {key_path} 不在项目根目录 "
-                                f"{_project_root} 内，疑似由恶意 config 注入。"
-                                f"如确需使用外部路径，请设置 "
-                                f"MINDFORGE_ALLOW_EXTERNAL_KEY_FILE=1"
-                            ) from exc
-                    zf.write(key_path, ".key")
+            chk_conn = sqlite3.connect(str(snapshot_db))
+            try:
+                row = chk_conn.execute("PRAGMA integrity_check").fetchone()
+            finally:
+                chk_conn.close()
+            if row is None or str(row[0]).lower() != "ok":
+                raise ValueError(
+                    f"备份快照完整性校验失败: {row[0] if row else '无结果'}")
 
-            # 3. 配置快照
-            zf.writestr("config.json", json.dumps(config_snapshot, indent=2, ensure_ascii=False))
+            if key_path is not None:
+                # 含 .key 的审计提示：落库审计 + 日志提示（备份是密文快照，
+                # 只有同时持有 .key 才能解开，密钥随包分发须明确提示）
+                logger.warning(
+                    "backup 包含加密密钥文件 .key，请将备份 ZIP 视为高敏感凭据妥善保管: %s",
+                    output.resolve())
+                if self._storage is not None:
+                    try:
+                        self._storage._add_audit(
+                            "backup", "", "system", "", "INTERNAL",
+                            details={"include_key": True, "format": "zip"},
+                        )
+                    except Exception as _audit_err:
+                        logger.debug("backup 审计记录写入跳过: %s", _audit_err)
 
-            # 4. 清单文件
-            zf.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False))
+            # 先写同目录 .tmp，再 os.replace 原子替换目标 ZIP
+            tmp_zip = output.with_name(
+                f".{output.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                with zipfile.ZipFile(str(tmp_zip), "w",
+                                     zipfile.ZIP_DEFLATED) as zf:
+                    zf.write(str(snapshot_db), "memory.db")
+                    if key_path is not None:
+                        zf.write(str(key_path), ".key")
+                    zf.writestr(
+                        "config.json",
+                        json.dumps(config_snapshot, indent=2, ensure_ascii=False))
+                    zf.writestr(
+                        "manifest.json",
+                        json.dumps(manifest, indent=2, ensure_ascii=False))
+                os.replace(str(tmp_zip), str(output))
+            finally:
+                try:
+                    if tmp_zip.exists():
+                        tmp_zip.unlink()
+                except OSError:
+                    pass
+
+        try:
+            os.chmod(str(output), 0o600)
+        except OSError:
+            pass  # Windows 等不支持 POSIX mode 的平台容错
 
         file_size = output.stat().st_size
-
         return {
             "path": str(output.resolve()),
             "size_bytes": file_size,
@@ -3191,6 +3480,8 @@ class MindForge:
                              相似度 > 阈值则跳过（或合并标签）。
                              需要嵌入引擎可用，否则降级为文本相似度。
         """
+        # v6.9.27 (O12)：大批量写入门面同样受多进程密钥代际保护
+        self._check_key_generation()
         # v5.2.9 安全加固：防止路径遍历 + 文件大小限制
         path = _safe_path(input_path, must_exist=True, allowed_exts={".json"}, max_size=500 * 1024 * 1024)
 
@@ -3214,9 +3505,21 @@ class MindForge:
             raise ValueError(f"记忆条数过多（{len(memories_raw)} 条，上限 100000），请分批导入")
 
         memories = memories_raw
+        total_memories = len(memories)
         stats = {"imported": 0, "skipped": 0, "failed": 0, "deduped": 0}
 
-        # v5.5.1 性能优化：预加载已有记忆并预计算嵌入向量缓存
+        # v6.9.27 (O16)：分批大小常量与超大导入内存提示
+        _IMPORT_BATCH = 1000
+        _interval = max(1, int(progress_interval))
+        if total_memories > 20000:
+            logger.warning(
+                "import_json 导入规模较大（%d 条），已按每批 %d 条分批编码/写入与释放；"
+                "超大迁移建议预先切片为多份 JSON 以进一步压低峰值内存",
+                total_memories, _IMPORT_BATCH)
+        del data  # 及时释放顶层 dict 引用，仅保留待处理的 memories 列表
+
+        # v5.5.1 性能优化：预加载已有记忆；v6.9.27 O16 改为分批（1000/批）
+        # 编码已有向量，避免一次性对最多 10 万条做无分批 encode 尖峰。
         _existing_contents = None
         _existing_vec_cache = {}  # v5.5.1: id -> precomputed embedding vector
         _dedup_engine = None
@@ -3232,14 +3535,28 @@ class MindForge:
                 eng = self._storage.embedding_engine
                 if eng and eng.is_available:
                     _dedup_engine = eng
-                    # v5.5.1: 预计算所有已有记忆的嵌入向量，避免 O(n*m) 重复 encode
-                    for ex_id, ex_content in _existing_contents:
-                        try:
-                            v = _dedup_engine.encode(ex_content)
+                    total_ex = len(_existing_contents)
+                    for start in range(0, total_ex, _IMPORT_BATCH):
+                        chunk = _existing_contents[start:start + _IMPORT_BATCH]
+                        vecs = None
+                        encode_batch_fn = getattr(_dedup_engine, "encode_batch", None)
+                        if callable(encode_batch_fn):
+                            try:
+                                cand = encode_batch_fn([c for _, c in chunk])
+                                if cand is not None and len(cand) == len(chunk):
+                                    vecs = list(cand)
+                            except Exception:
+                                vecs = None
+                        if vecs is None:
+                            vecs = []
+                            for _, ex_c in chunk:
+                                try:
+                                    vecs.append(_dedup_engine.encode(ex_c))
+                                except Exception:
+                                    vecs.append(None)
+                        for (ex_id, _), v in zip(chunk, vecs, strict=False):
                             if v is not None:
                                 _existing_vec_cache[ex_id] = v
-                        except Exception:
-                            pass
                     logger.info("智能去重已启用 (threshold=%.2f, existing=%d, embedding=on, vec_cache=%d)",
                                 dedup_threshold, len(_existing_contents), len(_existing_vec_cache))
             except Exception as _dedup_err:
@@ -3260,160 +3577,287 @@ class MindForge:
         # 记入 metadata["_source_id"]，再次导入先按源 ID 命中即跳过。
         _source_ids = self._existing_source_ids() if skip_duplicates else None
 
-        for mem_data in memories:
+        # 探测底层 batch_add 是否已支持 Cody 的 chunk_size 参数（未就绪时兼容回退）
+        import inspect
+        from collections import deque
+        _supports_chunk = False
+        try:
+            _supports_chunk = "chunk_size" in inspect.signature(
+                self._storage.batch_add).parameters
+        except (TypeError, ValueError):
+            _supports_chunk = False
+
+        def _record_imported(entry_id: str, item: Dict[str, Any]) -> None:
+            stats["imported"] += 1
+            if _existing_contents is not None:
+                _existing_contents.append((entry_id, item["content"]))
+            if _source_ids is not None and item["existing_id"]:
+                _source_ids.add(item["existing_id"])
+
+        def _add_one_fallback(item: Dict[str, Any]) -> None:
+            entry = self._storage.add_memory(
+                content=item["content"],
+                category=item["category"],
+                tags=item["tags"],
+                privacy=item["privacy"],
+                importance=item["importance"],
+                memory_type=item["memory_type"],
+                layer=item["layer"],
+                source_session=item["source_session"],
+                source_agent=item["source_agent"],
+                pinned=item["pinned"],
+                starred=item["starred"],
+                expires_at=item["expires_at"],
+                valid_from=item["valid_from"],
+                valid_to=item["valid_to"],
+                metadata=item["metadata"],
+            )
+            self._index.index_memory(
+                entry.id, item["content"], metadata={"category": item["category"]})
+            _record_imported(entry.id, item)
+
+        def _flush_batch(pending: List[Dict[str, Any]]) -> None:
+            if not pending:
+                return
+            payload = [{
+                "content": it["content"],
+                "category": it["category"],
+                "tags": it["tags"],
+                "privacy": it["privacy"].value,
+                "importance": it["importance"].value,
+                "layer": it["layer"].value,
+                "expires_at": it["expires_at"],
+                "pinned": it["pinned"],
+                "starred": it["starred"],
+                "metadata": it["metadata"],
+            } for it in pending]
+            conn = self._storage._get_conn()
+            prev_rowid = conn.execute(
+                "SELECT COALESCE(MAX(rowid), 0) FROM memories").fetchone()[0]
             try:
-                # v5.2.9 安全加固：字段长度限制
-                content_raw = mem_data.get("content", "")
-                if not isinstance(content_raw, str):
+                if _supports_chunk:
+                    try:
+                        self._storage.batch_add(payload, chunk_size=_IMPORT_BATCH)
+                    except TypeError:
+                        self._storage.batch_add(payload)
+                else:
+                    self._storage.batch_add(payload)
+            except Exception as _ba_err:
+                logger.warning("import_json batch_add 批次异常，回退逐条写入: %s", _ba_err)
+                for it in pending:
+                    try:
+                        _add_one_fallback(it)
+                    except Exception:
+                        stats["failed"] += 1
+                return
+
+            # 识别本批实际写入的行（rowid 单调递增，batch_add 按列表顺序插入）
+            rows = conn.execute(
+                "SELECT rowid, id, content, metadata FROM memories "
+                "WHERE rowid > ? ORDER BY rowid", (prev_rowid,)).fetchall()
+            matched = {}  # pending_index -> entry_id
+            by_src: Dict[str, deque] = {}
+            for idx, it in enumerate(pending):
+                sid = it["existing_id"]
+                if sid:
+                    by_src.setdefault(sid, deque()).append(idx)
+            leftover_rows = []
+            for row in rows:
+                if len(matched) >= len(pending):
+                    break
+                rid_meta = {}
+                try:
+                    parsed = json.loads(row[3]) if row[3] else {}
+                    if isinstance(parsed, dict):
+                        rid_meta = parsed
+                except (ValueError, TypeError):
+                    pass
+                sid = rid_meta.get("_source_id")
+                q = by_src.get(sid) if sid else None
+                if q:
+                    idx = q.popleft()
+                    matched[idx] = row[1]
+                else:
+                    leftover_rows.append(row)
+            if leftover_rows:
+                rem_idx = [i for i in range(len(pending)) if i not in matched]
+                for row, idx in zip(leftover_rows, rem_idx, strict=False):
+                    matched[idx] = row[1]
+
+            # 补齐底层 batch_add 可能忽略的字段（valid_from/to、session/agent、
+            # memory_type），一次批量 UPDATE，行为与逐条 add_memory 完全对齐
+            backfill = []
+            for idx, entry_id in matched.items():
+                it = pending[idx]
+                backfill.append((
+                    it["memory_type"].value, it["source_session"],
+                    it["source_agent"], float(it["valid_from"]),
+                    float(it["valid_to"]), entry_id,
+                ))
+            if backfill:
+                try:
+                    conn.executemany(
+                        "UPDATE memories SET memory_type = ?, source_session = ?, "
+                        "source_agent = ?, valid_from = ?, valid_to = ? WHERE id = ?",
+                        backfill)
+                    conn.commit()
+                except Exception as _bf_err:
+                    logger.warning("import_json 批量字段补齐失败: %s", _bf_err)
+
+            for idx, entry_id in matched.items():
+                it = pending[idx]
+                try:
+                    self._index.index_memory(
+                        entry_id, it["content"],
+                        metadata={"category": it["category"]})
+                except Exception as _idx_err:
+                    logger.debug("import_json 索引加速写入失败（不阻断）: %s", _idx_err)
+                _record_imported(entry_id, it)
+
+            # 本批内写入失败（SAVEPOINT 回滚）的条目回退逐条 add_memory，精确保留 failed 统计
+            for idx, it in enumerate(pending):
+                if idx in matched:
+                    continue
+                try:
+                    _add_one_fallback(it)
+                except Exception:
                     stats["failed"] += 1
-                    continue
-                content = content_raw[:_MAX_CONTENT]
 
-                cat_raw = mem_data.get("category", "general")
-                if not isinstance(cat_raw, str):
-                    cat_raw = "general"
-                category = cat_raw[:_MAX_CAT]
+        for start in range(0, total_memories, _IMPORT_BATCH):
+            chunk = memories[start:start + _IMPORT_BATCH]
+            pending: List[Dict[str, Any]] = []
+            milestones: List[int] = []
+            for offset, mem_data in enumerate(chunk):
+                pos = start + offset + 1
+                if progress_callback is not None and (
+                        pos % _interval == 0 or pos == total_memories):
+                    milestones.append(pos)
+                try:
+                    if not isinstance(mem_data, dict):
+                        stats["failed"] += 1
+                        continue
+                    # v5.2.9 安全加固：字段长度限制
+                    content_raw = mem_data.get("content", "")
+                    if not isinstance(content_raw, str):
+                        stats["failed"] += 1
+                        continue
+                    content = content_raw[:_MAX_CONTENT]
 
-                tags_raw = mem_data.get("tags", [])
-                if not isinstance(tags_raw, list):
-                    tags_raw = []
-                tags = [
-                    str(t)[:_MAX_TAG] for t in tags_raw[:_MAX_TAGS]
-                    if isinstance(t, (str, int, float)) and t
-                ]
+                    cat_raw = mem_data.get("category", "general")
+                    if not isinstance(cat_raw, str):
+                        cat_raw = "general"
+                    category = cat_raw[:_MAX_CAT]
 
-                existing_id = mem_data.get("id", "")
-                if not isinstance(existing_id, str):
-                    existing_id = ""
-                existing = self._storage.get_memory(existing_id[:64]) if existing_id else None
-                if existing and skip_duplicates:
-                    stats["skipped"] += 1
-                    continue
-                # v6.9.11（Bug 004）：按源 ID 判重（跨库场景，见上方说明）
-                if skip_duplicates and existing_id and existing_id[:64] in _source_ids:
-                    stats["skipped"] += 1
-                    continue
+                    tags_raw = mem_data.get("tags", [])
+                    if not isinstance(tags_raw, list):
+                        tags_raw = []
+                    tags = [
+                        str(t)[:_MAX_TAG] for t in tags_raw[:_MAX_TAGS]
+                        if isinstance(t, (str, int, float)) and t
+                    ]
 
-                # v5.5.1 智能去重：语义相似度检查（使用预计算向量缓存）
-                if dedup_threshold > 0 and _existing_contents:
-                    is_dup = False
-                    if _dedup_engine and _existing_vec_cache:
-                        # 使用嵌入向量计算语义相似度
-                        new_vec = _dedup_engine.encode(content)
-                        if new_vec:
-                            for ex_id, ex_vec in _existing_vec_cache.items():
-                                sim = EmbeddingEngine.cosine_similarity(new_vec, ex_vec)
-                                if sim >= dedup_threshold:
-                                    is_dup = True
-                                    logger.debug("去重命中(semantic): sim=%.3f vs %s", sim, ex_id)
-                                    break
-                    else:
-                        # 降级：使用文本相似度（difflib）
-                        for ex_id, ex_content in _existing_contents:
-                            sim = SequenceMatcher(None, content, ex_content).ratio()
-                            if sim >= dedup_threshold:
-                                is_dup = True
-                                logger.debug("去重命中(text): sim=%.3f vs %s", sim, ex_id)
-                                break
-                    if is_dup:
-                        stats["deduped"] += 1
+                    existing_id = mem_data.get("id", "")
+                    if not isinstance(existing_id, str):
+                        existing_id = ""
+                    existing = (self._storage.get_memory(existing_id[:64])
+                                if existing_id else None)
+                    if existing and skip_duplicates:
+                        stats["skipped"] += 1
+                        continue
+                    if skip_duplicates and existing_id and existing_id[:64] in _source_ids:
+                        stats["skipped"] += 1
                         continue
 
-                layer = target_layer
-                if not layer and mem_data.get("layer"):
-                    try:
-                        layer = MemoryLayer(str(mem_data["layer"]))
-                    except ValueError:
-                        layer = self.config.default_layer
+                    # v5.5.1 智能去重：语义相似度检查（使用预计算向量缓存）
+                    if dedup_threshold > 0 and _existing_contents:
+                        is_dup = False
+                        if _dedup_engine and _existing_vec_cache:
+                            new_vec = _dedup_engine.encode(content)
+                            if new_vec:
+                                for ex_id, ex_vec in _existing_vec_cache.items():
+                                    sim = EmbeddingEngine.cosine_similarity(new_vec, ex_vec)
+                                    if sim >= dedup_threshold:
+                                        is_dup = True
+                                        logger.debug("去重命中(semantic): sim=%.3f vs %s", sim, ex_id)
+                                        break
+                        else:
+                            for ex_id, ex_content in _existing_contents:
+                                sim = SequenceMatcher(None, content, ex_content).ratio()
+                                if sim >= dedup_threshold:
+                                    is_dup = True
+                                    logger.debug("去重命中(text): sim=%.3f vs %s", sim, ex_id)
+                                    break
+                        if is_dup:
+                            stats["deduped"] += 1
+                            continue
 
-                privacy = self.config.default_privacy
-                if mem_data.get("privacy"):
-                    try:
-                        privacy = PrivacyLevel(str(mem_data["privacy"]))
-                    except ValueError:
-                        pass
+                    layer = target_layer
+                    if not layer and mem_data.get("layer"):
+                        try:
+                            layer = MemoryLayer(str(mem_data["layer"]))
+                        except ValueError:
+                            layer = self.config.default_layer
 
-                importance = self.config.default_importance
-                if mem_data.get("importance"):
-                    try:
-                        importance = Importance(str(mem_data["importance"]))
-                    except ValueError:
-                        pass
+                    privacy = self.config.default_privacy
+                    if mem_data.get("privacy"):
+                        try:
+                            privacy = PrivacyLevel(str(mem_data["privacy"]))
+                        except ValueError:
+                            pass
 
-                memory_type = MemoryType.TEXT
-                if mem_data.get("memory_type"):
-                    try:
-                        memory_type = MemoryType(str(mem_data["memory_type"]))
-                    except ValueError:
-                        pass
+                    importance = self.config.default_importance
+                    if mem_data.get("importance"):
+                        try:
+                            importance = Importance(str(mem_data["importance"]))
+                        except ValueError:
+                            pass
 
-                # v6.7.3 清理：new_id 死表达式删除。历史遗留——旧版
-                # add_memory 曾支持自定义 id，现行签名不支持（id 恒由
-                # 存储层生成），表达式算出的 new_id 从未消费且具误导性
-                # （暗示「导入保留源 id」，实际保留不了）。源数据的
-                # existing_id 仅用于上方 skip_duplicates 去重判断。
+                    memory_type = MemoryType.TEXT
+                    if mem_data.get("memory_type"):
+                        try:
+                            memory_type = MemoryType(str(mem_data["memory_type"]))
+                        except ValueError:
+                            pass
 
-                # v5.2.9 安全加固：截断 source_session / source_agent
-                session_raw = mem_data.get("source_session", "")
-                agent_raw = mem_data.get("source_agent", "")
-                session_id = str(session_raw)[:128] if isinstance(session_raw, (str, int)) else ""
-                agent_id = str(agent_raw)[:128] if isinstance(agent_raw, (str, int)) else ""
+                    session_raw = mem_data.get("source_session", "")
+                    agent_raw = mem_data.get("source_agent", "")
+                    session_id = str(session_raw)[:128] if isinstance(session_raw, (str, int)) else ""
+                    agent_id = str(agent_raw)[:128] if isinstance(agent_raw, (str, int)) else ""
 
-                # v6.9.11（Bug 002）：恢复导出文件中的自定义 metadata——此前写死
-                # metadata={}，用户自定义属性在 JSON 迁移中静默丢失。
-                # v6.9.11（Bug 004）：同时把源 ID 记入 _source_id 供跨库判重。
-                meta_raw = mem_data.get("metadata")
-                metadata = dict(meta_raw) if isinstance(meta_raw, dict) else {}
-                metadata.pop("_source_id", None)
-                if existing_id:
-                    metadata["_source_id"] = existing_id[:64]
+                    meta_raw = mem_data.get("metadata")
+                    metadata = dict(meta_raw) if isinstance(meta_raw, dict) else {}
+                    metadata.pop("_source_id", None)
+                    if existing_id:
+                        metadata["_source_id"] = existing_id[:64]
 
-                entry = self._storage.add_memory(
-                    content=content,
-                    category=category,
-                    tags=tags,
-                    privacy=privacy,
-                    importance=importance,
-                    memory_type=memory_type,
-                    layer=layer or self.config.default_layer,
-                    source_session=session_id,
-                    source_agent=agent_id,
-                    pinned=bool(mem_data.get("pinned", False)),
-                    starred=bool(mem_data.get("starred", False)),
-                    expires_at=float(mem_data.get("expires_at", 0.0) or 0.0),
-                    # v6.9.11（Bug 001）：补传 bi-temporal 有效窗口——此前导出
-                    # 保存了 valid_from/valid_to，导入却丢弃，迁移后时间约束失效。
-                    valid_from=float(mem_data.get("valid_from", 0.0) or 0.0),
-                    valid_to=float(mem_data.get("valid_to", 0.0) or 0.0),
-                    metadata=metadata,
-                )
+                    pending.append({
+                        "content": content,
+                        "category": category,
+                        "tags": tags,
+                        "privacy": privacy,
+                        "importance": importance,
+                        "memory_type": memory_type,
+                        "layer": layer or self.config.default_layer,
+                        "source_session": session_id,
+                        "source_agent": agent_id,
+                        "pinned": bool(mem_data.get("pinned", False)),
+                        "starred": bool(mem_data.get("starred", False)),
+                        "expires_at": float(mem_data.get("expires_at", 0.0) or 0.0),
+                        "valid_from": float(mem_data.get("valid_from", 0.0) or 0.0),
+                        "valid_to": float(mem_data.get("valid_to", 0.0) or 0.0),
+                        "metadata": metadata,
+                        "existing_id": existing_id[:64],
+                    })
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    stats["failed"] += 1
 
-                self._index.index_memory(
-                    entry.id,
-                    content,
-                    metadata={"category": category},
-                )
-
-                stats["imported"] += 1
-                # v5.4.6 智能去重：将新导入的内容加入比较池
-                if _existing_contents is not None:
-                    _existing_contents.append((entry.id, content))
-                # v6.9.11（Bug 004）：新导入的源 ID 加入判重集合
-                if _source_ids is not None and existing_id:
-                    _source_ids.add(existing_id[:64])
-            except (ValueError, TypeError, KeyError, AttributeError):
-                stats["failed"] += 1
-            finally:
-                # v5.7.0：批量导入进度回调（每 N 条一次；回调异常不阻断导入）
-                # v6.9.11（Bug 007）：回调移入 finally——此前 skip/dedup/failed
-                # 路径经 continue 直接跳过回调，进度条可能永远到不了 100%。
-                _done = sum(stats.values())
-                if progress_callback is not None and (
-                        _done % max(1, int(progress_interval)) == 0 or _done == len(memories)):
-                    try:
-                        progress_callback(_done, len(memories))
-                    except Exception as _cb_err:
-                        logger.warning("import_json 进度回调失败: %s", _cb_err)
+            _flush_batch(pending)
+            # 进度回调在本批写入落库后按序触发（skip/dedup/fail/import 均计入）
+            for _pos in milestones:
+                try:
+                    progress_callback(_pos, total_memories)
+                except Exception as _cb_err:
+                    logger.warning("import_json 进度回调失败: %s", _cb_err)
 
         return stats
 
@@ -3822,6 +4266,7 @@ class MindForge:
         Returns:
             成功添加的记忆数量
         """
+        self._check_key_generation()
         return self._storage.batch_add(entries)
 
     def find_similar(self, content: str, limit: int = 5, threshold: float = 0.3):
@@ -3860,8 +4305,21 @@ class MindForge:
         return self._storage.get_config_summary()
 
     def close(self):
-        if self._storage:
-            self._storage.close()
+        """幂等、线程安全地关闭引擎（v6.9.27 O13）。
+
+        可重复调用不抛错；backup / restore / rekey 中若触发了临时连接或
+        重建存储，旧 storage 也在内部先关闭后再替换，避免连接泄漏。
+        """
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+            st = self._storage
+            if st is not None:
+                try:
+                    st.close()
+                except Exception as exc:
+                    logger.debug("close() storage 关闭异常已忽略: %s", exc)
 
     @classmethod
     def from_config(cls, config_path: str) -> "MindForge":
@@ -4193,18 +4651,16 @@ class MindForge:
             except Exception:
                 # 索引重建失败不阻断主流程：检索可回退 FTS5/fuzzy 持久层
                 pass
-            # 发布事件（惰性初始化 EventBus）
+            # 发布事件（惰性初始化 EventBus；v6.9.27 O10 收口 ModuleRegistry）
             try:
-                if self._event_bus is None:
-                    from mindforge.modules.event_bus import EventBus
-                    self._event_bus = EventBus()
-                self._event_bus.publish("memory_updated", {
+                bus = self._module_registry.get("event_bus")
+                bus.publish("memory_updated", {
                     "memory_id": target_id,
                     "actor": actor,
                     "session_id": session_id,
                     "merge_from": source_id,
                 })
-                self._event_bus.publish("memory_deleted", {
+                bus.publish("memory_deleted", {
                     "memory_id": source_id,
                     "actor": actor,
                     "session_id": session_id,
@@ -4552,10 +5008,19 @@ class MindForge:
     def restore_backup(backup_path: str, db_path: str,
                        key_file: Optional[str] = None,
                        force: bool = False) -> dict:
-        """从备份文件恢复（v5.6.0 增强）
+        """安全原子恢复 ZIP 备份（v6.9.27 R7 重写，签名保持不变）
 
-        从 ZIP 备份归档恢复数据库和密钥文件。
-        支持加密和非加密模式的备份恢复。
+        流程：
+        1. 校验归档/manifest/权限；解压到目标同卷临时目录（不裸写在线库）；
+        2. 对解压 DB 执行 ``PRAGMA integrity_check``，并校验 ``.key`` JSON 与
+           ``verify_blob`` 结构合法性；
+        3. 覆盖前把现库（含 WAL 已提交数据）与现 ``.key`` 冷备份到独立目录并
+           记录路径；幂等关闭本进程指向目标库的实例连接并清理 ``-wal/-shm``；
+        4. 同目录暂存后 ``os.replace`` 原子替换 DB，并立即就位配套 ``.key``
+           （0600 权限），随即复核 ``.key`` 与备份字节一致、``verify_blob``
+           可解析、DB integrity_check 通过；
+        5. 任一环节失败自动回滚原库与原 ``.key``、清理残留并重新初始化
+           受影响实例引擎使其可用。
 
         Args:
             backup_path: 备份 ZIP 文件路径
@@ -4564,21 +5029,18 @@ class MindForge:
             force: 是否覆盖已存在的文件
 
         Returns:
-            dict with keys:
-                - memory_count: 备份中的记忆数量
-                - encrypted: 是否加密
-                - backup_version: 备份文件版本
-                - mindforge_version: 备份时的 MindForge 版本
-                - restored_db: 数据库文件路径
-                - restored_key: 密钥文件路径（加密模式）
-                - restored_at: 恢复时间戳
-
-        Raises:
-            ValueError: 备份文件损坏或缺失必要文件
-            FileExistsError: 目标文件已存在且 force=False
+            dict with keys（保持原有 7 个 key，另附 cold_backup_dir）:
+                - memory_count, encrypted, backup_version, mindforge_version,
+                  restored_db, restored_key, restored_at
         """
-        import zipfile
+        import os
+        import shutil
+        import tempfile
         import time
+        import uuid
+        import zipfile
+
+        from .encryption import EncryptedBlob
 
         # v5.6.2 安全修复：路径校验，防路径遍历
         backup = _safe_path(backup_path, must_exist=True,
@@ -4596,70 +5058,249 @@ class MindForge:
                 f"密钥文件已存在: {target_key}（使用 force=True 覆盖）"
             )
 
-        with zipfile.ZipFile(backup, "r") as zf:
-            # 验证清单
-            if "manifest.json" not in zf.namelist():
-                raise ValueError("备份文件无效：缺少 manifest.json")
+        target_db_abs = target_db.resolve()
+        target_key_abs = target_key.resolve() if target_key else None
+        target_db_abs.parent.mkdir(parents=True, exist_ok=True)
+        if target_key_abs is not None:
+            target_key_abs.parent.mkdir(parents=True, exist_ok=True)
 
-            # P2 #23 修复：manifest 是外部输入（用户提供的备份 ZIP），
-            # 必须走安全 JSON 解析（深度+大小限制），防止深度嵌套栈溢出
-            from .storage import _safe_json_loads as _safe_load_manifest
-            manifest_raw = zf.read("manifest.json")
-            if len(manifest_raw) > 10 * 1024 * 1024:
-                raise ValueError("备份文件无效：manifest.json 过大")
-            manifest = _safe_load_manifest(
-                manifest_raw.decode("utf-8"), max_depth=16
-            )
-            if not isinstance(manifest, dict):
-                raise ValueError("备份文件无效：manifest.json 格式错误")
+        # 解压到目标库同卷临时目录（保证后续 os.replace 为同文件系统原子改名）
+        work_dir = Path(tempfile.mkdtemp(
+            prefix=f".{target_db_abs.name}.restore-work-",
+            dir=str(target_db_abs.parent)))
+        extracted_db = work_dir / "memory.db"
+        key_bytes = b""
+        cold_dir = None
+        cold_db = None
+        cold_key = None
+        had_db = target_db_abs.exists()
+        had_key = bool(target_key_abs and target_key_abs.exists())
+        stage_key = None
 
-            # 验证数据库文件
-            if "memory.db" not in zf.namelist():
-                raise ValueError("备份文件无效：缺少 memory.db")
+        try:
+            with zipfile.ZipFile(str(backup), "r") as zf:
+                if "manifest.json" not in zf.namelist():
+                    raise ValueError("备份文件无效：缺少 manifest.json")
+                from .storage import _safe_json_loads as _safe_load_manifest
+                manifest_raw = zf.read("manifest.json")
+                if len(manifest_raw) > 10 * 1024 * 1024:
+                    raise ValueError("备份文件无效：manifest.json 过大")
+                manifest = _safe_load_manifest(
+                    manifest_raw.decode("utf-8"), max_depth=16
+                )
+                if not isinstance(manifest, dict):
+                    raise ValueError("备份文件无效：manifest.json 格式错误")
+                if "memory.db" not in zf.namelist():
+                    raise ValueError("备份文件无效：缺少 memory.db")
+                if zf.getinfo("memory.db").file_size > 16 * 1024 * 1024 * 1024:
+                    raise ValueError("备份文件无效：memory.db 解压体积异常超限")
 
-            # 加密模式检查密钥文件
-            encrypted = manifest.get("encrypted", False)
+                encrypted = bool(manifest.get("encrypted", False))
+                if encrypted:
+                    if ".key" not in zf.namelist():
+                        raise ValueError("备份文件无效：加密模式但缺少 .key 文件")
+                    if not target_key_abs:
+                        raise ValueError("加密备份需要指定 key_file 参数")
+                    if zf.getinfo(".key").file_size > 1024 * 1024:
+                        raise ValueError("备份文件无效：.key 文件异常过大")
+
+                # 流式解压到临时文件（只取固定成员名，无 Zip Slip 面）
+                with zf.open("memory.db") as src, open(extracted_db, "wb") as dst:
+                    shutil.copyfileobj(src, dst, length=1024 * 1024)
+                if encrypted:
+                    key_bytes = zf.read(".key")
+
+            # 校验解压 DB 完整性
+            chk = sqlite3.connect(str(extracted_db))
+            try:
+                r = chk.execute("PRAGMA integrity_check").fetchone()
+            finally:
+                chk.close()
+            if r is None or str(r[0]).lower() != "ok":
+                raise ValueError(
+                    f"备份数据库完整性校验失败: {r[0] if r else '无结果'}")
+            for sfx in ("-wal", "-shm"):
+                Path(str(extracted_db) + sfx).unlink(missing_ok=True)
+
+            # 校验 .key JSON 与 verify_blob 结构
             if encrypted:
-                if ".key" not in zf.namelist():
-                    raise ValueError("备份文件无效：加密模式但缺少 .key 文件")
-                if not target_key:
-                    raise ValueError("加密备份需要指定 key_file 参数")
+                try:
+                    kdata = json.loads(key_bytes.decode("utf-8"))
+                except Exception as exc:
+                    raise ValueError(f"备份中的 .key 不是合法 JSON: {exc}") from exc
+                if not isinstance(kdata, dict) or "salt" not in kdata:
+                    raise ValueError("备份中的 .key 缺少 salt 字段，格式非法")
+                if "verify_blob" in kdata:
+                    try:
+                        EncryptedBlob.from_dict(kdata["verify_blob"])
+                    except Exception as exc:
+                        raise ValueError(
+                            f"备份中的 .key verify_blob 校验材料损坏: {exc}") from exc
 
-            # 创建目标目录
-            target_db.parent.mkdir(parents=True, exist_ok=True)
-            if target_key:
-                target_key.parent.mkdir(parents=True, exist_ok=True)
+            # 冷备份现库与现 key（只读快照到独立持久目录，不改动原 key 文件内容）
+            cold_dir = Path(tempfile.mkdtemp(
+                prefix=f".{target_db_abs.name}.pre-restore-cold-",
+                dir=str(target_db_abs.parent)))
+            if had_db:
+                cold_db = cold_dir / "memory.db"
+                src_c = sqlite3.connect(target_db_abs.as_uri() + "?mode=ro", uri=True)
+                dst_c = sqlite3.connect(str(cold_db))
+                try:
+                    src_c.backup(dst_c)
+                finally:
+                    dst_c.close()
+                    src_c.close()
+            if had_key and target_key_abs is not None:
+                cold_key = cold_dir / ".key"
+                shutil.copy2(str(target_key_abs), str(cold_key))
+                try:
+                    os.chmod(str(cold_key), 0o600)
+                except OSError:
+                    pass
+            logger.info("restore_backup 覆盖前冷备份已保存：dir=%s db=%s key=%s",
+                        cold_dir, cold_db, cold_key)
 
-            # 提取数据库
-            with zf.open("memory.db") as src, open(target_db, "wb") as dst:
-                dst.write(src.read())
+            # 幂等关闭本进程内指向目标库的 MindForge 实例存储连接
+            live_mfs = []
+            for inst in list(MindForge._live_instances):
+                try:
+                    if (inst.config is not None
+                            and Path(inst.config.db_path).resolve() == target_db_abs):
+                        live_mfs.append(inst)
+                except Exception:
+                    continue
 
-            # 提取密钥文件
-            restored_key = None
-            if encrypted and target_key:
-                with zf.open(".key") as src, open(target_key, "wb") as dst:
-                    dst.write(src.read())
-                # 限制密钥文件权限
-                import sys
-                if sys.platform != "win32":
-                    import os
-                    import stat
-                    # v5.6.8 修复：此处原先缺少 `import os`，POSIX 下还原加密备份
-                    # 必然抛 NameError，导致 restore_backup() 非 Windows 平台不可用，
-                    # 且密钥文件会以默认（可能组/其他可读）权限落盘。补齐导入，
-                    # 与 create_backup 的 0600 收紧逻辑保持一致。
-                    os.chmod(target_key, stat.S_IRUSR | stat.S_IWUSR)
-                restored_key = str(target_key.resolve())
+            def _close_live() -> None:
+                for inst in live_mfs:
+                    st = getattr(inst, "_storage", None)
+                    if st is not None:
+                        try:
+                            st.close()
+                        except Exception:
+                            pass
+                        try:
+                            st.close_thread_conn()
+                        except Exception:
+                            pass
 
-        return {
-            "memory_count": manifest.get("memory_count", 0),
-            "encrypted": encrypted,
-            "backup_version": manifest.get("backup_version", "unknown"),
-            "mindforge_version": manifest.get("mindforge_version", "unknown"),
-            "restored_db": str(target_db.resolve()),
-            "restored_key": restored_key,
-            "restored_at": time.time(),
-        }
+            _close_live()
+            for sfx in ("-wal", "-shm", "-journal"):
+                Path(str(target_db_abs) + sfx).unlink(missing_ok=True)
+
+            # 同卷暂存新 key，便于 DB 替换后立即原子就位
+            if encrypted and target_key_abs is not None:
+                stage_key = target_key_abs.parent / (
+                    f".{target_key_abs.name}.{uuid.uuid4().hex}.tmp")
+                with open(stage_key, "wb") as f:
+                    f.write(key_bytes)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.chmod(str(stage_key), 0o600)
+
+            try:
+                os.replace(str(extracted_db), str(target_db_abs))
+                if encrypted and target_key_abs is not None and stage_key is not None:
+                    os.replace(str(stage_key), str(target_key_abs))
+                    try:
+                        os.chmod(str(target_key_abs), 0o600)
+                    except OSError:
+                        pass
+                # 非 POSIX 平台容错兜底（POSIX 上再次确保 0600）
+                if encrypted and target_key_abs is not None:
+                    try:
+                        os.chmod(str(target_key_abs), 0o600)
+                    except OSError:
+                        pass
+
+                # 替换后复核：key 必须是刚备份的那个（字节一致）且 verify_blob 可解析
+                if encrypted and target_key_abs is not None:
+                    placed_bytes = target_key_abs.read_bytes()
+                    if placed_bytes != key_bytes:
+                        raise ValueError("就位后的 .key 与备份内容不一致")
+                    placed = json.loads(placed_bytes.decode("utf-8"))
+                    if "verify_blob" in placed:
+                        EncryptedBlob.from_dict(placed["verify_blob"])
+
+                # 替换后 DB 完整性复核
+                chk2 = sqlite3.connect(
+                    target_db_abs.as_uri() + "?mode=ro", uri=True)
+                try:
+                    r2 = chk2.execute("PRAGMA integrity_check").fetchone()
+                finally:
+                    chk2.close()
+                if r2 is None or str(r2[0]).lower() != "ok":
+                    raise ValueError(
+                        f"恢复后数据库完整性校验失败: {r2[0] if r2 else None}")
+
+                # 让受影响的本进程实例在新库上重新初始化引擎
+                for inst in live_mfs:
+                    try:
+                        inst._closed = False
+                        if not getattr(inst, "_pending_encryption", False):
+                            inst._init_storage()
+                            inst._init_index()
+                            inst._init_query()
+                            inst._key_generation = inst._read_db_key_generation()
+                            inst._storage._get_conn().execute(
+                                "SELECT 1").fetchone()
+                    except Exception as inst_err:
+                        logger.warning("恢复后实例存储热重建跳过: %s", inst_err)
+            except Exception as exc:
+                # 失败回滚：恢复原库与原 key、清 -wal/-shm、重新初始化实例引擎
+                _close_live()
+                try:
+                    for sfx in ("-wal", "-shm", "-journal"):
+                        Path(str(target_db_abs) + sfx).unlink(missing_ok=True)
+                    if cold_db is not None and cold_db.exists():
+                        rb_tmp = target_db_abs.parent / (
+                            f".{target_db_abs.name}.rb.{uuid.uuid4().hex}.tmp")
+                        shutil.copy2(str(cold_db), str(rb_tmp))
+                        os.replace(str(rb_tmp), str(target_db_abs))
+                    elif not had_db:
+                        target_db_abs.unlink(missing_ok=True)
+                    if target_key_abs is not None:
+                        if cold_key is not None and cold_key.exists():
+                            rk_tmp = target_key_abs.parent / (
+                                f".{target_key_abs.name}.rb.{uuid.uuid4().hex}.tmp")
+                            shutil.copy2(str(cold_key), str(rk_tmp))
+                            os.replace(str(rk_tmp), str(target_key_abs))
+                        elif not had_key:
+                            target_key_abs.unlink(missing_ok=True)
+                except Exception as rb_err:
+                    logger.error("restore_backup 回滚异常（冷备份在 %s）: %s",
+                                 cold_dir, rb_err, exc_info=True)
+                    raise RuntimeError(
+                        f"恢复失败且自动回滚异常，请手动使用冷备份目录 {cold_dir} "
+                        f"恢复（原始错误: {exc}）") from exc
+                for inst in live_mfs:
+                    try:
+                        if not getattr(inst, "_pending_encryption", False):
+                            inst._init_storage()
+                            inst._key_generation = inst._read_db_key_generation()
+                    except Exception:
+                        logger.debug("回滚后实例重初始化跳过", exc_info=True)
+                raise RuntimeError(
+                    f"restore_backup 恢复失败，已回滚原库与原密钥: {exc}") from exc
+
+            restored_key = (
+                str(target_key_abs) if (encrypted and target_key_abs) else None)
+            return {
+                "memory_count": manifest.get("memory_count", 0),
+                "encrypted": manifest.get("encrypted", False),
+                "backup_version": manifest.get("backup_version", "unknown"),
+                "mindforge_version": manifest.get("mindforge_version", "unknown"),
+                "restored_db": str(target_db_abs),
+                "restored_key": restored_key,
+                "restored_at": time.time(),
+                "cold_backup_dir": str(cold_dir) if cold_dir else None,
+            }
+        finally:
+            try:
+                if stage_key is not None and stage_key.exists():
+                    stage_key.unlink()
+            except OSError:
+                pass
+            shutil.rmtree(str(work_dir), ignore_errors=True)
 
     def delete_old_backups(self, backup_dir: str = "./data/backups",
                            keep_count: int = 10) -> int:
@@ -6748,13 +7389,7 @@ class MindForge:
         提供共享记忆空间、角色权限隔离（owner/editor/reader）、
         隐私护栏（PRIVATE/STRICT 禁止共享）与冲突解决（last-write-wins）。
         """
-        if self._multi_agent is None:
-            from mindforge.modules.multi_agent import MultiAgentMemoryManager
-            self._multi_agent = MultiAgentMemoryManager(
-                self._storage,
-                authorizer=lambda memory_id, actor: self._authorized_memory(
-                    memory_id, actor))
-        return self._multi_agent
+        return self._module_registry.get("multi_agent")
 
     @property
     def memory_preview(self):
@@ -6866,9 +7501,7 @@ class MindForge:
 
         三层路由：规则正则 → 关键词加权 → （可选）LLM 兜底。
         """
-        from mindforge.modules.intent_router import IntentRouter
-        if self._intent_router is None:
-            self._intent_router = IntentRouter()
+        self._intent_router = self._module_registry.get("intent_router")
         result = self._intent_router.classify((text or "")[:4096], force_override=force)
         out = result.to_dict()
         out["routing_target"] = self._intent_router.routing_target(result.intent)
@@ -6881,7 +7514,6 @@ class MindForge:
                        apply_decay: bool = False, actor: str = "",
                        session_id: str = "") -> Dict[str, Any]:
         """扫描记忆中的矛盾（反义词/属性值/时间线）并可自动衰减（v5.3.9 新增）"""
-        from mindforge.modules.conflict_detector import ConflictDetector
         entries = self._authorized_memories(
             category=category, limit=max(1, min(5000, int(limit))),
             actor=actor, session_id=session_id)
@@ -6898,7 +7530,7 @@ class MindForge:
                  "tags": list(getattr(e, "tags", None) or [])}
             mem_dicts.append(d)
             by_id[d["id"]] = d
-        detector = ConflictDetector()
+        detector = self._module_registry.get("conflict_detector")
         conflicts = detector.scan_memories(mem_dicts)
         actions = detector.plan_decay(conflicts, by_id)
         if apply_decay:
@@ -7117,8 +7749,22 @@ class MindForge:
             "SELECT memory_id, reason FROM memory_evolutions").fetchall()
         visible = [row for row in evolutions if row[0] in allowed_ids]
         reasons: Dict[str, int] = {}
+        decrypt_text = getattr(self._storage, "_decrypt_text_field", None)
         for _mid, reason in visible:
-            key = (reason or "")[:50] or "(无原因)"
+            # v6.9.27 (O1 衔接)：reason 在加密库下以 MFENC1: 前缀落盘，
+            # 聚合 key 必须先透明解密（与 storage.evolution_stats 口径一致），
+            # 否则密文前缀会被当成原因分组 key。
+            plain_reason = reason
+            if callable(decrypt_text) and reason is not None:
+                try:
+                    plain_reason = decrypt_text(reason)
+                except Exception:
+                    plain_reason = "(解密失败)"
+            if plain_reason is None:
+                plain_reason = ""
+            elif not isinstance(plain_reason, str):
+                plain_reason = str(plain_reason)
+            key = plain_reason[:50] or "(无原因)"
             reasons[key] = reasons.get(key, 0) + 1
         return {
             "total_evolutions": len(visible),
@@ -7352,7 +7998,10 @@ class MindForge:
         expansion = None
         search_query = q
         if expand:
-            expander = QueryExpander()
+            # v6.9.27 (O7)：与 search_broad 一致传入插件扩展词表（只读缓存）
+            _ps, _pa = self._plugin_expansion_vocab()
+            expander = QueryExpander(
+                extra_synonyms=_ps or None, extra_abbr=_pa or None)
             expansion = expander.expand(q)
             # 用 rewrite 列表里多个查询的并集作为召回（取第一个 rewrite 为主查询）
             search_query = " ".join(expansion.rewrites[:3]) if expansion.rewrites else q

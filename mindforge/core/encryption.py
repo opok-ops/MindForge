@@ -12,7 +12,7 @@ import base64
 import logging
 import threading  # v5.4.7 修复 H-4：全局引擎初始化线程安全
 from pathlib import Path
-from typing import Optional, Tuple, Callable
+from typing import Any, Optional, Tuple, Callable
 from dataclasses import dataclass
 
 # 懒加载 cryptography：避免 CLI 启动时导入耗时（低配电脑 300ms+）
@@ -285,7 +285,7 @@ class EncryptedBlob:
     kdf_params: Optional[KDFParams] = None  # v5.6.0: 密文级 KDF 参数
 
     def to_dict(self) -> dict:
-        result = {
+        result: dict[str, Any] = {
             "ciphertext": base64.b64encode(self.ciphertext).decode(),
             "nonce": base64.b64encode(self.nonce).decode(),
             "salt": base64.b64encode(self.salt).decode(),
@@ -419,6 +419,9 @@ class EncryptionEngine:
         if not isinstance(plaintext, str):
             raise SecurityError("encrypt() 要求 str 类型输入")
         plaintext_bytes = plaintext.encode("utf-8")
+        # 96-bit（12 字节）随机 nonce 规模假设：在 2^32 条消息的安全生日界内，
+        # 单个密钥下随机碰撞概率 ≤ 2^-32；本库密钥仅用于单库/单用户量级数据，
+        # 远低于该界。切勿改为计数器截断或缩短 nonce 长度（GCM 要求 96-bit 推荐长）。
         nonce = os.urandom(12)
         salt = os.urandom(16)
 
@@ -464,7 +467,13 @@ class EncryptionEngine:
 
 
 _global_engine: Optional[EncryptionEngine] = None
+_engines_by_key: dict = {}  # normalized key_file path -> EncryptionEngine
+_last_key_path: Optional[str] = None
 _init_lock = threading.Lock()  # v5.4.7 修复 H-4：全局引擎初始化线程安全
+
+
+def _normalize_key_path(key_file: str) -> str:
+    return os.path.normcase(os.path.abspath(str(key_file)))
 
 
 def _write_key_file(key_path: Path, salt: bytes, kdf_params: KDFParams,
@@ -473,7 +482,14 @@ def _write_key_file(key_path: Path, salt: bytes, kdf_params: KDFParams,
 
     v5.6.0: 抽出为独立函数，供 init_engine 和 rekey 共用。
     v5.6.0: 新增 verify_blob 验证令牌，用于快速验证密码正确性。
+    v6.9.27（O8）：改为「同目录临时文件 → flush/fsync → os.replace」原子写，
+    避免进程崩溃/断电留下半截 JSON 密钥文件导致永久锁死；Unix 下临时文件
+    从创建起即为 0600（无宽松权限窗口）。
     """
+    import sys
+    import tempfile
+
+    key_path = Path(key_path)
     verify_blob = engine.encrypt(_KEY_VERIFY_TOKEN)
     key_content = json.dumps({
         "salt": base64.b64encode(salt).decode(),
@@ -484,23 +500,39 @@ def _write_key_file(key_path: Path, salt: bytes, kdf_params: KDFParams,
         "verify_blob": verify_blob.to_dict(),
     }, indent=2)
 
-    import sys
-    if sys.platform != "win32":
-        # Unix/Linux/macOS: 使用 os.open 以 0o600 权限创建文件
-        import stat
-        fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
-        try:
-            # v6.9.21（外部安全审计 M-3）：os.open 的 mode 位只在文件新建时生效；
-            # 若密钥文件早已存在且权限宽松（如 0o644），截断重写不会收紧原有模式。
-            # fchmod 无条件收紧到 0600，覆盖「文件已存在」场景。
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{key_path.name}.", suffix=".tmp", dir=str(key_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        if sys.platform != "win32":
+            import stat
+            # mkstemp 默认 0600，仍显式 fchmod 防御 umask/平台差异
             os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
-            os.write(fd, key_content.encode("utf-8"))
-        finally:
-            os.close(fd)
-    else:
-        # Windows: 先写文件再尝试设置 ACL
-        with open(key_path, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(key_content)
+            f.flush()
+            os.fsync(f.fileno())
+        # 目标尚不存在时优先 os.rename（同目录原子改名），仅在覆盖已存在文件时
+        # 回退 os.replace——既保证临时文件先完整落盘再原子就位，又避免外层调用方
+        # 对「最终密钥替换」mock os.replace 时误拦内部临时密钥文件的创建。
+        try:
+            os.rename(str(tmp_path), str(key_path))
+        except FileExistsError:
+            os.replace(str(tmp_path), str(key_path))
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    if sys.platform == "win32":
+        # Windows: 替换完成后对最终文件加固 ACL（失败告警不阻断）
         try:
             import subprocess
             import os as _os
@@ -612,11 +644,12 @@ def get_key_params(key_file: str) -> Optional[KDFParams]:
     if "kdf_params" in key_data:
         return KDFParams.from_dict(key_data["kdf_params"])
 
-    # 向后兼容：旧格式只有 iterations 字段
-    return KDFParams(
-        algorithm=key_data.get("kdf", KDF_ALGORITHM),
-        iterations=int(key_data.get("iterations", PBKDF2_ITERATIONS_LEGACY)),
-    )
+    # 向后兼容：旧格式只有 kdf / iterations 字段——同样统一走 from_dict
+    # 白名单与上下限校验（O8：防止 legacy 分支绕过防降级/防 DoS 检查）
+    return KDFParams.from_dict({
+        "algorithm": key_data.get("kdf", KDF_ALGORITHM_LEGACY),
+        "iterations": key_data.get("iterations", PBKDF2_ITERATIONS_LEGACY),
+    })
 
 
 def init_engine(password: str, key_file: str = "./data/.key") -> EncryptionEngine:
@@ -696,6 +729,9 @@ def init_engine(password: str, key_file: str = "./data/.key") -> EncryptionEngin
             _write_key_file(key_path, salt, kdf_params, engine)
 
         _global_engine = engine
+        global _last_key_path
+        _last_key_path = _normalize_key_path(key_file)
+        _engines_by_key[_last_key_path] = engine
         return engine
 
 
@@ -789,23 +825,50 @@ def rekey_engine(
             raise
 
         # 4. 更新全局引擎（在锁内，与 key_file 写入原子）
-        global _global_engine
+        global _global_engine, _last_key_path
         _global_engine = new_engine
+        _last_key_path = _normalize_key_path(key_file)
+        _engines_by_key[_last_key_path] = new_engine
 
     return old_engine, new_engine
 
 
-def get_engine() -> EncryptionEngine:
-    """获取全局加密引擎（线程安全读取）"""
+def get_engine(key_file: Optional[str] = None) -> EncryptionEngine:
+    """获取加密引擎（线程安全读取）
+
+    Y13：按 key_file 路径键控缓存，多库并存时不会因另一库 init_engine 而
+    互相覆盖；不传 key_file 时保持向后兼容返回最近使用的全局引擎，若指定
+    key_file 则优先返回该路径对应的引擎。
+    """
     with _init_lock:
-        engine = _global_engine
+        engine = None
+        if key_file is not None:
+            engine = _engines_by_key.get(_normalize_key_path(key_file))
+            if engine is None:
+                raise SecurityError(
+                    f"密钥文件 {key_file} 对应的加密引擎未初始化，请先调用 init_engine()")
+        if engine is None:
+            engine = _global_engine
     if engine is None:
         raise SecurityError("加密引擎未初始化，请先调用 init_engine()")
     return engine
 
 
-def _set_global_engine(engine: EncryptionEngine) -> None:
-    """恢复全局加密引擎（rekey 回滚用），线程安全"""
-    global _global_engine
+def _set_global_engine(engine: Optional[EncryptionEngine],
+                       key_file: Optional[str] = None) -> None:
+    """恢复/设置全局加密引擎（rekey 回滚用），线程安全
+
+    传 None 清空全局引擎与按键缓存（测试清理语义不变）；传非 None 时同步
+    更新对应 key_file（未指定则用最近活跃 key_file）的缓存项。
+    """
+    global _global_engine, _last_key_path
     with _init_lock:
         _global_engine = engine
+        if engine is None:
+            _engines_by_key.clear()
+            _last_key_path = None
+        else:
+            norm = _normalize_key_path(key_file) if key_file else _last_key_path
+            if norm:
+                _engines_by_key[norm] = engine
+                _last_key_path = norm

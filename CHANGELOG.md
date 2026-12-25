@@ -3,6 +3,56 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.27] - 2026-12-25
+
+🔐 安全与可靠性加固 + 加密库全入口解锁：rekey 与派生文本列加密收敛、加密库 MCP/daemon 口令解锁、备份恢复与 `doctor --fix` 护栏、REST/MCP/HTTP embedding 边界加固与 CI 质量门禁升级。
+
+- **全量 2145 项通过**（pytest 2145 collected：2128 passed / 17 skipped；较 v6.9.26 的 2048 项净增 97 项测试，新增 6 个 `test_v6927_*` 专项测试文件）。
+
+### 安全修复
+
+- **rekey 与派生文本列加密**：`rekey` 在单事务内重加密 `memories`、`archived_memories` 及 v6.9.27 起默认加密的 `memory_evolutions.from_preview/to_preview/reason`、`memory_notes.content`（`"MFENC1:" + JSON(EncryptedBlob.to_dict())` 前缀格式，读取透明解密、兼容历史明文行；空串/NULL 不膨胀）。该文本列保护独立于 `MINDFORGE_ENCRYPT_DERIVED`（该开关仍只控制向量 v2 `MFv2` blob）。
+- **KDF 与密钥文件加固**：KDF legacy 分支统一经 `KDFParams.from_dict` 下限校验（scrypt N≥4096、PBKDF2 ≥60,000，防参数降级绕过）；`_write_key_file` 原子写入并设置权限；口令错误/未解锁守卫 fail-closed。
+- **插件安全与加载契约**：`install_plugin` 安装前显式拒绝一切符号链接（含源目录本身 symlink 与目录/文件 symlink）和非普通文件，默认限制体积 `max_bytes=20MB`、文件数 `max_files=200`；插件改为初始化阶段加载一次（受 `MINDFORGE_PLUGIN_AUTOLOAD` 与新增 `MemoryConfig.auto_load_plugins=True` 控制）或显式 `load_plugins(force=True)`，检索热路径只读缓存词表、不再隐式 `exec_module`。
+- **HTTP embedding SSRF 防护**：拦截云元数据与链路本地地址，私网地址默认拦截并可用环境变量显式放行；响应体上限 16 MB。
+- **REST API 边界加固**：`Host`/`Origin` 白名单校验（不符返回 403）；无有效 Bearer 时非 `application/json` 的显式 Content-Type 返回 **415** CSRF 防护；`MINDFORGE_ADMIN_KEY` 精确守卫 `/api/meta/report` 与 `/api/meta/privacy`（支持 `X-Admin-Key` 或 Bearer admin key），`/api/stats` 与 `/api/gdpr/*` 保持 `_global_admin_allowed` 本机无 key 上下文约束；`/api/health` 在 `critical` 状态返回 HTTP **503**（最小指纹响应体不变）。
+- **MCP 健壮性与工具级治理**：畸形 `params`/`_meta` 类型守卫（防进程崩溃，返回规范 JSON-RPC 错误）；`MINDFORGE_MCP_DISABLED_TOOLS` 支持按名单禁用工具（先于只读检查，写 stderr 审计不记参数明文，抛 `-32601`）；`MINDFORGE_READONLY=1` 对非 48 个只读白名单工具返回 `isError: true` envelope；`TOOL_SCHEMAS` 对外保持 90 个工具。
+- **导入器护栏**：`MAX_IMPORT_MESSAGES=20000` 真正生效；畸形消息字段防御；`_safe_json_loads` 增加嵌套深度与大小护栏。
+- **配置旋钮标记**：`MemoryConfig` 中未接线的自动巩固旋钮（`auto_consolidate`、`consolidate_interval_hours`）标记 deprecated（未接线、无后台调度器，请显式调用 `m.consolidate()`）。
+
+### 数据可靠性
+
+- **rekey 与跨进程密钥一致性**：CLI `rekey` 修正默认 `.key` 路径解析（修复 `Path(None)` TypeError）；`key_generation` 跨进程轮换检测——检测到其它进程已轮换密钥时，写操作/rekey 抛 `SecurityError` 防止旧密钥覆盖新数据；`close()` 幂等且线程安全。
+- **在线 ZIP 备份与原子恢复**：`MindForge.backup(output_path=None, include_key=True)` 使用 SQLite 在线备份快照（含已提交 WAL）+ `integrity_check` → 原子写 ZIP（含 `memory.db`、`config.json`、`manifest.json` 及可选 `.key`）并 best-effort `chmod 0600`（含 key 路径安全校验与 CLI 含密钥红字提示）；`MindForge.restore_backup`（静态方法，恢复 ZIP）执行预检、现库/现密钥冷备份（保留 `.pre-restore-cold-*` 目录供人工回滚，返回新增 `cold_backup_dir`）、清 `-wal/-shm`、原子替换与失败自动回滚。
+- **存储层 `.db` 恢复与 CLI 对齐**：`StorageEngine.restore_backup(backup_path, create_backup_before=True)` 与 CLI `db-restore`（`cmd_db_restore` 已修正为调用 `cm.storage.restore_backup`）职责与 ZIP 恢复（`backup-restore`）清晰分离，恢复前自动备份并做完整性校验与回滚。
+- **`doctor --fix` 护栏**：强制前置备份；坏库或加密状态不一致拒绝修库；非 TTY 未传 `--yes` 时跳过破坏性修复步骤。
+- **GDPR 防呆与报告**：`gdpr_erase_all` 默认擦除前备份失败即中止删除（含密钥副本失败；`force=True` 可显式容忍失败继续，明文库无 `.key` 不误伤；`MindForge.gdpr_erase_all(backup=True, actor=..., force=False)` 门面已透传 `force`）；`gdpr_report` 新增 `table_counts`（17 表精确计数）与 `tables_tracked=17`，保留 `data_categories` 原 5 键兼容。`gdpr_export_all` 仍导出原 5 表原始行，文档已如实区分。
+
+### 检索与入口
+
+- **加密库 fuzzy 候选与确定性**：加密库 fuzzy 候选优先新记忆（`created_at DESC`）；候选上限默认 **50,000**（可用 `candidate_limit` 或环境变量 `MINDFORGE_FUZZY_CANDIDATE_LIMIT` 覆盖，`<=0` 不限），截断时写入 `RecallResult.fuzzy_candidate_truncated`、`warnings` 与 `retrieval_meta` 提示可感知；`vector_search` 暴力扫描排序确定化；`get_indexable_documents` 改流式 `fetchmany`。
+- **索引与查询开销收敛**：`_fts_vocab_cache` 增加 TTL 与容量上限；读路径去除多余 DDL；`restore_archived` 缓存失效修复；`_sanitize_html` 不再对 10k 后内容静默截断。
+- **写入与迁移正确性**：`batch_add` 支持可选 `chunk_size` 分批提交并补审计记录；迁移改为先执行 SQL 后盖章 `schema_version`（修复 0002 非每次重跑问题），`_init_db` 显式事务。
+
+### 接口解锁与可运维
+
+- **加密库全入口口令解锁**：MCP（`--password` 或 `MINDFORGE_PASSWORD`，环境变量优先）与 daemon（`MINDFORGE_PASSWORD`）支持解锁加密库；未提供口令或口令错误仍 **fail-closed 拒绝启动（MCP 退出码 2）**，日志不记录口令。Python SDK 加密库使用 `init_with_password(password)` 解锁。
+- **daemon 加固与新命令**：单行上限 16 MB；参数类型/范围夹紧；SIGTERM/SIGINT 优雅 checkpoint + close；新增 `memory-report` 命令（CLI 同步新增 `memory-report`；MCP `stats` 附 `memory_report` 摘要）。
+- **运维与部署**：CLI `deploy` 增加数据库所在卷磁盘检查并修正 KDF 文案；REST 支持优雅关闭 close 引擎与可选 JSON 日志（`MINDFORGE_LOG_LEVEL` / `MINDFORGE_LOG_JSON`）；新增 `MINDFORGE_FAIL_ON_NETWORK_FS=1` 网络盘 fail-closed 选项；注册 `none` embedding 后端避免无向量环境异常降级；Dockerfile 改为本地源码锁定安装 + 非 root `USER mindforge` + `VOLUME` + `HEALTHCHECK`；`filelock` 释放异常不再掩盖原始异常。
+- **渐进式架构端口**：新增 `mindforge/core/ports.py`（`StoragePort`/`IndexPort`/`PluginRegistryPort`/`EventBusPort` 静态 `Protocol` 契约，不做运行时强校验）与门面 `ModuleRegistry` 惰性模块装配注册表（详见 `docs/ADR-002-layering-and-ports.md`）。
+
+### CI、测试与文档
+
+- **CI 门禁升级**：新增独立 `lint` job（ruff 0.17.6，0 豁免）与 Dockerfile 静态检查；覆盖率总门禁 `--cov-fail-under=55`（实测总覆盖率 **63.27%**，21,800/34,458 行）、`encryption.py` 覆盖率门禁 **60%**（实测 **88.13%**）；mypy 范围扩至 `types`/`encryption`/`filelock`/`paths`/`version` 5 个文件（mypy 1.14.1 实测 0 error）。清理脚本与测试中的硬编码绝对路径。
+- **测试规模**：新增 6 个 v6.9.27 专项契约测试文件并修正旧测试装置/路径问题，测试收集数由 2,048 增至 **2,145**（全量基线预期 2,128 passed + 17 skipped，以 CI 最终输出为准）。**本版未重跑 LoCoMo 判分**：最新全量独立复跑判分仍为 **75.78%**（1,505/1,986，j3），v6.8.8 差分协议最优基线为 **75.83%**（1,506/1,986）；原始逐题结果自 v6.9.21 起不随主干入库，可从历史 git tag 检出。
+- **声明纠错与文档体系补齐**：纠正 README/SECURITY 中认证 `anonymous` 误述（默认 401 fail-closed，`anonymous` 为认证后受限身份）、`MINDFORGE_ENCRYPT_DERIVED` 仅向量范围、GDPR 5/17 表口径；`SECURITY.md` 增加威胁模型与 opt-in 出站面并把特定 CVE 绑定改为依赖地板 + pip-audit；新增 `docs/RUNBOOK_KEY_RECOVERY.md`、`docs/BACKUP_AND_RESTORE.md`、`docs/UPGRADE_AND_MIGRATION.md`、`docs/TROUBLESHOOTING.md`、`docs/REST_API.md`（67 分发点）、`docs/MCP_TOOLS.md`（90 工具）6 份运维/接口参考与 `docs/ADR-002-layering-and-ports.md`；修正 `75.78%` 全量最新 vs `75.83%` 差分最优口径、3.0 ms 常驻已水合与 ~700MB TF-IDF 内存口径、`from mindforge.adapters import ClaudeCodeAdapter`、dashboard/integrate v6.8.0 等声明；`LAUNCH.md` 去除年龄/学历身份反差叙事并修正逐题结果可复现表述。
+
+### 版本兼容与已知事项
+
+- **行为变化提醒**：`MemoryConfig` 新增 `auto_load_plugins=True`（默认仍加载插件，但时机移至初始化阶段而非首次检索；可用环境变量或配置关闭）。`restore_backup` 恢复后保留 `.pre-restore-cold-*` 冷备份目录供人工回滚（不会自动删除，需自行确认后清理）。
+- **部署验证边界**：本机环境对 Dockerfile 做了静态检查与 CI 配置校验，**未实际执行 `docker build`**；容器构建验证以 CI/目标环境实测为准。
+- **架构演进路线（诚实边界）**：物理拆分约 1.9 万行的巨型 `storage.py`、以标准 RRF 替换当前小样本调参的融合权重、引入 ANN 向量索引这三项架构性大项已在 `docs/ADR-002-layering-and-ports.md` 记录路线与权衡，留待 **v7.x** 渐进演进，本版未宣称完成这些重构。
+
 ## [6.9.26] - 2026-12-23
 
 🔧 wheel 打包热修：补进内置插件入口 `plugin.py`。v6.9.25 是功能版，

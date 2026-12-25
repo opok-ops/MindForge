@@ -352,7 +352,7 @@ _XSS_RE = __import__("re").compile(
     __import__("re").IGNORECASE
 )
 
-def _sanitize_html(value: str, max_len: int = 10000) -> str:
+def _sanitize_html(value: str, max_len: int = MAX_CONTENT_LEN) -> str:
     """清洗 HTML 内容，防止存储型 XSS
 
     移除 HTML 标签和危险的事件处理器属性。
@@ -771,6 +771,11 @@ _ACCESS_STATE_PRUNE_INTERVAL = 3600.0
 # + AES-GCM(密文)。读路径按魔数判别，关闭开关后旧 blob 仍可读。
 _MAGIC_DERIVED_V2 = b"MFv2"
 
+# v6.9.27 O1：加密库中文本列（memory_evolutions 预览/原因、memory_notes 内容）
+# 的密文序列化前缀——格式为 "MFENC1:" + EncryptedBlob.to_dict() 的 JSON 字符串。
+# 读路径按前缀自判别，无前缀按明文返回以兼容历史数据与非加密库。
+_MAGIC_TEXT_V1 = "MFENC1:"
+
 
 class StorageEngine:
     """存储引擎"""
@@ -819,6 +824,8 @@ class StorageEngine:
         self._search_audit_dirty = False
         # v6.7.6 F19：最近一次索引水化是否截断（>10 万条老记忆未进入内存索引）
         self._hydration_truncated = False
+        self._last_fuzzy_meta: Dict[str, Any] = {}
+        self._last_rekey_details: Dict[str, Any] = {}
         self._init_db()
         # v6.7.6 F5/Q7：开启态持久化到 meta 表；关闭态不覆盖可能为 1 的
         # 历史值，避免多进程场景下抹掉 rekey 的 fail-closed 依据。
@@ -846,6 +853,15 @@ class StorageEngine:
     def _get_conn(self) -> sqlite3.Connection:
         conn = getattr(self._conn_local, "conn", None)
         if conn is None:
+            # v6.9.27 Y3：网络文件系统 fail-closed 开关——显式设置环境变量后
+            # 拒绝在不可靠网络 FS 上打开 SQLite（即使 WAL 降级 DELETE 也不安全）。
+            _net_fs = _is_network_fs(self.db_path)
+            if _net_fs and os.environ.get(
+                    "MINDFORGE_FAIL_ON_NETWORK_FS", "").strip().lower() in (
+                    "1", "true", "yes", "on"):
+                raise RuntimeError(
+                    "数据库位于网络文件系统，且 MINDFORGE_FAIL_ON_NETWORK_FS=1，"
+                    "fail-closed 拒绝打开。请将数据库放到本地磁盘或关闭该开关。")
             # v6.6.1 修复（缺陷 #5）：开启 check_same_thread=False——
             # 连接本身仍按线程局部使用，但 close()/checkpoint 兜底需要
             # 从其他线程关闭遗留连接；默认 True 时跨线程 close 必抛
@@ -884,14 +900,16 @@ class StorageEngine:
                     pass
             conn.row_factory = sqlite3.Row
             # v5.5.7 安全加固：网络文件系统不支持 WAL，检测后降级
-            if _is_network_fs(self.db_path):
-                import logging
-                logging.getLogger(__name__).warning(
+            if _net_fs:
+                import warnings
+                _net_msg = (
                     "Database path appears to be on a network filesystem; "
                     "using DELETE journal mode (WAL not supported on network FS, "
                     "may cause SIGBUS crashes). Place the database on a local disk "
                     "for optimal performance and stability."
                 )
+                logger.warning(_net_msg)
+                warnings.warn(_net_msg, RuntimeWarning, stacklevel=2)
                 conn.execute("PRAGMA journal_mode=DELETE")
             else:
                 conn.execute("PRAGMA journal_mode=WAL")
@@ -914,7 +932,11 @@ class StorageEngine:
         # 此处只读取，绝不事后重算（connect 会创建空文件导致误判）。
         new_db = getattr(self, "_is_new_db", not Path(self.db_path).exists())
         conn = self._get_conn()
-        conn.executescript("""
+        # Y6：executescript 会先隐式 COMMIT 破坏事务原子性——改用
+        # 显式 BEGIN/COMMIT 逐条执行 DDL（失败整体回滚）。
+        if conn.in_transaction:
+            conn.commit()
+        _ddl_sql = """
             CREATE TABLE IF NOT EXISTS memories (
                 id TEXT PRIMARY KEY,
                 content TEXT,
@@ -1195,8 +1217,15 @@ class StorageEngine:
             );
             CREATE INDEX IF NOT EXISTS idx_evolutions_memory ON memory_evolutions(memory_id);
             CREATE INDEX IF NOT EXISTS idx_evolutions_created ON memory_evolutions(created_at);
-        """)
-        conn.commit()
+        """
+        try:
+            conn.execute("BEGIN")
+            for _stmt in self._split_sql_statements(_ddl_sql):
+                conn.execute(_stmt)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
 
         # v5.5.2 migration: add expires_at column for TTL support
         try:
@@ -1215,32 +1244,45 @@ class StorageEngine:
         except sqlite3.OperationalError:
             pass  # columns already exist
 
-        # v6.7.6 F1：版本表始终确保存在，但只有全新库才盖章为当前版本；
-        # 存量库保留真实值（含 0 / 缺表后重建为 0），由 doctor 如实告警，
-        # 由 migrate_to_latest() 显式迁移升级。
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS schema_version (
-                id INTEGER PRIMARY KEY,
-                value INTEGER NOT NULL
-            )
-        """)
-        if new_db:
+        # v6.7.6 F1 + v6.9.27 Y1：版本表始终确保存在。
+        # - 全新库：先成功执行 0002 迁移脚本，再同事务盖章 schema_version=2
+        #   （不再先盖章后迁移导致迁移失败却留下 2 的假版本）；
+        # - 已盖章 >=2 的库：直接跳过 0002，避免每次打开无条件重跑迁移；
+        # - 未盖章存量旧库（version < 2 且非 new_db）：幂等执行 0002 双保险
+        #   补齐 archived_memories 密文列，保留真实 schema_version 不变，
+        #   由 doctor / migrate_to_latest() 如实报告与显式升级。
+        if conn.in_transaction:
+            conn.commit()
+        try:
+            conn.execute("BEGIN")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS schema_version (
+                    id INTEGER PRIMARY KEY,
+                    value INTEGER NOT NULL
+                )
+            """)
+            _vrow = conn.execute(
+                "SELECT value FROM schema_version WHERE id = 1").fetchone()
+            _cur_ver = int(_vrow[0]) if _vrow else 0
+            if _cur_ver < self._LATEST_DB_VERSION:
+                self._execute_sql_resource(conn, "0002_v676.up.sql", "up")
+                if new_db:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO schema_version (id, value) VALUES (1, ?)",
+                        (self._LATEST_DB_VERSION,),
+                    )
+            # Y2：fts5vocab 虚表统一在初始化/迁移阶段创建，读路径不再 DDL
             conn.execute(
-                "INSERT OR REPLACE INTO schema_version (id, value) VALUES (1, ?)",
-                (self._LATEST_DB_VERSION,),
-            )
-        # v6.7.6 Q6：v6.7.6 的全部增量 DDL 只写在 0002 迁移脚本里；
-        # 全新库直接复用同一脚本建结构，避免两处 DDL 定义漂移。
-        # F-fix-1（P2-1 数据风险）：存量库同样幂等执行 0002 做双保险——
-        # v1 存量加密库从未跑过迁移时，archived_memories 缺密文列会导致
-        # 归档后恢复出 encrypted=1 且内容不可解的空记录。CREATE/INDEX 的
-        # IF NOT EXISTS 直接执行；ADD COLUMN 由执行器按 PRAGMA table_info
-        # 逐列探测后添加（SQLite 无 IF NOT EXISTS，绝不重复 ADD）。
-        # schema_version 保持真实值不变（不盖章）：由 doctor 如实报告、
-        # 由 migrate_to_latest() 显式盖章升级；升级时再跑 0002 由同一
-        # 探测逻辑跳过已存在列，两处不冲突。
-        self._execute_sql_resource(conn, "0002_v676.up.sql", "up")
-        conn.commit()
+                "CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts_v "
+                "USING fts5vocab('memory_fts', 'row')")
+            # O12：密钥代际计数器初始默认 '1'
+            conn.execute(
+                "INSERT OR IGNORE INTO mindforge_meta(key, value) "
+                "VALUES('key_generation', '1')")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
 
     @staticmethod
     def _strip_control(text: Optional[str]) -> str:
@@ -1443,7 +1485,7 @@ class StorageEngine:
 
         # v5.4.0 安全加固：控制字符过滤（所有字符串字段 + tags + metadata 递归）
         content = self._strip_control(content)
-        content = _sanitize_html(content)  # v5.4.8 P0 修复：XSS 消毒
+        content = _sanitize_html(content, max_len=MAX_CONTENT_LEN)  # v5.4.8 P0 修复：XSS 消毒（v6.9.27 O5：不静默截断到 1 万）
         category = self._strip_control(category)
         source_session = self._strip_control(source_session)
         source_agent = self._strip_control(source_agent)
@@ -1525,10 +1567,7 @@ class StorageEngine:
         ))
 
         if not self.encrypted:
-            conn.execute("""
-                INSERT INTO memory_fts (rowid, content, category, tags)
-                VALUES ((SELECT rowid FROM memories WHERE id = ?), ?, ?, ?)
-            """, (entry.id, content, category, json.dumps(clean_tags, ensure_ascii=False)))
+            self._sync_fts(conn, entry.id, content, category, clean_tags, mode="insert")
 
         # v6.7.1 P2：审计 INSERT 并入主写事务（commit=False）——
         # 此前 audit 独立 commit 导致单条 add 2 次 fsync（40k 库探针：
@@ -1755,22 +1794,31 @@ class StorageEngine:
         # 0 命中（query 结果构建处的解密因此成为死路径）。现对加密条目在内存中
         # 逐条解密后返回：明文只存在于进程内存（运行期本就持有密钥与明文），
         # 绝不写入磁盘或 FTS5。
-        rows = conn.execute(
+        # R3：游标 + fetchmany 分批拉取构建 docs，避免一次性 fetchall 最多 10 万行
+        # 造成瞬时行对象内存峰值（返回契约仍为 {memory_id: content} 字典）。
+        cur = conn.execute(
             "SELECT * FROM memories"
             " WHERE category != 'trash'"
-            " ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            " ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
             (safe_limit, safe_offset),
-        ).fetchall()
+        )
         docs: Dict[str, str] = {}
-        for row in rows:
-            try:
-                entry = self._row_to_entry(row)
-                text = self._plaintext_for_index(entry)
-            except Exception:
-                # 单条反序列化/解密失败不影响其余记忆被索引
-                continue
-            if text:
-                docs[entry.id] = text
+        try:
+            while True:
+                batch = cur.fetchmany(1000)
+                if not batch:
+                    break
+                for row in batch:
+                    try:
+                        entry = self._row_to_entry(row)
+                        text = self._plaintext_for_index(entry)
+                    except Exception:
+                        # 单条反序列化/解密失败不影响其余记忆被索引
+                        continue
+                    if text:
+                        docs[entry.id] = text
+        finally:
+            cur.close()
         return docs
 
     def is_hydration_truncated(self) -> bool:
@@ -1872,7 +1920,7 @@ class StorageEngine:
             if isinstance(content, str) and len(content) > MAX_CONTENT_LEN:
                 raise ValueError(f"content exceeds {MAX_CONTENT_LEN} chars (got {len(content)})")
             content = self._strip_control(content)
-            content = _sanitize_html(content)  # v5.4.8 安全修复：XSS 消毒
+            content = _sanitize_html(content, max_len=MAX_CONTENT_LEN)  # v5.4.8 安全修复：XSS 消毒（v6.9.27 O5）
         if category is not None:
             if isinstance(category, str) and len(category) > 128:
                 category = category[:128]
@@ -2349,6 +2397,12 @@ class StorageEngine:
                 "audit_log": _count("audit_log"),
                 "archived_memories": _count("archived_memories"),
             },
+            # v6.9.27 O4：与实际删除范围完全一致的 17 张表明细统计（新增字段，
+            # data_categories 原 5 键保持不变以兼容既有消费方）。
+            "table_counts": {
+                table: _count(table) for table in sorted(self._GDPR_TABLES)
+            },
+            "tables_tracked": len(self._GDPR_TABLES),
             "retention_mechanisms": {
                 "trash": True,
                 "ttl_expires_at": True,
@@ -2649,33 +2703,49 @@ class StorageEngine:
             "archived_memories": _all("archived_memories", "archived_at"),
         }
 
+    @_with_rollback
     def gdpr_erase_all(self, backup: bool = True,
                        actor: str = "gdpr_erase",
-                       key_file: Optional[str] = None) -> Dict[str, Any]:
+                       key_file: Optional[str] = None,
+                       force: bool = False) -> Dict[str, Any]:
         """删除权（被遗忘权）实现（v5.7.6 新增）
 
         先自动创建完整备份（数据库 + 密钥文件），再永久删除全部
-        含个人数据的表（v6.5.6 补齐：knowledge_graph 实体、
-        memory_snapshots 快照、memory_templates、drama_* 剧作创作
-        内容——此前遗留实体表残留，被遗忘权不完整），并清空缓存
-        与访问计数挂账。
+        含个人数据的 17 张表，并清空缓存与访问计数挂账。
         返回各表删除计数与备份路径。不可逆，调用方必须先提示确认。
+
+        v6.9.27 O4：默认「备份失败则中止删除」（fail-closed，不再带病擦除
+        导致不可恢复）；显式 `force=True`（或显式 `backup=False`）才跳过/
+        容忍备份失败继续删。仅当 key 文件实际存在但复制失败才算备份失败；
+        key 文件本来就不存在（如明文库）时跳过 key 复制，绝不因此中止。
         """
         backup_path = ""
         if backup:
+            backup_err = None
             try:
                 import shutil
                 backup_info = self.create_backup()
-                if backup_info.get("success"):
+                if not backup_info.get("success"):
+                    backup_err = RuntimeError(
+                        f"create_backup 返回失败: {backup_info.get('error', '未知错误')}")
+                else:
                     backup_path = str(backup_info["path"])
                     key_path = key_file or getattr(self, "key_file", "")
                     if key_path and Path(key_path).exists():
                         try:
                             shutil.copy2(key_path, str(Path(backup_path).parent / "memory_backup.key"))
                         except (OSError, IOError) as _ke:
-                            logger.warning("gdpr erase 密钥备份失败: %s", _ke)
+                            backup_err = RuntimeError(f"密钥文件备份失败: {_ke}")
             except Exception as e:
-                logger.warning("gdpr erase 备份失败（仍继续删除）: %s", e)
+                backup_err = e
+            if backup_err is not None:
+                if not force:
+                    raise RuntimeError(
+                        f"GDPR 擦除已中止：删除前备份失败（{backup_err}）。"
+                        "请修复备份路径/磁盘后重试，或确认数据可丢弃后显式传 force=True。"
+                    ) from backup_err
+                logger.warning("gdpr erase 备份失败（force=True，仍继续删除）: %s", backup_err)
+                backup_path = ""
         conn = self._get_conn()
         deleted: Dict[str, int] = {}
         # 先删子表（外键引用），再删主表
@@ -2721,7 +2791,8 @@ class StorageEngine:
             if hasattr(self, "_access_last_flush"):
                 self._access_last_flush.clear()
         self._add_audit("gdpr_erase", "", actor, "", "PUBLIC",
-                        details={"backup": backup_path, "deleted": deleted})
+                        details={"backup": backup_path, "deleted": deleted,
+                                 "force": bool(force)})
         return {"deleted": deleted, "backup": backup_path}
 
     @_with_rollback
@@ -2942,6 +3013,45 @@ class StorageEngine:
             conn.rollback()
             return False
 
+    def _sync_fts(self, conn: sqlite3.Connection, entry_id: str,
+                  content: str = "", category: str = "",
+                  tags: Any = None, mode: str = "insert",
+                  old_fts_row: Optional[Any] = None) -> None:
+        """统一 FTS5 contentless 同步入口（v6.9.27 O11）。
+
+        加密库不落明文 FTS（直接返回）；非加密库按 mode 执行：
+          - insert：插入新行；
+          - update：按 old_fts_row 删旧插新；
+          - delete：按 old_fts_row 删旧；
+          - trash：删旧并插入 category='trash' 标记行（与归档软删语义一致）。
+        异常不吞：sqlite3.OperationalError 原样抛出，由调用方事务/回滚装饰器处理。
+        """
+        if self.encrypted:
+            return
+        tags_str = tags if isinstance(tags, str) else json.dumps(
+            tags or [], ensure_ascii=False)
+        if mode in ("update", "delete", "trash") and old_fts_row is not None:
+            conn.execute(
+                "INSERT INTO memory_fts(memory_fts, rowid, content, category, tags) "
+                "VALUES('delete', ?, ?, ?, ?)",
+                (old_fts_row[0], old_fts_row[1] or "",
+                 old_fts_row[2] or "", old_fts_row[3] or "[]"))
+        if mode == "insert":
+            conn.execute("""
+                INSERT INTO memory_fts (rowid, content, category, tags)
+                VALUES ((SELECT rowid FROM memories WHERE id = ?), ?, ?, ?)
+            """, (entry_id, content or "", category or "", tags_str or "[]"))
+        elif mode == "update":
+            conn.execute("""
+                INSERT INTO memory_fts (rowid, content, category, tags)
+                VALUES ((SELECT rowid FROM memories WHERE id = ?), ?, ?, ?)
+            """, (entry_id, content or "", category or "", tags_str or "[]"))
+        elif mode == "trash" and old_fts_row is not None:
+            conn.execute("""
+                INSERT INTO memory_fts (rowid, content, category, tags)
+                VALUES (?, ?, 'trash', ?)
+            """, (old_fts_row[0], old_fts_row[1] or "", old_fts_row[3] or "[]"))
+
     def rebuild_fts(self) -> dict:
         """重建 FTS 全文索引（v5.0.6 新增）
 
@@ -2962,32 +3072,45 @@ class StorageEngine:
         start = _time.time()
         conn = self._get_conn()
 
-        # contentless FTS5 表不能用 DELETE FROM，用 DROP + CREATE 重建
-        conn.execute("DROP TABLE IF EXISTS memory_fts")
-        conn.execute("""
-            CREATE VIRTUAL TABLE memory_fts USING fts5(
-                content, category, tags,
-                content='',
-                tokenize='trigram'
-            )
-        """)
+        # Y2：重建前做在线备份兜底（尽力而为；失败告警不阻断索引修复本身），
+        # 并用显式 BEGIN/COMMIT 把 DROP/CREATE 与重建包在单一事务里，异常整体回滚。
+        try:
+            self.backup(str(self.db_path.parent / "backups"))
+        except Exception as _bk_err:
+            logger.warning("rebuild_fts 前备份失败（将在单事务内回滚保护）：%s", _bk_err)
+        if conn.in_transaction:
+            conn.commit()
+        try:
+            conn.execute("BEGIN")
+            # contentless FTS5 表不能用 DELETE FROM，用 DROP + CREATE 重建；
+            # fts5vocab 虚表一并 DROP 再建，避免引用已失效的旧表。
+            conn.execute("DROP TABLE IF EXISTS memory_fts_v")
+            conn.execute("DROP TABLE IF EXISTS memory_fts")
+            conn.execute("""
+                CREATE VIRTUAL TABLE memory_fts USING fts5(
+                    content, category, tags,
+                    content='',
+                    tokenize='trigram'
+                )
+            """)
+            conn.execute(
+                "CREATE VIRTUAL TABLE memory_fts_v "
+                "USING fts5vocab('memory_fts', 'row')")
 
-        # 重新索引所有非加密记忆
-        rows = conn.execute(
-            "SELECT rowid, content, category, tags FROM memories WHERE encrypted = 0"
-        ).fetchall()
-        indexed = 0
-        for row in rows:
-            try:
+            rows = conn.execute(
+                "SELECT rowid, content, category, tags FROM memories WHERE encrypted = 0"
+            ).fetchall()
+            indexed = 0
+            for row in rows:
                 conn.execute(
                     "INSERT INTO memory_fts (rowid, content, category, tags) VALUES (?, ?, ?, ?)",
                     (row[0], row[1] or "", row[2] or "", row[3] or "[]")
                 )
                 indexed += 1
-            except sqlite3.OperationalError:
-                logger.warning("FTS operation failed", exc_info=True)
-
-        conn.commit()
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
         elapsed = (_time.time() - start) * 1000
         return {
             "rebuilt": True,
@@ -3792,18 +3915,53 @@ class StorageEngine:
             pass
         return out
 
-    def rekey_memories(self, old_engine: "EncryptionEngine", new_engine: "EncryptionEngine") -> int:
-        """批量重加密所有加密记忆（密钥更换 / KDF 参数升级用）
+    # ===== v6.9.27 O1：文本列派生加密（MFENC1 前缀自判别） =====
+    def _encrypt_text_field(self, value: Any,
+                            engine: Optional["EncryptionEngine"] = None) -> str:
+        """加密库下把文本列内容封装为 MFENC1: + JSON(EncryptedBlob) 密文。
 
-        使用旧引擎解密所有加密记忆，再用新引擎重新加密并写回数据库。
-        整个操作在一个事务中完成，失败时完全回滚。
+        非加密库原样返回明文字符串；空字符串/None 保持原值不膨胀。
+        """
+        if value is None:
+            return value
+        s = value if isinstance(value, str) else str(value)
+        if not self.encrypted or not s:
+            return s
+        eng = engine or self.encryption
+        if eng is None:
+            raise SecurityError("加密文本列写入缺少可用加密引擎")
+        blob = eng.encrypt(s)
+        return _MAGIC_TEXT_V1 + json.dumps(
+            blob.to_dict(), ensure_ascii=True, separators=(",", ":"))
+
+    def _decrypt_text_field(self, value: Any,
+                            engine: Optional["EncryptionEngine"] = None) -> Any:
+        """读路径透明解密：遇 MFENC1: 前缀解密，无前缀按明文兼容老数据。"""
+        if not isinstance(value, str) or not value.startswith(_MAGIC_TEXT_V1):
+            return value
+        eng = engine or self.encryption
+        if eng is None:
+            raise SecurityError("加密文本列读取缺少可用解密引擎")
+        payload = json.loads(value[len(_MAGIC_TEXT_V1):])
+        blob = EncryptedBlob.from_dict(payload)
+        return eng.decrypt(blob)
+
+    def rekey_memories(self, old_engine: "EncryptionEngine", new_engine: "EncryptionEngine") -> int:
+        """批量重加密所有加密数据（密钥更换 / KDF 参数升级用）
+
+        使用旧引擎解密所有加密数据，再用新引擎重新加密并写回数据库。
+        单个事务覆盖：memories、archived_memories（R1）、MFENC1 文本列
+        （memory_evolutions.from_preview/to_preview/reason 与
+        memory_notes.content，O1），并递增 mindforge_meta.key_generation
+        （O12，供跨进程密钥代际校验）。失败时完全回滚。
 
         Args:
             old_engine: 旧加密引擎（用于解密现有数据）
             new_engine: 新加密引擎（用于重加密）
 
         Returns:
-            重加密的记忆条数
+            重加密的 memories 记忆条数（保持既有返回契约；归档与文本列
+            重加密计数记录于 self._last_rekey_details 并写日志）
 
         Raises:
             SecurityError: 解密失败时回滚并抛出
@@ -3811,74 +3969,129 @@ class StorageEngine:
         if not self.encrypted:
             return 0
 
-        # v6.6.2（C3/P1）：rekey 全程持 _write_gate 写冻结。并发加密写
-        # （add/update/batch_add 经 _with_write_gate）在闸门上阻塞到重
-        # 加密 commit 且引擎切换完成后才执行，消除「重加密已 commit、
-        # storage.encryption 仍指旧引擎」窗口内旧引擎加密落库（该行
-        # 切钥后不可解，不可恢复）。RLock 可重入，无死锁风险。
+        # v6.6.2（C3/P1）：rekey 全程持 _write_gate 写冻结。
         with self._write_gate:
             conn = self._get_conn()
 
-            # 1. 查出所有加密记忆
             rows = conn.execute(
                 "SELECT id, ciphertext, nonce, salt FROM memories WHERE encrypted = 1 AND ciphertext IS NOT NULL"
             ).fetchall()
 
-            if not rows:
-                # v6.6.2：空库也要在持锁状态下完成引擎切换——否则窗口内
-                # 到达的首条写入仍以旧引擎加密，切钥后不可解
-                self._set_encryption(new_engine)
-                return 0
+            arch_rows = []
+            if self._archived_crypto_columns_available():
+                arch_rows = conn.execute(
+                    "SELECT id, ciphertext, nonce, salt FROM archived_memories "
+                    "WHERE encrypted = 1 AND ciphertext IS NOT NULL"
+                ).fetchall()
 
-            # 2. 在事务中批量重加密
+            evo_rows = conn.execute(
+                "SELECT id, from_preview, to_preview, reason FROM memory_evolutions"
+            ).fetchall()
+            note_rows = conn.execute(
+                "SELECT id, content FROM memory_notes"
+            ).fetchall()
+
             try:
                 cursor = conn.cursor()
-                # v6.6.2（C4/P2）：显式 BEGIN 前先提交同线程连接上的挂账
-                # 事务（典型：搜索后立即 rekey，record_search 的审计
-                # INSERT 残留），否则 BEGIN 抛
-                # "cannot start a transaction within a transaction"
+                # v6.6.2（C4/P2）：显式 BEGIN 前先提交同线程连接上的挂账事务
                 if conn.in_transaction:
                     conn.commit()
                 cursor.execute("BEGIN")
 
                 count = 0
                 for row in rows:
-                    memory_id = row[0]
-                    ciphertext = row[1]
-                    nonce = row[2]
-                    salt = row[3]
-
-                    if not ciphertext or not nonce:
+                    memory_id, ciphertext, nonce, salt = row[0], row[1], row[2], row[3]
+                    # 空 salt/nonce/ciphertext 防御：残缺密文跳过而不产出坏新密文
+                    if not ciphertext or not nonce or not salt:
+                        logger.warning("rekey 跳过残缺密文记忆 id=%s", memory_id)
                         continue
-
-                    # 用旧引擎解密
-                    old_blob = EncryptedBlob(
-                        ciphertext=ciphertext,
-                        nonce=nonce,
-                        salt=salt or b"",
-                    )
-                    plaintext = old_engine.decrypt(old_blob)
-
-                    # 用新引擎重加密
+                    plaintext = old_engine.decrypt(EncryptedBlob(
+                        ciphertext=ciphertext, nonce=nonce, salt=salt))
                     new_blob = new_engine.encrypt(plaintext)
-
-                    # 写回
                     cursor.execute(
                         "UPDATE memories SET ciphertext = ?, nonce = ?, salt = ?, updated_at = ? WHERE id = ?",
                         (new_blob.ciphertext, new_blob.nonce, new_blob.salt, time.time(), memory_id),
                     )
                     count += 1
 
+                arch_count = 0
+                for row in arch_rows:
+                    arch_id, ciphertext, nonce, salt = row[0], row[1], row[2], row[3]
+                    if not ciphertext or not nonce or not salt:
+                        logger.warning("rekey 跳过残缺归档密文 id=%s", arch_id)
+                        continue
+                    plaintext = old_engine.decrypt(EncryptedBlob(
+                        ciphertext=ciphertext, nonce=nonce, salt=salt))
+                    new_blob = new_engine.encrypt(plaintext)
+                    cursor.execute(
+                        "UPDATE archived_memories SET ciphertext = ?, nonce = ?, salt = ? WHERE id = ?",
+                        (new_blob.ciphertext, new_blob.nonce, new_blob.salt, arch_id),
+                    )
+                    arch_count += 1
+
+                # O1：MFENC1 文本列重加密（无前缀历史明文一并加密收敛，空串保持空串）
+                text_rows_count = 0
+                for evo_row in evo_rows:
+                    vals = [evo_row[1], evo_row[2], evo_row[3]]
+                    if not any(isinstance(v, str) and v for v in vals):
+                        continue
+                    new_vals = []
+                    for v in vals:
+                        if isinstance(v, str) and v:
+                            pt = self._decrypt_text_field(v, engine=old_engine)
+                            new_vals.append(self._encrypt_text_field(pt, engine=new_engine))
+                        else:
+                            new_vals.append(v)
+                    cursor.execute(
+                        "UPDATE memory_evolutions SET from_preview = ?, to_preview = ?, reason = ? WHERE id = ?",
+                        (new_vals[0], new_vals[1], new_vals[2], evo_row[0]),
+                    )
+                    text_rows_count += 1
+
+                for note_row in note_rows:
+                    v = note_row[1]
+                    if not (isinstance(v, str) and v):
+                        continue
+                    pt = self._decrypt_text_field(v, engine=old_engine)
+                    cursor.execute(
+                        "UPDATE memory_notes SET content = ? WHERE id = ?",
+                        (self._encrypt_text_field(pt, engine=new_engine), note_row[0]),
+                    )
+                    text_rows_count += 1
+
+                # O12：同事务递增 key_generation（缺行 INSERT，非整数按 1 计）
+                new_gen = 2
+                try:
+                    gen_row = cursor.execute(
+                        "SELECT value FROM mindforge_meta WHERE key = 'key_generation'"
+                    ).fetchone()
+                    try:
+                        cur_gen = int(gen_row[0]) if gen_row else 1
+                    except (TypeError, ValueError):
+                        cur_gen = 1
+                    if cur_gen < 1:
+                        cur_gen = 1
+                    new_gen = cur_gen + 1
+                    cursor.execute(
+                        "INSERT OR REPLACE INTO mindforge_meta(key, value) "
+                        "VALUES('key_generation', ?)", (str(new_gen),))
+                except sqlite3.OperationalError:
+                    # 未迁移库无 mindforge_meta 表时安全跳过（_init_db 已默认建表）
+                    logger.warning("mindforge_meta 不可用，跳过 key_generation 递增")
+
                 cursor.execute("COMMIT")
-                # v6.5.7：重加密是全局数据变换——清进程内条目缓存，
-                # 否则 _memory_cache 里的旧 ciphertext 会被后续检索读到，
-                # 用新引擎解旧密文 → 「解密失败已跳过」→ 检索 0 命中
                 self._memory_cache.clear()
-                # v6.6.2（C3）：引擎切换在本闸门内完成——统一走
-                # _set_encryption()（写闸 + 缓存清空），门面 rekey 亦调用
-                # 同一入口；回滚分支 rekey_memories(new, old) 同样把 engine
-                # 切回旧引擎，与库内回滚后的密文状态保持一致。
+                # 引擎切换在写闸内完成
                 self._set_encryption(new_engine)
+                self._last_rekey_details = {
+                    "memories": count,
+                    "archived": arch_count,
+                    "text_field_rows": text_rows_count,
+                    "key_generation": new_gen,
+                }
+                logger.info(
+                    "rekey 完成：memories=%d archived=%d text_rows=%d key_generation=%d",
+                    count, arch_count, text_rows_count, new_gen)
                 return count
 
             except Exception as e:
@@ -8061,95 +8274,126 @@ class StorageEngine:
 
     @_with_rollback
     @_with_write_gate
-    def batch_add(self, entries: List[Dict[str, Any]]) -> int:
+    def batch_add(self, entries: List[Dict[str, Any]],
+                  chunk_size: Optional[int] = None) -> int:
         """批量添加记忆（v5.1.3 新增，v5.5.6 增强：支持 expires_at/pinned/metadata）
 
         Args:
             entries: 记忆条目列表，每个条目包含 content、category、tags 等字段
+            chunk_size: v6.9.27 O16 可选分块大小——默认 None 保持单事务提交；
+                指定正整数时每 chunk_size 条提交一次（缩短大导入持写锁时间），
+                分块内部仍保留逐条 SAVEPOINT 容错。无论默认还是分块均写白名单
+                动作 "add" 的审计日志（与数据同事务 commit）。
 
         Returns:
             成功添加的记忆数量
         """
+        if chunk_size is not None:
+            if isinstance(chunk_size, bool):
+                raise ValueError("chunk_size 必须是正整数或 None")
+            try:
+                chunk_size = int(chunk_size)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("chunk_size 必须是正整数或 None") from exc
+            if chunk_size <= 0:
+                raise ValueError("chunk_size 必须是正整数或 None")
+
         conn = self._get_conn()
         now = time.time()
         added_count = 0
+        added_ids: List[str] = []
 
-        for entry_data in entries:
-            conn.execute("SAVEPOINT batch_add_entry")
-            try:
-                entry_id = str(uuid.uuid4())
-                content = entry_data.get("content", "")
-                # v5.4.1 修复：batch_add 此前绕过内容长度校验，可批量注入超长内容（DoS）
-                _validate_content_len(content)
-                category = entry_data.get("category", "general")
-                tags = entry_data.get("tags", [])
-                privacy_str = entry_data.get("privacy", "internal")
-                importance_str = entry_data.get("importance", "medium")
-                layer_str = entry_data.get("layer", "short_term")
-                # v5.5.6 新增：支持 expires_at 和 pinned
-                expires_at = float(entry_data.get("expires_at", 0.0) or 0.0)
-                pinned = 1 if entry_data.get("pinned", False) else 0
-                starred = 1 if entry_data.get("starred", False) else 0
-                metadata = entry_data.get("metadata", {})
-                if not isinstance(metadata, dict):
-                    metadata = {}
+        # 分块边界：None 时整批一块（单事务）；否则按输入顺序每 chunk_size 条一块
+        step = chunk_size if chunk_size is not None else max(len(entries), 1)
+        for start_idx in range(0, len(entries), step):
+            chunk_entries = entries[start_idx:start_idx + step]
+            chunk_added = 0
+            for entry_data in chunk_entries:
+                conn.execute("SAVEPOINT batch_add_entry")
+                try:
+                    entry_id = str(uuid.uuid4())
+                    content = entry_data.get("content", "")
+                    _validate_content_len(content)
+                    category = entry_data.get("category", "general")
+                    tags = entry_data.get("tags", [])
+                    privacy_str = entry_data.get("privacy", "internal")
+                    importance_str = entry_data.get("importance", "medium")
+                    layer_str = entry_data.get("layer", "short_term")
+                    expires_at = float(entry_data.get("expires_at", 0.0) or 0.0)
+                    pinned = 1 if entry_data.get("pinned", False) else 0
+                    starred = 1 if entry_data.get("starred", False) else 0
+                    metadata = entry_data.get("metadata", {})
+                    if not isinstance(metadata, dict):
+                        metadata = {}
 
-                ciphertext = None
-                nonce = None
-                salt = None
-                stored_content = content
+                    ciphertext = None
+                    nonce = None
+                    salt = None
+                    stored_content = content
 
-                if self.encrypted and self.encryption:
-                    blob = self.encryption.encrypt(content)
-                    ciphertext = blob.ciphertext
-                    nonce = blob.nonce
-                    salt = blob.salt
-                    stored_content = ""
+                    if self.encrypted and self.encryption:
+                        blob = self.encryption.encrypt(content)
+                        ciphertext = blob.ciphertext
+                        nonce = blob.nonce
+                        salt = blob.salt
+                        stored_content = ""
 
-                conn.execute("""
-                    INSERT INTO memories (
-                        id, content, ciphertext, nonce, salt, category, tags,
-                        privacy, importance, memory_type, layer,
-                        source_session, source_agent, created_at, updated_at,
-                        last_accessed_at, access_count, consolidation_count,
-                        forgetting_score, strength, starred, pinned, metadata, encrypted, expires_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    entry_id, stored_content, ciphertext, nonce, salt,
-                    category, json.dumps(tags, ensure_ascii=False),
-                    privacy_str, importance_str, "text",
-                    layer_str, "", "",
-                    now, now, now,
-                    0, 0, 0.0, 1.0, starred, pinned,
-                    json.dumps(metadata, ensure_ascii=False), int(self.encrypted),
-                    expires_at
-                ))
-
-                if not self.encrypted:
                     conn.execute("""
-                        INSERT INTO memory_fts (rowid, content, category, tags)
-                        VALUES ((SELECT rowid FROM memories WHERE id = ?), ?, ?, ?)
-                    """, (entry_id, content, category, json.dumps(tags, ensure_ascii=False)))
+                        INSERT INTO memories (
+                            id, content, ciphertext, nonce, salt, category, tags,
+                            privacy, importance, memory_type, layer,
+                            source_session, source_agent, created_at, updated_at,
+                            last_accessed_at, access_count, consolidation_count,
+                            forgetting_score, strength, starred, pinned, metadata, encrypted, expires_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        entry_id, stored_content, ciphertext, nonce, salt,
+                        category, json.dumps(tags, ensure_ascii=False),
+                        privacy_str, importance_str, "text",
+                        layer_str, "", "",
+                        now, now, now,
+                        0, 0, 0.0, 1.0, starred, pinned,
+                        json.dumps(metadata, ensure_ascii=False), int(self.encrypted),
+                        expires_at
+                    ))
 
-                # v6.7.6 F20：与单条 add 同语义——向量写入位于本条
-                # SAVEPOINT 内、commit=False；失败随该 savepoint 回滚，
-                # 不产生「记忆已入库但向量永久缺失」的孤立条目。
-                self._store_embedding(entry_id, content, commit=False)
+                    if not self.encrypted:
+                        self._sync_fts(conn, entry_id, content, category, tags, mode="insert")
 
-                conn.execute("RELEASE SAVEPOINT batch_add_entry")
-                added_count += 1
-            except (sqlite3.OperationalError, sqlite3.IntegrityError,
-                    ValueError, SecurityError):
-                # F-fix-3：SecurityError（如 _seal_blob 加密失败）同样按
-                # 「该条回滚、其余保留」处理，不再让整批 batch_add 崩溃。
-                conn.execute("ROLLBACK TO SAVEPOINT batch_add_entry")
-                conn.execute("RELEASE SAVEPOINT batch_add_entry")
-                logger.warning("Batch entry failed and was rolled back", exc_info=True)
+                    self._store_embedding(entry_id, content, commit=False)
 
-        conn.commit()
+                    conn.execute("RELEASE SAVEPOINT batch_add_entry")
+                    added_count += 1
+                    chunk_added += 1
+                    added_ids.append(entry_id)
+                except (sqlite3.OperationalError, sqlite3.IntegrityError,
+                        ValueError, SecurityError):
+                    # F-fix-3：SecurityError（如 _seal_blob 加密失败）同样按
+                    # 「该条回滚、其余保留」处理，不再让整批 batch_add 崩溃。
+                    conn.execute("ROLLBACK TO SAVEPOINT batch_add_entry")
+                    conn.execute("RELEASE SAVEPOINT batch_add_entry")
+                    logger.warning("Batch entry failed and was rolled back", exc_info=True)
+
+            # O16：默认与分块两种模式均写白名单 "add" 审计（commit=False 与数据同事务）
+            self._add_audit(
+                "add", added_ids[-1] if added_ids else "", "batch_add", "",
+                "INTERNAL",
+                details={
+                    "operation": "batch_add",
+                    "chunk_added": chunk_added,
+                    "batch_added_total": added_count,
+                    "chunk_index": start_idx // step,
+                    "chunk_size": chunk_size,
+                    "encrypted": bool(self.encrypted),
+                },
+                commit=False,
+            )
+            conn.commit()
+
         return added_count
 
-    def find_similar(self, content: str, limit: int = 5, threshold: float = 0.3) -> List[MemoryEntry]:
+    def find_similar(self, content: str, limit: int = 5, threshold: float = 0.3,
+                     scan_limit: int = 1000) -> List[MemoryEntry]:
         """查找相似记忆（v5.1.3 新增）
 
         使用简单的 Jaccard 相似度匹配，在低配电脑上也能快速运行
@@ -8158,6 +8402,9 @@ class StorageEngine:
             content: 参考内容
             limit: 返回数量限制
             threshold: 相似度阈值（0-1）
+            scan_limit: v6.9.27 Y6 可选扫描上限（默认 1000，最新优先；
+                <=0 表示不限制扫描条数），避免全表拉取并逐条解密造成内存峰值。
+                返回契约（最多 limit 条按相似度降序）保持不变。
 
         Returns:
             相似记忆列表（按相似度降序）
@@ -8166,9 +8413,15 @@ class StorageEngine:
 
         conn = self._get_conn()
         # v5.6.6 P2：纳入加密条目（其 content 列为空），比较前在内存解密，明文不落盘
-        rows = conn.execute("""
+        sql = """
             SELECT * FROM memories WHERE category != 'trash'
-        """).fetchall()
+            ORDER BY created_at DESC, rowid DESC
+        """
+        params: tuple = ()
+        if scan_limit is not None and int(scan_limit) > 0:
+            sql += " LIMIT ?"
+            params = (int(scan_limit),)
+        rows = conn.execute(sql, params).fetchall()
 
         def jaccard_similarity(s1: str, s2: str) -> float:
             words1 = set(re.findall(r'\w+', s1.lower()))
@@ -8202,36 +8455,39 @@ class StorageEngine:
 
         stats = {}
 
-        row = conn.execute("SELECT COUNT(*) FROM memories WHERE category != 'trash'").fetchone()
-        stats["total"] = row[0] if row else 0
+        # Y6：合并重复全表扫描——原先 8 次对 memories 的非回收站标量聚合
+        # 合并为 1 次条件聚合扫描，返回 key 与数值口径完全保持不变。
+        agg = conn.execute("""
+            SELECT
+                SUM(CASE WHEN category != 'trash' THEN 1 ELSE 0 END) AS total,
+                SUM(CASE WHEN category = 'trash' THEN 1 ELSE 0 END) AS trash,
+                SUM(CASE WHEN starred = 1 AND category != 'trash' THEN 1 ELSE 0 END) AS starred,
+                SUM(CASE WHEN encrypted = 1 AND category != 'trash' THEN 1 ELSE 0 END) AS encrypted,
+                MIN(CASE WHEN category != 'trash' THEN created_at END) AS first_created,
+                MAX(CASE WHEN category != 'trash' THEN created_at END) AS last_created,
+                AVG(CASE WHEN category != 'trash' THEN access_count END) AS avg_access_count,
+                AVG(CASE WHEN category != 'trash' THEN strength END) AS avg_strength,
+                AVG(CASE WHEN category != 'trash' THEN forgetting_score END) AS avg_forgetting_score,
+                MAX(CASE WHEN category != 'trash' THEN access_count END) AS max_access_count,
+                MIN(CASE WHEN category != 'trash' THEN strength END) AS min_strength
+            FROM memories
+        """).fetchone()
 
-        row = conn.execute("SELECT COUNT(*) FROM memories WHERE category = 'trash'").fetchone()
-        stats["trash"] = row[0] if row else 0
-
-        row = conn.execute("SELECT COUNT(*) FROM memories WHERE starred = 1 AND category != 'trash'").fetchone()
-        stats["starred"] = row[0] if row else 0
-
-        row = conn.execute("SELECT COUNT(*) FROM memories WHERE encrypted = 1 AND category != 'trash'").fetchone()
-        stats["encrypted"] = row[0] if row else 0
-
-        row = conn.execute("SELECT MIN(created_at), MAX(created_at) FROM memories WHERE category != 'trash'").fetchone()
-        if row and row[0]:
-            stats["first_created"] = row[0]
-            stats["last_created"] = row[1]
+        stats["total"] = int(agg["total"] or 0) if agg else 0
+        stats["trash"] = int(agg["trash"] or 0) if agg else 0
+        stats["starred"] = int(agg["starred"] or 0) if agg else 0
+        stats["encrypted"] = int(agg["encrypted"] or 0) if agg else 0
+        if agg and agg["first_created"]:
+            stats["first_created"] = agg["first_created"]
+            stats["last_created"] = agg["last_created"]
         else:
             stats["first_created"] = None
             stats["last_created"] = None
-
-        row = conn.execute("SELECT AVG(access_count), AVG(strength), AVG(forgetting_score) FROM memories WHERE category != 'trash'").fetchone()
-        if row:
-            stats["avg_access_count"] = round(row[0], 2) if row[0] else 0
-            stats["avg_strength"] = round(row[1], 2) if row[1] else 0
-            stats["avg_forgetting_score"] = round(row[2], 2) if row[2] else 0
-
-        row = conn.execute("SELECT MAX(access_count), MIN(strength) FROM memories WHERE category != 'trash'").fetchone()
-        if row:
-            stats["max_access_count"] = row[0] if row[0] else 0
-            stats["min_strength"] = round(row[1], 2) if row[1] else 0
+        stats["avg_access_count"] = round(agg["avg_access_count"], 2) if agg and agg["avg_access_count"] else 0
+        stats["avg_strength"] = round(agg["avg_strength"], 2) if agg and agg["avg_strength"] else 0
+        stats["avg_forgetting_score"] = round(agg["avg_forgetting_score"], 2) if agg and agg["avg_forgetting_score"] else 0
+        stats["max_access_count"] = agg["max_access_count"] if agg and agg["max_access_count"] else 0
+        stats["min_strength"] = round(agg["min_strength"], 2) if agg and agg["min_strength"] else 0
 
         stats["by_category"] = {}
         rows = conn.execute("""
@@ -9490,6 +9746,7 @@ class StorageEngine:
         rows = conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]
 
+    @_with_rollback
     def restore_archived(self, archive_id: str,
                          actor: str = "system") -> Dict[str, Any]:
         """从归档恢复记忆（v5.4.6 新增）
@@ -9512,6 +9769,7 @@ class StorageEngine:
 
         now = time.time()
         original_id = row["original_id"]
+        restored_ids = {original_id} if original_id else set()
 
         # 恢复到 memories 表（如果原记录还在 trash 中则恢复，否则新建）
         existing = conn.execute(
@@ -9525,13 +9783,18 @@ class StorageEngine:
                 " WHERE id = ?",
                 (row["category"], now, original_id)
             )
-            # 重新加入 FTS
+            # 重新加入 FTS（先删 trash 旧项再插恢复值，避免同 rowid 重复行）
             if not self.encrypted:
-                conn.execute(
-                    "INSERT INTO memory_fts(rowid, content, category, tags)"
-                    " VALUES((SELECT rowid FROM memories WHERE id = ?), ?, ?, ?)",
-                    (original_id, row["content"], row["category"], row["tags"])
-                )
+                _old_fts = conn.execute(
+                    "SELECT rowid, content, category, tags FROM memories WHERE id = ?",
+                    (original_id,)).fetchone()
+                if _old_fts is not None and _old_fts[2] != row["category"]:
+                    self._sync_fts(conn, original_id, _old_fts[1],
+                                   row["category"], row["tags"],
+                                   mode="update", old_fts_row=_old_fts)
+                else:
+                    self._sync_fts(conn, original_id, row["content"],
+                                   row["category"], row["tags"], mode="insert")
         else:
             # 原记录已硬删除，新建
             # v6.7.6 F24：按归档记录的加密状态重建，不再固定 encrypted=0。
@@ -9546,6 +9809,7 @@ class StorageEngine:
                 # 绝不产出 encrypted=1 但无密文的不可解空记录。
                 enc = 0
             new_id = str(_uuid.uuid4())
+            restored_ids.add(new_id)
             mem_cols = [
                 "id", "content", "category", "tags", "privacy", "importance",
                 "memory_type", "layer", "encrypted", "access_count",
@@ -9576,10 +9840,10 @@ class StorageEngine:
 
         # 删除归档记录
         conn.execute("DELETE FROM archived_memories WHERE id = ?", (archive_id,))
-        # v6.5.7：写路径缓存失效
-        for _mid in archive_id:
-            if isinstance(_mid, str) and _mid:
-                self._memory_cache.invalidate(_mid)
+        # Y6 修复：原代码 `for _mid in archive_id` 按字符遍历字符串，真正失效的
+        # 是垃圾单字符 key；改为对 original_id 与新记录 id 精准失效缓存。
+        for _mid in restored_ids:
+            self._memory_cache.invalidate(_mid)
         conn.commit()
 
         return {"restored": True, "memory_id": original_id}
@@ -9752,6 +10016,7 @@ class StorageEngine:
             " FROM memory_embeddings me"
             " INNER JOIN memories m ON m.id = me.memory_id"
             " WHERE m.category != 'trash'"
+            " ORDER BY m.created_at DESC, me.rowid DESC"
             " LIMIT ?",
             (scan_limit,))
         chunk = []
@@ -9787,7 +10052,7 @@ class StorageEngine:
                 _dim_mismatch, len(vec))
         if not heap:
             return []
-        scored = [(mid, sc) for sc, mid in sorted(heap, key=lambda x: x[0], reverse=True)]
+        scored = [(mid, sc) for sc, mid in sorted(heap, key=lambda x: (-x[0], x[1]))]
 
         results = []
         for mem_id, score in scored:
@@ -9906,7 +10171,9 @@ class StorageEngine:
                      category: Optional[str] = None,
                      layer: Optional[MemoryLayer] = None,
                      limit: int = 20,
-                     threshold: float = 0.3) -> List[Dict[str, Any]]:
+                     threshold: float = 0.3,
+                     candidate_limit: Optional[int] = None,
+                     offset: int = 0) -> List[Dict[str, Any]]:
         """模糊搜索记忆（v5.2.0 新增，v5.4.7 加入 SequenceMatcher 近似匹配）
 
         结合全文搜索、SequenceMatcher 近似匹配和词重叠计算，
@@ -9925,6 +10192,7 @@ class StorageEngine:
         from difflib import SequenceMatcher
 
         # v5.5.6 fix: 防御 None / 非字符串 / 空查询
+        self._last_fuzzy_meta = {}
         if query is None:
             return []
         if not isinstance(query, str):
@@ -9935,61 +10203,78 @@ class StorageEngine:
         conn = self._get_conn()
         query_lower = query.lower()
 
+        # R2：候选预算默认提高到 50000（可用 candidate_limit 参数或环境变量
+        # MINDFORGE_FUZZY_CANDIDATE_LIMIT 覆盖；candidate_limit<=0 表示不限），
+        # 并支持 offset 分页；截断元信息写入 self._last_fuzzy_meta 供 query.py
+        # 读取并透传到 RecallResult。候选排序默认新记忆优先（created_at DESC）。
+        if candidate_limit is None:
+            try:
+                candidate_limit = int(os.environ.get(
+                    "MINDFORGE_FUZZY_CANDIDATE_LIMIT", "50000"))
+            except (TypeError, ValueError):
+                candidate_limit = 50000
+        candidate_limit = int(candidate_limit)
+        safe_offset = max(0, int(offset))
+
         base_query = "SELECT * FROM memories WHERE category != 'trash'"
+        count_query = "SELECT COUNT(*) FROM memories WHERE category != 'trash'"
         params = []
 
         if category:
             base_query += " AND category = ?"
+            count_query += " AND category = ?"
             params.append(category)
         if layer:
             base_query += " AND layer = ?"
+            count_query += " AND layer = ?"
             params.append(layer.value)
 
-        # v5.6.5 P2 #11：不再 fetchall 全表后一次性反序列化为 entries 列表
-        # （万条以上时整行+全文同时驻留内存）。改为游标惰性生成，逐条
-        # 反序列化并打分，仅保留过阈值结果，峰值内存与单行相当。
-        #
-        # v6.4.1 候选集 SQL 预筛：Python 逐条反序列化+打分在万条级的纯
-        # 开销约 50μs/条（百万字实测 8000 条 ≈ 400ms 白税）。此处在 SQLite
-        # 层收窄候选。等价性论证：
-        #   路1 子串（content/category/tags LIKE %q%）——精确等价
-        #   路2 content 近似（n < 4×len(q)，数学上唯一可能 ratio>0.4）
-        #     ——精确等价（见下方数学剪枝注释）
-        #   路3 词重叠（整词相等）与路2 tag 拼写容错（tag ratio>0.5 且无子
-        #     串）——词重叠归还 FTS5 路；tag 容错保真：ratio>0.5 必然与
-        #     query 共享字符，故「tags 与 query 共享任一字符」的条目全部
-        #     进候选（逐字 LIKE 全表 C 速度 ~2ms/字，限 query ≤ 16 字防
-        #     极端开销）。钉测：test_v563_perf_fixes.py::test_tag_fuzzy_match_kept。
-        # SQL 全表 LIKE 是 C 速度（万条 ~几 ms）。
-        conds = [
-            "content LIKE ?", "category LIKE ?", "tags LIKE ?",
-            "LENGTH(COALESCE(content, '')) < ?",
-        ]
-        params_or = [f"%{query_lower}%"] * 3 + [max(4 * len(query_lower), 8)]
-        if len(query_lower) <= 16:
-            # 只对中文字符逐字 LIKE：英文字母（26 个）遍布 tags（如 'n' in
-            # 'bench'），逐字条件会把候选集炸回全库（万条级实测 A 类 query
-            # p50 回到 218ms 的教训）。中文 3000 常用字分布稀疏，不撞车；
-            # 英文 tag 拼写容错由 FTS5 token 路（query.py 路3）覆盖。
-            for _ch in set(query_lower):
-                if "\u4e00" <= _ch <= "\u9fff":
-                    conds.append("tags LIKE ?")
-                    params_or.append(f"%{_ch}%")
-        cand_query = base_query + " AND (" + " OR ".join(conds) + ")"
+        cand_query = base_query
+        query_params = list(params)
+        if not self.encrypted:
+            # 非加密库：content 有明文，保留 C 速度 SQL 预筛收窄候选集。
+            # 加密库 content 恒为空串——旧的 `content LIKE ?` / `LENGTH(content)<...`
+            # 预筛对密文无意义（只有 LENGTH('') < N 恒真误导），故加密库直接
+            # 走解密后在内存打分的候选扫描，不再套空 content 预筛。
+            conds = [
+                "content LIKE ?", "category LIKE ?", "tags LIKE ?",
+                "LENGTH(COALESCE(content, '')) < ?",
+            ]
+            params_or = [f"%{query_lower}%"] * 3 + [max(4 * len(query_lower), 8)]
+            if len(query_lower) <= 16:
+                for _ch in set(query_lower):
+                    if "\u4e00" <= _ch <= "\u9fff":
+                        conds.append("tags LIKE ?")
+                        params_or.append(f"%{_ch}%")
+            cand_query += " AND (" + " OR ".join(conds) + ")"
+            query_params.extend(params_or)
 
-        # v6.4.8: 候选集预算。短条目库 + 16 字级中文查询会让候选
-        # ≈ 全库（30k 实测 1642ms）；超预算只发生在无区分度查询，
-        # 平分数下截断不改 top-K。排序：精确子串命中（LIKE，最强
-        # fuzzy 信号）排最前，短文本兜底路按 rowid 截断。
-        _FUZZY_CAND_CAP = 2000
-        cand_query += (
-            " ORDER BY (CASE WHEN content LIKE ? THEN 0 ELSE 1 END), rowid"
-            f" LIMIT {_FUZZY_CAND_CAP}")
-        params_or.append(f"%{query_lower}%")
+        total_cand = int(conn.execute(count_query, params).fetchone()[0])
+        # 新记忆优先；非加密库精确子串命中排最前，其余按 created_at DESC
+        if self.encrypted:
+            cand_query += " ORDER BY created_at DESC, rowid DESC"
+        else:
+            cand_query += (
+                " ORDER BY (CASE WHEN content LIKE ? THEN 0 ELSE 1 END), "
+                "created_at DESC, rowid DESC")
+            query_params.append(f"%{query_lower}%")
+        if candidate_limit > 0:
+            cand_query += " LIMIT ? OFFSET ?"
+            query_params.extend([candidate_limit, safe_offset])
+        else:
+            cand_query += " OFFSET ?"
+            query_params.append(safe_offset)
+
+        cur = conn.execute(cand_query, query_params)
+        scanned_holder = {"n": 0}
 
         def _entry_iter():
-            for _r in conn.execute(cand_query, params + params_or):
-                yield self._row_to_entry(_r)
+            try:
+                for _r in cur:
+                    scanned_holder["n"] += 1
+                    yield self._row_to_entry(_r)
+            finally:
+                cur.close()
         entries = _entry_iter()
 
         # v5.6.3 性能修复：difflib.SequenceMatcher 对每条记忆的完整内容做序列
@@ -10094,7 +10379,26 @@ class StorageEngine:
                     "highlights": highlights
                 })
 
-        scored.sort(key=lambda x: x["score"], reverse=True)
+        scanned_n = scanned_holder["n"]
+        end_pos = safe_offset + scanned_n
+        truncated = end_pos < total_cand
+        self._last_fuzzy_meta = {
+            "total_candidates": total_cand,
+            "candidates_scanned": scanned_n,
+            "candidate_limit": candidate_limit,
+            "candidate_offset": safe_offset,
+            "candidate_truncated": truncated,
+            "candidate_coverage": (round(scanned_n / total_cand, 6)
+                                   if total_cand > 0 else 1.0),
+            "encrypted_scan": bool(self.encrypted),
+        }
+        if truncated:
+            logger.warning(
+                "fuzzy_search 候选预算截断：候选总数 %d，本次扫描 offset=%d 起 %d 条；"
+                "可增大 candidate_limit 或分页 offset 提升覆盖",
+                total_cand, safe_offset, scanned_n)
+
+        scored.sort(key=lambda x: (-x["score"], x["entry"].id))
         return scored[:limit]
 
     def search_encrypted_fallback(self,
@@ -10443,7 +10747,7 @@ class StorageEngine:
 
         # v5.5.6 fix: 与 add() 一致，先消毒再比较（否则 <b>bold</b> 无法匹配存储的 bold text）
         content = self._strip_control(content)
-        content = _sanitize_html(content)
+        content = _sanitize_html(content, max_len=MAX_CONTENT_LEN)
 
         from difflib import SequenceMatcher
         import re
@@ -12387,17 +12691,19 @@ class StorageEngine:
 
     def restore_backup(self, backup_path: str,
                        create_backup_before: bool = True) -> Dict[str, Any]:
-        """从备份恢复数据库（v5.2.0 新增）
+        """从备份原子恢复数据库（v5.2.0 新增；v6.9.27 R7 重写为安全原子流程）
 
-        Args:
-            backup_path: 备份文件路径
-            create_backup_before: 恢复前是否先备份当前数据库
-
-        Returns:
-            {success, restored_from, backup_created, error}
+        流程：
+          1. 先在独立只读连接校验备份文件本身 `PRAGMA integrity_check`；
+          2. 用在线备份 API 把当前库快照到独立恢复前快照文件（独立于
+             `backup_created` 对外备份路径，任何失败均可精确回滚）；若
+             `create_backup_before=True` 同时执行对外备份，失败则中止恢复；
+          3. 将备份内容经 SQLite backup API 写入同目录 `.tmp` 文件并校验
+             `integrity_check`（不直接覆盖活库文件）；
+          4. 关闭相关连接，清理目标库残留 `-wal`/`-shm`，`os.replace` 原子替换；
+          5. 重开连接执行 `PRAGMA wal_checkpoint(TRUNCATE)` 与 `integrity_check`
+             复验；复验失败自动用恢复前快照原子回滚，保证原库不被损坏。
         """
-        import shutil
-        # v5.4.8 安全修复：路径遍历防护
         backup_path = _safe_path(backup_path, allowed_exts={".db"})
         backup_file = Path(backup_path)
         if not backup_file.exists():
@@ -12409,58 +12715,119 @@ class StorageEngine:
             "backup_created": None,
         }
 
-        pre_backup_path = None
+        import shutil
+        import uuid as _uuid
+        db_file = Path(self.db_path)
+        suffix_tag = _uuid.uuid4().hex[:12]
+        pre_snapshot = db_file.with_name(f".{db_file.name}.pre-restore-{suffix_tag}.db")
+        stage_tmp = db_file.with_name(f".{db_file.name}.restore-{suffix_tag}.tmp")
+        replaced = False
+
+        def _wal_files(p: Path):
+            return [Path(str(p) + "-wal"), Path(str(p) + "-shm")]
+
+        def _integrity_ok(path: Path) -> tuple:
+            c = sqlite3.connect(str(path))
+            try:
+                row = c.execute("PRAGMA integrity_check").fetchone()
+                return (row is not None and str(row[0]).lower() == "ok",
+                        str(row[0]) if row else "无结果")
+            finally:
+                c.close()
+
         try:
+            # 1. 备份文件自身完整性预检（未通过绝不触碰现库）
+            ok_src, msg_src = _integrity_ok(backup_file)
+            if not ok_src:
+                result["error"] = f"备份文件完整性校验失败: {msg_src}"
+                return result
+
+            # 2. 现库在线备份到独立路径（SQLite backup API 保证 WAL 一致性）
+            snap_conn = self._get_conn()
+            dst_snap = sqlite3.connect(str(pre_snapshot))
+            try:
+                snap_conn.backup(dst_snap, pages=-1, sleep=0.0)
+            finally:
+                dst_snap.close()
+            ok_snap, msg_snap = _integrity_ok(pre_snapshot)
+            if not ok_snap:
+                result["error"] = f"恢复前现库快照完整性校验失败: {msg_snap}"
+                return result
+
             if create_backup_before:
                 pre_backup = self.create_backup()
-                if pre_backup["success"]:
-                    result["backup_created"] = pre_backup["path"]
-                    pre_backup_path = pre_backup["path"]
+                if not pre_backup.get("success"):
+                    result["error"] = (
+                        f"恢复前对外备份失败，已中止恢复: {pre_backup.get('error', '')}")
+                    return result
+                result["backup_created"] = pre_backup.get("path")
 
+            # 3. 备份内容写入同目录 .tmp（合并备份可能携带的 WAL），校验通过后再替换
+            src_bak = sqlite3.connect(f"file:{str(backup_file).replace(os.sep, '/')}?mode=ro", uri=True)
+            dst_tmp = sqlite3.connect(str(stage_tmp))
+            try:
+                src_bak.backup(dst_tmp, pages=-1, sleep=0.0)
+            finally:
+                dst_tmp.close()
+                src_bak.close()
+            ok_tmp, msg_tmp = _integrity_ok(stage_tmp)
+            if not ok_tmp:
+                result["error"] = f"暂存恢复库完整性校验失败，原库未改动: {msg_tmp}"
+                return result
+
+            # 4. 关闭连接、清理残留 -wal/-shm、原子替换
             self._close_conns()
+            for wf in _wal_files(db_file):
+                wf.unlink(missing_ok=True)
+            os.replace(str(stage_tmp), str(db_file))
+            replaced = True
+            self._is_new_db = False
 
-            shutil.copy2(str(backup_file), str(self.db_path))
+            # 5. 重开连接 checkpoint + 完整性复验
+            conn_now = self._get_conn()
+            conn_now.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            conn_now.commit()
+            row = conn_now.execute("PRAGMA integrity_check").fetchone()
+            if row is None or str(row[0]).lower() != "ok":
+                raise sqlite3.DatabaseError(
+                    f"恢复后完整性复验失败: {row[0] if row else '无结果'}")
 
             self._init_db()
-
-            # PRAGMA integrity_check 校验（v5.2.7 新增：确保恢复的数据库结构完整）
-            conn_now = self._get_conn()
-            try:
-                cur = conn_now.execute("PRAGMA integrity_check")
-                integrity_row = cur.fetchone()
-                cur.close()
-            except sqlite3.DatabaseError as ie:
-                result["error"] = f"数据库完整性校验异常: {ie}"
-                # 校验异常时尝试回滚到恢复前的备份
-                if pre_backup_path:
-                    try:
-                        self._close_conns()
-                        shutil.copy2(pre_backup_path, str(self.db_path))
-                        self._init_db()
-                    except (OSError, IOError) as _restore_err:
-                        logger.error("恢复失败后回滚到备份 %s 失败: %s",
-                                     pre_backup_path, _restore_err)
-                return result
-
-            if integrity_row is None or str(integrity_row[0]).lower() != "ok":
-                integrity_msg = integrity_row[0] if integrity_row else "无结果"
-                result["error"] = f"数据库完整性校验失败: {integrity_msg}"
-                # 完整性校验失败时尝试回滚到恢复前的备份
-                if pre_backup_path:
-                    try:
-                        self._close_conns()
-                        shutil.copy2(pre_backup_path, str(self.db_path))
-                        self._init_db()
-                    except (OSError, IOError) as _restore_err:
-                        logger.error("恢复失败后回滚到备份 %s 失败: %s",
-                                     pre_backup_path, _restore_err)
-                return result
-
+            self._memory_cache.clear()
             result["success"] = True
-        except (OSError, IOError) as e:
+            return result
+        except Exception as e:
             result["error"] = str(e)
-
-        return result
+            if replaced:
+                # 替换后复验失败：用恢复前快照原子回滚
+                logger.error("restore_backup 替换后校验失败，尝试回滚到 %s: %s",
+                             pre_snapshot, e)
+                try:
+                    self._close_conns()
+                    for wf in _wal_files(db_file):
+                        wf.unlink(missing_ok=True)
+                    rollback_tmp = db_file.with_name(
+                        f".{db_file.name}.rollback-{suffix_tag}.tmp")
+                    shutil.copy2(str(pre_snapshot), str(rollback_tmp))
+                    os.replace(str(rollback_tmp), str(db_file))
+                    for wf in _wal_files(db_file):
+                        wf.unlink(missing_ok=True)
+                    self._init_db()
+                    result["error"] = f"{e}（已自动回滚到恢复前数据库）"
+                except Exception as _rb_err:
+                    result["error"] = (
+                        f"{e}；自动回滚异常: {_rb_err}，请手动使用备份 "
+                        f"{result.get('backup_created') or pre_snapshot} 恢复")
+                    logger.error("restore_backup 自动回滚失败: %s", _rb_err)
+            return result
+        finally:
+            for p in (stage_tmp, pre_snapshot):
+                try:
+                    Path(p).unlink(missing_ok=True)
+                    for wf in _wal_files(Path(p)):
+                        wf.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def delete_old_backups(self, backup_dir: str = "./data/backups",
                            keep_count: int = 10) -> int:
@@ -13314,6 +13681,7 @@ class StorageEngine:
 
     # ===== v5.2.4 新增方法 =====
 
+    @_with_rollback
     def add_note(self, memory_id: str, content: str, author: str = "",
                  tags: Optional[List[str]] = None) -> Dict[str, Any]:
         """添加记忆笔记/批注（v5.2.4 新增）"""
@@ -13328,7 +13696,7 @@ class StorageEngine:
         conn.execute("""
             INSERT INTO memory_notes (id, memory_id, content, author, tags, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (note_id, memory_id, content, author,
+        """, (note_id, memory_id, self._encrypt_text_field(content), author,
               json.dumps(tags or [], ensure_ascii=False), now, now))
         conn.commit()
         self._add_audit("add_note", memory_id, author, "", "INTERNAL")
@@ -13346,7 +13714,7 @@ class StorageEngine:
             results.append({
                 "id": row["id"],
                 "memory_id": row["memory_id"],
-                "content": row["content"],
+                "content": self._decrypt_text_field(row["content"]),
                 "author": row["author"],
                 "tags": self._safe_json_loads(row["tags"], []),
                 "created_at": row["created_at"],
@@ -13354,6 +13722,7 @@ class StorageEngine:
             })
         return results
 
+    @_with_rollback
     def delete_note(self, note_id: str) -> Dict[str, Any]:
         """删除笔记（v5.2.4 新增）"""
         conn = self._get_conn()
@@ -13365,6 +13734,7 @@ class StorageEngine:
         self._add_audit("delete_note", row["memory_id"], "", "", "INTERNAL")
         return {"success": True, "note_id": note_id}
 
+    @_with_rollback
     def add_template(self, name: str, content_template: str, category: str = "general",
                      tags: Optional[List[str]] = None, importance: str = "MEDIUM",
                      layer: str = "short_term", description: str = "") -> Dict[str, Any]:
@@ -13446,6 +13816,7 @@ class StorageEngine:
 
         return {"success": True, "memory_id": entry.id, "template_name": row["name"], "content": content}
 
+    @_with_rollback
     def delete_template(self, template_id: str) -> Dict[str, Any]:
         """删除模板（v5.2.4 新增）"""
         conn = self._get_conn()
@@ -13577,6 +13948,7 @@ class StorageEngine:
                         audit_details)
         return {"success": True, "updated": updated, "errors": errors, "total": len(memory_ids)}
 
+    @_with_rollback
     def create_review_schedule(self, memory_id: str, interval_days: float = 1.0,
                                actor: str = "") -> Dict[str, Any]:
         """创建复习计划（v5.2.4 新增）"""
@@ -13684,6 +14056,7 @@ class StorageEngine:
 
     # ===== 记忆关联（v5.2.5 新增）=====
 
+    @_with_rollback
     def link_memories(self, source_id: str, target_id: str,
                       link_type: str = "related", note: str = "") -> Dict[str, Any]:
         """创建记忆关联（双向）"""
@@ -13747,6 +14120,7 @@ class StorageEngine:
             })
         return results
 
+    @_with_rollback
     def unlink_memories(self, link_id: str) -> bool:
         """删除记忆关联"""
         conn = self._get_conn()
@@ -13841,8 +14215,10 @@ class StorageEngine:
                 " from_preview, to_preview, reason, category, actor, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (evo_id, memory_id, int(from_version or 0), int(to_version or 0),
-                 _preview(from_preview), _preview(to_preview),
-                 _preview(reason, 500), _preview(category, 100),
+                 self._encrypt_text_field(_preview(from_preview)),
+                 self._encrypt_text_field(_preview(to_preview)),
+                 self._encrypt_text_field(_preview(reason, 500)),
+                 _preview(category, 100),
                  _preview(actor, 100), now))
             conn.commit()
             return {"success": True, "evolution_id": evo_id, "memory_id": memory_id,
@@ -13889,6 +14265,14 @@ class StorageEngine:
         if not row:
             return {"success": False, "error": "记忆不存在"}
         old_content = row[1] or ""
+        if self.encrypted and not old_content:
+            # 加密库 content 列为空：从密文解密出真实旧内容作为演变前预览
+            try:
+                _e = self.get_memory(memory_id)
+                if _e is not None:
+                    old_content = self.decrypt_content(_e) or ""
+            except Exception:
+                pass
         old_category = row[2] or ""
         # v6.7.3 清理：old_importance/old_tags 死变量——演变快照
         # （memory_evolutions）只记录 content/category 维度，
@@ -13958,9 +14342,9 @@ class StorageEngine:
                 "memory_id": memory_id,
                 "from_version": r[1],
                 "to_version": r[2],
-                "from_preview": r[3],
-                "to_preview": r[4],
-                "reason": r[5],
+                "from_preview": self._decrypt_text_field(r[3]),
+                "to_preview": self._decrypt_text_field(r[4]),
+                "reason": self._decrypt_text_field(r[5]),
                 "category": r[6],
                 "actor": r[7],
                 "created_at": r[8],
@@ -13979,7 +14363,11 @@ class StorageEngine:
             total = len(rows)
             for mid, reason in rows:
                 mem_ids.add(mid)
-                key = (reason or "")[:50] or "(无原因)"
+                try:
+                    plain_reason = self._decrypt_text_field(reason or "")
+                except Exception:
+                    plain_reason = "(解密失败)"
+                key = (plain_reason or "")[:50] or "(无原因)"
                 reasons[key] = reasons.get(key, 0) + 1
         except Exception:
             pass

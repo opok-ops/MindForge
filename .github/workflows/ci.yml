@@ -11,6 +11,47 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    # v6.9.27（O17）：真实落地 Ruff lint 门禁（此前 v6.9.21 配置与依赖已入仓，
+    # 但 workflow 遗漏了执行步骤）。选择器在 pyproject.toml [tool.ruff.lint]，
+    # 无 per-file-ignores 豁免。
+    name: lint (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff (pinned)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Ruff check
+        run: ruff check mindforge tests scripts
+
+      - name: Dockerfile static guard
+        run: |
+          python -c "
+          from pathlib import Path
+          text = Path('Dockerfile').read_text(encoding='utf-8')
+          lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith('#')]
+          joined = '\n'.join(lines)
+          user_lines = [ln for ln in lines if ln.startswith('USER ')]
+          assert user_lines, 'Dockerfile must declare a non-root USER'
+          user_val = user_lines[-1].split(None, 1)[1].strip().split(':')[0]
+          assert user_val not in ('root', '0'), f'USER must not be root: {user_val}'
+          assert any(ln.startswith('VOLUME ') for ln in lines), 'Dockerfile must declare VOLUME'
+          assert any(ln.startswith('HEALTHCHECK') for ln in lines), 'Dockerfile must declare HEALTHCHECK'
+          run_installs = [ln for ln in lines if 'pip install' in ln]
+          assert run_installs, 'Dockerfile must install a package'
+          assert not any('mindforge-memory>=' in ln or 'mindforge-memory>' in ln or ':latest' in ln for ln in run_installs), 'Dockerfile must not use floating package install'
+          "
+
   test:
     # v6.7.6：显式 job 名，保留既有 4 个 ubuntu 腿的 check 名（test (3.10) 等）。
     # 原因：GitHub 默认把「所有矩阵维度」拼进 job 名——os 变成基础维度后，
@@ -77,13 +118,27 @@ jobs:
       - name: Run tests
         run: |
           # F11：覆盖率口径从 core/modules 扩到整个 mindforge 包（含 CLI/MCP/API）。
-          # Q4 保守基线先设 0；TODO: CI 实测总覆盖率后收紧为向上取整整数。
+          # v6.9.27（O17）：取消 --cov-fail-under=0。本机 Windows 全量实测总覆盖率
+          # 63.27%（21800/34458 语句），保守设为 55（留跨 Python 版本/Linux 平台余量）；
+          # encryption.py 本机实测行覆盖率 88.13%（Linux 无 icacls 分支略低），单独门禁不低于 60。
           python -m pytest tests/ -v --tb=short \
             --cov=mindforge \
             --cov-report=term-missing \
             --cov-report=html:htmlcov \
             --cov-report=json:coverage.json \
-            --cov-fail-under=0
+            --cov-fail-under=55
+
+      - name: Encryption coverage gate
+        run: |
+          python -c "
+          import json
+          data = json.load(open('coverage.json', encoding='utf-8'))
+          matches = [v for k, v in data['files'].items() if k.replace(chr(92), '/').endswith('mindforge/core/encryption.py')]
+          assert len(matches) == 1, 'encryption.py not found in coverage.json'
+          pct = matches[0]['summary']['percent_covered']
+          print('encryption.py line coverage: %.2f%% (gate >= 60%%)' % pct)
+          assert pct >= 60.0, 'encryption.py coverage %.2f%% < 60%%' % pct
+          "
 
       - name: Upload coverage report
         if: always()
@@ -277,5 +332,6 @@ jobs:
 
       - name: Type check (converged scope)
         # F17/Q1：取消 job 级与命令尾双重放行；mypy.ini 固定到已收敛模块，
-        # 注入类型错误即失败。TODO: 随模块收敛逐步扩大 files。
+        # 注入类型错误即失败。v6.9.27（O17）：scope 扩至 5 个核心边界模块
+        # （types/encryption/filelock/lang/version）。TODO: 继续扩大 files。
         run: mypy --config-file mypy.ini

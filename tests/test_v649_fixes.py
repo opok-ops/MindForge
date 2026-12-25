@@ -11,8 +11,9 @@ import shutil
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
-sys.path.insert(0, "/home/z/my-project/MindForge")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mindforge.core.indexer import IndexEngine
 from mindforge.core.mindforge import MindForge
@@ -118,8 +119,8 @@ class TestVersionBump(unittest.TestCase):
     """版本钉值（每版随发版一并 bump，v6.4.5 教训）。"""
 
     def test_version_is_649(self):
-        self.assertEqual(__version__, "6.9.26")
-        self.assertEqual(VERSION_INFO, (6, 9, 26))
+        self.assertEqual(__version__, "6.9.27")
+        self.assertEqual(VERSION_INFO, (6, 9, 27))
 
 
 if __name__ == "__main__":

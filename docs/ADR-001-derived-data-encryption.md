@@ -33,6 +33,14 @@
 3. **开关**：`MINDFORGE_ENCRYPT_DERIVED=1/true/yes/on` 或门面构造参数
    `encrypt_derived=True`，默认 `False`。仅 `encrypted=True` 且加密引擎就绪
    时生效；明文库强制不生效（fail-safe）。存量库默认关闭、不被改写。
+   - **v6.9.27 边界同步注记（仅同步范围口径）**：本开关的作用域仍严格限定为
+     **向量 embedding（v2 `MFv2` blob）**，不加密 KG 实体/描述、审计 `details`、
+     `valid_from/valid_to` 或时间字段。v6.9.27 另在加密库中默认加密
+     `memory_evolutions.from_preview`/`to_preview`/`reason` 与
+     `memory_notes.content`（`"MFENC1:" + JSON(EncryptedBlob.to_dict())`
+     前缀格式，透明解密、兼容历史明文行，`rekey` 一并重加密）；该 `MFENC1`
+     文本列保护独立于本开关、不受本开关关闭影响。最新完整边界表见
+     [SECURITY.md](../SECURITY.md#静态加密边界encryption-at-rest-boundary)。
 4. **持久化**：开关状态写入 `mindforge_meta(key='encrypt_derived')`（由
    `0002_v676.up.sql` 建表）；关闭开关后旧 v2 blob 仍按魔数可读（Q7）。
 5. **rekey fail-closed**：只要开关为 1、meta 为 1 或库中存在任一 v2 blob，

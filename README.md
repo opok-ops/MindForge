@@ -4,9 +4,9 @@
 
 **Lifelong memory for AI agents, in one local file.** Close your agent tonight — tomorrow it still knows your name, your preferences, your project. Encrypted at rest, millisecond recall, no cloud account.
 
-**Hard numbers, not download counts:** 2,048 tests · 100k entries (~10M chars) search p50 **3.0 ms** · one **98 MB** SQLite file. All reproducible — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+**Hard numbers, not download counts:** 2,145 tests · 100k entries (~10M chars) search p50 **3.0 ms** (resident process, indexes already hydrated) · one **98 MB** SQLite file (~700 MB TF-IDF process memory at 100k). Reproducible scripts and protocols — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.9.26: no team, no funding, 2,048 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.9.27: no team, no funding, 2,145 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 
@@ -16,7 +16,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.26-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.27-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -94,7 +94,7 @@ Key design decisions:
 - **Local-first.** No cloud dependency. Storage runs on SQLite + FTS5 with WAL, a single file that moves with you.
 - **Structured memory.** Four tiers (sensory, short-term, long-term, permanent) with promotion and decay driven by the Ebbinghaus forgetting curve.
 - **Retrieval quality.** Six complementary retrieval paths fused into one ranked result, instead of a single vector index.
-- **Encryption by default.** AES-256-GCM at rest with scrypt as the default KDF (PBKDF2 retained for historical compatibility); encrypted backups you can export and trust. Exact scope: *content* is encrypted — derived indexes (vectors, knowledge-graph entities, audit details) stay plaintext unless `MINDFORGE_ENCRYPT_DERIVED` is enabled; see SECURITY.md.
+- **Encryption by default.** AES-256-GCM at rest with scrypt as the default KDF (PBKDF2 retained for historical compatibility). Exact scope: memory *content* is encrypted. Derived indexes are **not** covered by `MINDFORGE_ENCRYPT_DERIVED` in general — that switch encrypts **only vector embeddings** (v2 `MFv2` blob); knowledge-graph entities, audit details, and timestamps stay plaintext. Since v6.9.27, two derived text columns in encrypted stores are encrypted by default (`memory_evolutions.from_preview`/`to_preview`/`reason` and `memory_notes.content`, stored with an `"MFENC1:"` prefix and transparently decrypted on read, compatible with legacy plaintext rows). Full boundary: [SECURITY.md](SECURITY.md) and [ADR-001](docs/ADR-001-derived-data-encryption.md).
 - **Open interfaces.** MCP server (90 tools), Python SDK, CLI with shell completion, and a REST API for non-Python consumers.
 
 ## Quick Start
@@ -116,6 +116,8 @@ pip install -e ".[embedding]"  # + vector path → full 6-way hybrid retrieval
 ```
 
 > Without the `embedding` extra, MindForge runs in zero-dependency mode — fully functional, but paraphrased queries may go unrecalled (no semantic path). With it, a small sentence-transformers model downloads on first vector search.
+
+> **Default DB paths differ by interface:** CLI and MCP default to `~/.MindForge/data/store/memory.db` (see `mindforge/core/paths.py`), while the Python SDK (`MemoryConfig`) defaults to `./data/memory.db` relative to the current working directory. Pass `--db-path` (CLI/MCP) or `db_path=` (Python) explicitly when different interfaces must share one store.
 
 ```python
 from mindforge import MindForge
@@ -165,12 +167,17 @@ MindForge-bench run --dataset locomo --data locomo10.json \
 - **Ten-million-character library, millisecond-class across all query types (v6.4.9)**: pathological 218→**0.4ms** (−99.8%), mixed 143→**3.0ms** (−98%), rare 6.8ms, combined 17.8ms (100k full-pipeline, clean environment). The last bottleneck — FTS5 high-frequency-phrase bm25 scoring — is now pruned query-side via trigram-df pre-check (df upper bound = min trigram df, pruned at 5% corpus size, symmetric to the TF-IDF max_df design; df served from an in-process cache — fts5vocab is a streaming virtual table, per-term probes scan it fully).
 - **Index-blindness fix (v6.4.8)**: TF-IDF vocabulary was locked to the first 5 documents since v6.4.6 — incremental adds indexed as empty vectors (TF-IDF effectively half-dead; previous numbers carried by FTS5/fuzzy). Fixed with incremental vocabulary growth; all pipeline numbers above are now *true full-pipeline* measurements.
 - Retrieval quality (fixed-seed, `benchmarks/quality_bench.py`, 2k entries): needle Recall@1 = 1.0, MRR = 1.0, topic Recall@1 = 1.0, noise false-recall = 0.
-- **LoCoMo full-suite, LLM-judged (v6.6.0, 2026-11-13)**: 1,986 questions across all 10 conversations — **51.5% accuracy (≥9/10 judge score)**, 2.13× over the 24.2% pre-assembly baseline; cross-validated by two independent judges (DeepSeek 51.5% / Kimi K3.1 52.72%, Δ1.2pt); excluding the adversarial "should-refuse" bucket, **43.05%** (663/1540). Per-bucket: adversarial 93.9%, single-hop 57.8%, multi-hop 25.2%, temporal 9.6%, open-domain 10.4% — temporal evidence recall and two-hop chain retrieval are the named v6.6 targets. Data: `benchmarks/results/`, judge pipeline in `benchmarks/`.
-- LongMemEval — interface ready, not yet run (requires external LLM API key).
-- TF-IDF degraded mode process memory at 100k: ~700 MB. Index LRU cap: 100,000 docs (`MINDFORGE_INDEX_MAX_DOCS`). These are local single-machine bounds: no horizontal scaling path exists, and >100k entries / >700 MB must be evaluated separately.
+- **LoCoMo full-suite, LLM-judged (v6.6.0, 2026-11-13)**: 1,986 questions across all 10 conversations — **51.5% accuracy (≥9/10 judge score)** [^locomo-ladder], 2.13× over the 24.2% pre-assembly baseline; cross-validated by two independent judges (DeepSeek 51.5% / Kimi K3.1 52.72%, Δ1.2pt); excluding the adversarial "should-refuse" bucket, **43.05%** (663/1540). Per-bucket: adversarial 93.9%, single-hop 57.8%, multi-hop 25.2%, temporal 9.6%, open-domain 10.4% — temporal evidence recall and two-hop chain retrieval are the named v6.6 targets. Scripts remain in `benchmarks/`; raw result files (`benchmarks/results/`) are **no longer committed on main since v6.9.21** (only `.gitkeep` is tracked) — check out historical tags (e.g. `git checkout v6.9.14 -- benchmarks/results/` or `git show <tag>:benchmarks/results/<file>`) to inspect archived per-question JSONL.
+- **Latest LoCoMo judged score vs best differential score**: the latest full independent rerun is **75.78% (1,505/1,986, judge-v3)** (recorded at v6.9.11 and replay-aligned in the v6.9.14 evaluation review; `refuse-retry` 折算 **77.14%** is an *extrapolation* from retrying a 101-question refusal pool where 27 were rescued, **not** a full-suite judged score). **75.83% (1,506/1,986)** is the **v6.8.8 differential-protocol best** (128 gated questions regenerated on top of frozen predictions), not a fresh end-to-end rerun. LongMemEval — interface ready, **not yet run** (requires external LLM API key).
+- **Latency measurement conditions**: the 3.0 ms p50 above was measured in a **resident process with the in-memory indexes already hydrated** (steady-state queries, not cold process startup). At 100k entries, TF-IDF degraded-mode process memory is **~700 MB** (roughly **7×** the 98 MB SQLite file). Index LRU cap: 100,000 docs (`MINDFORGE_INDEX_MAX_DOCS`). These are local single-machine bounds: no horizontal scaling path exists, and >100k entries / >700 MB must be evaluated separately.
+
+[^locomo-ladder]: **How 51.5% → 75.83% happened (protocol changed at every stage):** retrieval budget widened from k=5 to k=30 (58.4% release protocol kept v1 prompt + k=5), generation prompt went v1 → v5, and the LLM judge relaxed from v1 → v2 (semantic equivalence) → v3 (calendar equivalence, which alone moved 71.30% → 73.57% on identical predictions). The final v6.8.8 step to 75.83% was **differential** and gated on non-adversarial categories (`category == 5` adversarial gold is refusal and was excluded from rescue): only 128 gated refusal drafts were regenerated on frozen base predictions. On a **continuous full-pipeline rerun** with fresh sampling (`--refine-gate --refine-infer`), the same pipeline measured **74.52%** (1,480/1,986, judge-v3). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) §2.5–2.11 and the v6.9.14 review section.
 
 ## What's New
 
+> **Scope of this section:** the v6.9.27 entry below summarizes the current release; entries after it are a curated historical excerpt (mainly up to v6.9.10). Full release-by-release history is in **[CHANGELOG.md](CHANGELOG.md)**, the authoritative and latest source. References below to "latest judged score 75.83%" reflect the score at that historical release's date — the latest full rerun is **75.78%** (see Scale & Quality above).
+
+- **v6.9.27 — security & reliability hardening + full-entry unlock of encrypted stores** (2026-12-25). `rekey` re-encrypts archived ciphertext and `MFENC1:` evolution/note text columns in one transaction; `MFENC1:` text columns are encrypted by default on encrypted stores while `MINDFORGE_ENCRYPT_DERIVED` still controls vectors only. Encrypted-store fuzzy search prioritizes newer memories (`created_at DESC`, default candidate budget 50,000) with explicit truncation reporting. MCP (`--password` / `MINDFORGE_PASSWORD`) and daemon (`MINDFORGE_PASSWORD`) can now unlock encrypted stores (still fail-closed with exit code 2 when no password is given). REST adds `Host`/`Origin` allowlists, CSRF Content-Type 415 protection, `MINDFORGE_ADMIN_KEY` for `/api/meta/report` & `/api/meta/privacy`, and HTTP 503 on `critical` health. Online-snapshot atomic ZIP backup (`MindForge.backup`) and atomic rollback restore (`MindForge.restore_backup` for ZIP / `StorageEngine.restore_backup` for `.db`), hardened `doctor --fix` (mandatory pre-backup, corrupt-store refusal, non-TTY `--yes` guard), cross-process `key_generation` stale-key write protection, KDF legacy floor validation & atomic key-file writes. Plugins refuse symlinks and cap size/count at install and load at init/explicitly instead of search hot path. CI adds ruff (0 exemptions), coverage gates (total ≥55% measured 63.27%, `encryption.py` ≥60% measured 88.13%), and mypy across 5 core modules (0 errors). Full suite **2,145** tests. Latest LoCoMo full-suite rerun remains **75.78%** (75.83% was the v6.8.8 differential-protocol optimum; judge not rerun in this release). Breaking/behavior notes & upgrade steps: **[CHANGELOG.md](CHANGELOG.md)** and [docs/RELEASE_NOTES_v6.9.27.md](docs/RELEASE_NOTES_v6.9.27.md).
 - **v6.9.10 — bug-fix release: install + static-analysis + review audit** (2026-12-12). Repo installed from scratch (venv + editable), swept with ruff strict rules / mypy / bandit -lll / pip-audit, the full suite, three E2E scripts, and a semantic code review. Three fixes: (1) CLI `forget-run --days 0` rejected since v6.9.2 (`_positive_int` ≥1) although 0 = cooldown-off is valid in core and MCP (`lo=0`) → now `_non_negative_int`, negatives still rejected; (2) `dashboard_3d_snapshot` applied `link_limit` as a SQL LIMIT over the whole table (oldest-first rowid order) while visible nodes are the newest `node_limit` — visible links beyond the cap were silently dropped → cursor scan, filter by visibility first, cap at `link_limit`, 50k-row scan guard; (3) fragile `from queue import deque` in `knowledge_graph.find_path` removed (undocumented re-export shadowing the top-level `collections.deque`). 7 new contracts; full suite **1,895** (1,884 passed / 11 skipped).
 - **v6.9.9 — answer-quality rehearsal: deterministic relative-time resolution** (2026-12-10). `resolve_relative_time()` converts "yesterday / last night / the day before yesterday / N days ago" into absolute dates (ISO + long-form) anchored to each fragment's `[YYYY-MM-DD]` prefix — **append-only** (the original sentence is never replaced), so zero reversals by construction; overlap guard makes the longest expression win. A/B on 497 questions (deterministic judge, no LLM): **+4 temporal rescues / 0 reversals**, proxy accuracy 6.6% → 7.4% — a strict substring proxy, **not** a judged score (latest judged score remains 75.83%). Existence gate measured **0 triggers** in practice (best-overlap is never 0 for extractive answers) → stays default-off. Runner passes `category` to answerers (legacy signatures degrade on TypeError); leak-guard contract now asserts a parameter whitelist with no gold-shaped parameter. 26 new contracts; full suite **1,888** (1,885 passed / 3 skipped). Product defaults unchanged.
 - **v6.9.8 — assembly alignment + v6.9.6 attribution correction** (2026-12-10). Docs/protocol release, no code change. v6.9.6's "assembly 28→36, dense 36→74" attribution was measured under `base_results=None` — the base fills the whole budget and routing contributes ≈0, so the 74% belongs to **dense + the k60 base**, not assembly. Aligned protocol on the full pool (1,977 questions): assembly 92.3% vs pure base 93.9% (**−1.6pt** overall, −4pt multi-hop); parity at k=90. Frozen eval protocol: **pure-base dense k=90** (96.1% overall, 0 bucket regressions); `mindforge-assembly` stays as an experimental backend. Lesson recorded: the 3-conversation subset showed +4pt for assembly, the full pool reversed the sign — subsets select parameters, only the full pool concludes.
@@ -238,13 +245,13 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 **Retrieval**
 
-- **Six-way hybrid retrieval (real, as of v6.6.0)** — six recall paths fused into one ranked result set: vector, FTS5, TF-IDF, fuzzy (the four core paths, using uncalibrated per-path max-score fusion rather than standard RRF; per-path breakdown via `search --explain`), **temporal anchoring** (query absolute dates / anchored relative phrases → windowed SQL recall; v6.6.0) and **knowledge-graph adjacency** (entity match → 2-hop relation walk → memory back-references; v6.6.0). Fusion magic weights are tuned on small samples; proper weight calibration is tracked as M3. Paths 5-6 run in "blind-spot fill" mode — they only add candidates the four core paths missed, never re-rank existing high-quality hits. Degradation is per-path and safe: encrypted stores skip temporal (ciphertext is not SQL-matchable), empty KG skips graph, missing time anchor degrades to absolute-date-only.
+- **Six-way hybrid retrieval (real, as of v6.6.0)** — six recall paths fused into one ranked result set: vector, FTS5, TF-IDF, fuzzy (the four core paths, using uncalibrated per-path max-score fusion rather than standard RRF; per-path breakdown via `search --explain`), **temporal anchoring** (query absolute dates / anchored relative phrases → windowed recall; v6.6.0) and **knowledge-graph adjacency** (entity match → 2-hop relation walk → memory back-references; v6.6.0). Fusion magic weights are tuned on small samples; proper weight calibration is tracked as M3. **Paths 5 and 6 behave differently (`mindforge/core/query.py`):** path 5 **temporal mixes into the main ranking** (window-matched evidence enters `score_map` and overrides only when its score is higher), whereas path 6 **graph adjacency only tail-fills** (appended after the four core paths only when they return fewer than `max_results` items, never evicting existing core hits). Degradation is per-path and safe: **encrypted stores skip temporal** (ciphertext is not SQL-matchable; KG entities are plaintext so graph can still run on them, and empty KG or unmatched entities simply yield no graph candidates), missing time anchor degrades to absolute-date-only. On encrypted stores, fuzzy candidate selection prefers newest memories (`created_at DESC`) and surfaces an explicit notice when the candidate cap is exceeded; brute-force vector scan ordering is deterministic.
 - **Knowledge graph** — automatic entity and relation extraction, path finding, and associative recall.
 - **Weighted recall** — multi-factor scoring (coverage, importance, access frequency, time decay) instead of similarity alone.
 
 **Memory lifecycle**
 
-- **Four-tier memory** — sensory buffer, short-term, long-term, and permanent tiers with Ebbinghaus-based decay and periodic consolidation.
+- **Four-tier memory** — sensory buffer, short-term, long-term, and permanent tiers with Ebbinghaus-based decay and consolidation. Consolidation is **explicit, not scheduled**: MindForge has no background consolidation scheduler, and `MemoryConfig.auto_consolidate` / `consolidate_interval_hours` are currently unwired legacy knobs (deprecated for config-driven scheduling; do not rely on them). Call `m.consolidate()` explicitly (or via CLI/MCP) to run consolidation.
 - **Conflict detection** — antonym pairs, attribute inconsistencies, and timeline conflicts, with automatic decay.
 - **Procedural memory (Cases → Skills)** — `record_experience()` stores agent success cases, `distill_skills()` turns them into reusable skill templates (persisted, restart-safe), `skill_match()`/`skill_render()` reuse them on new tasks with parameterized steps (v5.8.0).
 - **Knowledge-graph pipeline** — `auto_extract_graph` hooks into `add()`; `extract_graph()` draws entities/relations into a persisted graph (survives restarts), `graph_related`/`graph_path` query it, STRICT-privacy memories are never extracted (v5.7.9).
@@ -270,8 +277,8 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 **Integration**
 
-- **Local dashboard (new in v6.8.1)** — `MindForge dashboard` opens a read-only web console: stat cards, distributions, tags, recent memories, search. Self-contained single page, no dependencies, no build step. Since v6.9.3 it also serves `/dashboard/3d` — a zero-dependency 3D live view of your memory store (stars = memories, lines = links, ripples = audit events).
-- **One-command integration (new in v6.8.1)** — `MindForge integrate --target mcp` prints copy-paste snippets for MCP / LangGraph / CrewAI / Python / REST / CLI.
+- **Local dashboard (new in v6.8.0; fixed in pip wheels in v6.9.4)** — `MindForge dashboard` opens a read-only web console: stat cards, distributions, tags, recent memories, search. Self-contained single page, no dependencies, no build step. Since v6.9.3 it also serves `/dashboard/3d` — a zero-dependency 3D live view of your memory store (stars = memories, lines = links, ripples = audit events).
+- **One-command integration (new in v6.8.0)** — `MindForge integrate --target mcp` prints copy-paste snippets for MCP / LangGraph / CrewAI / Python / REST / CLI.
 - **MCP server** — 90 tools, drop into Claude Code, OpenClaw, or any MCP client.
 - **Federated memory** — federated protocol and local queue with trust levels, ACLs, and conflict resolution; transport is provided by the host application.
 - **REST API** — standard HTTP endpoints for non-Python applications.
@@ -284,7 +291,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│           MindForge v6.9.26            │
+│           MindForge v6.9.27            │
 │  Cognitive Layer  Personality · KnowledgeGraph       │
 │                   MemoryEvolution · FederatedMemory  │
 ├──────────────────────────────────────────────────────┤
@@ -339,7 +346,7 @@ Retrieval quality (500 multi-domain memories, 50 annotated queries):
 **Claude Code**
 
 ```python
-from adapters import ClaudeCodeAdapter
+from mindforge.adapters import ClaudeCodeAdapter
 
 adapter = ClaudeCodeAdapter.from_env()
 adapter.remember("User prefers concise code style", ["preferences"])
@@ -368,38 +375,41 @@ MindForge serve --api --port 9000
 memory:
   adapter: MindForge
   adapter_config:
-    db_path: ~/.MindForge/data/memory.db
+    db_path: ~/.MindForge/data/store/memory.db
     encrypted: true
-    auto_consolidate: true
+# Note: auto_consolidate is an unwired legacy knob (no background scheduler);
+# call consolidate() explicitly instead.
 ```
 
 ## Security
 
-- **Encrypted databases**: when a key file is present, set `MINDFORGE_PASSWORD` so the process can unlock the store. This is required for the dsh-mindforge bridge and any non-interactive integration (MCP / REST API / scripts) accessing an encrypted store.
-- **API authentication**: if `MINDFORGE_API_KEY` is configured, unauthenticated callers are treated as `anonymous` and can only reach PUBLIC memories. All read/write paths carry actor identity for authorization and audit.
+- **Encrypted databases**: when a key file is present, set `MINDFORGE_PASSWORD` so the process can unlock the store. This is required for the dsh-mindforge bridge and any non-interactive integration (MCP / daemon / REST API / scripts) accessing an encrypted store. Since v6.9.27, **MCP** (`MindForge-mcp`, optional `--password` flag — env `MINDFORGE_PASSWORD` takes precedence) and **`MindForge daemon`** also accept `MINDFORGE_PASSWORD` for encrypted stores and **fail closed** (non-zero exit) when an encrypted database has no password instead of opening it as plaintext. Never pass passwords on CLI flags in shared environments where `ps` is visible; prefer environment variables or a secret manager. Key recovery and lost-password reality: [docs/RUNBOOK_KEY_RECOVERY.md](docs/RUNBOOK_KEY_RECOVERY.md).
+- **API authentication**: authentication uses `MINDFORGE_API_KEY` with `Authorization: Bearer <token>` (`hmac.compare_digest`). **`MINDFORGE_ALLOW_NOAUTH` defaults to `0`**: if no API key is configured, requests are rejected with **HTTP 401** (fail-closed), even on `127.0.0.1`, unless you explicitly set `MINDFORGE_ALLOW_NOAUTH=1` for a single-user local host. `anonymous` is **not** an unauthenticated bypass of 401 — it is a restricted identity produced by `_extract_actor()` only for requests that have already passed the auth gate (or explicit local noauth mode), and it can only reach PUBLIC memories. All read/write paths carry actor identity for authorization and audit. Since v6.9.27 the API also checks `Host`/`Origin` (anti DNS-rebinding/CSRF), returns **415** for non-JSON `Content-Type` on unauthenticated writes, and protects `/api/meta/report` and `/api/meta/privacy` with `MINDFORGE_ADMIN_KEY` (while `/api/stats` and `/api/gdpr/*` remain restricted to local no-key administrator context). Full reference: [docs/REST_API.md](docs/REST_API.md) and [docs/DEPLOYMENT_SECURITY.md](docs/DEPLOYMENT_SECURITY.md).
 - **Access logs are sanitized**: search terms and memory IDs are stripped from logs.
 - **Upgrade note**: v5.5.7 removed the experimental HMAC-XOR downgrade path (config flag `EXPERIMENTAL_HMAC_XOR`, the 「降级加密」 experiment). Blobs created under that flag can no longer be decrypted — back up your database before upgrading if you enabled it.
 
-See [SECURITY.md](SECURITY.md) for the full security policy.
+See [SECURITY.md](SECURITY.md) for the full security policy and threat model.
 
 ## Roadmap
 
 - [x] **v6.0** — multi-agent memory spaces and the 6G AI memory preview, both promoted from experimental ports to supported capabilities, alongside an eight-feature agent workflow toolkit (released 2026-10-31)
 - [x] **v6.1 – v6.3** — trust & quality: retrieval explainability (`search --explain`), data-integrity self-repair in `doctor`, GDPR-complete erasure, audit-log growth governance, reproducible benchmarks (released 2026-11-05)
-- [x] **v6.4 – v6.9** — measurement & release engineering: search p50 down to 3.0 ms (v6.4.9), six-way retrieval plus the GDPR/security pack (v6.6.0), the standardized `mindforge.bench` suite (v6.7.0), local dashboard and one-command integration (v6.8.1), the LoCoMo judge ladder 58.4% → 75.83% including refusal rescue (v6.8.2–v6.8.8), and the v6.9.0 eval assembly layer with `locomo-refined` export (released 2026-12-08)
+- [x] **v6.4 – v6.9** — measurement & release engineering: search p50 down to 3.0 ms (v6.4.9), six-way retrieval plus the GDPR/security pack (v6.6.0), the standardized `mindforge.bench` suite (v6.7.0), local dashboard and one-command integration (v6.8.0), the LoCoMo judge ladder 58.4% → 75.83% differential best including refusal rescue (v6.8.2–v6.8.8; latest full rerun 75.78%), and the v6.9.0 eval assembly layer with `locomo-refined` export (released 2026-12-08)
 - [ ] **v7.0** — judged-LoCoMo 90% push, staged honestly: v6.10 retrieval ceiling (embedding path in bench, chain second-hop, k/budget sweep — all verifiable without an LLM key), v6.11 answer quality (relative-time prompts, abstractive open-domain answerer, adversarial gate calibration), v7.0 full judged rerun; feasibility math and per-bucket error budget in [docs/V7_ROADMAP.md](docs/V7_ROADMAP.md)
 - [ ] Vector database backend (Qdrant / Chroma)
-- [ ] Web UI dashboard
-- [ ] Plugin ecosystem
+- [x] Web UI dashboard (shipped in v6.8.0; 3D live view in v6.9.3)
+- [x] Plugin ecosystem (initial v1 plugin SDK & registry shipped in v6.9.25 — see [docs/PLUGIN_SDK.md](docs/PLUGIN_SDK.md))
 
 ## Documentation
 
-- [Full documentation](docs/)
+- [Full documentation](docs/) · [Changelog](CHANGELOG.md) (authoritative latest release notes)
+- [REST API reference (67 dispatch points)](docs/REST_API.md) · [MCP tools reference (90 tools)](docs/MCP_TOOLS.md)
+- [Key recovery runbook](docs/RUNBOOK_KEY_RECOVERY.md) · [Backup & restore](docs/BACKUP_AND_RESTORE.md) · [Upgrade & migration](docs/UPGRADE_AND_MIGRATION.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [Security policy & threat model](SECURITY.md) · [Deployment security](docs/DEPLOYMENT_SECURITY.md) · [GDPR toolkit](docs/GDPR.md)
+- [Release notes v6.9.27](docs/RELEASE_NOTES_v6.9.27.md) · [Architecture ADR-002: layering & ports](docs/ADR-002-layering-and-ports.md) · [Memory portability](docs/MEMORY_PORTABILITY.md) · [Plugin SDK](docs/PLUGIN_SDK.md)
 - [Benchmarks & comparisons — honest edition](docs/BENCHMARKS.md)
 - [Launch kit (EN-first copy & checklist)](LAUNCH.md)
-- [Changelog](CHANGELOG.md)
 - [Contributing guide](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
 
 ## About the Author
 

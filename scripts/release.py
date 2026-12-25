@@ -209,11 +209,11 @@ def apply_bump(old: str, new: str, test_count: int) -> list:
                 (r'([\d,]+) tests in the suite',
                  f'{test_count:,} tests in the suite'),
                 (r'([\d,]+) 项测试的完整套件',
-                 f'{test_count:,} 项测试的完整套件'),
+                 f'{test_count} 项测试的完整套件'),
                 (r'(\d{1,3}(?:,\d{3})*|\d+) tests ·',
                  f'{test_count:,} tests ·'),
                 (r'(\d{1,3}(?:,\d{3})*|\d+) 项测试 ·',
-                 f'{test_count:,} 项测试 ·'),
+                 f'{test_count} 项测试 ·'),
             ])
         sub_file(f, patterns)
     return changed

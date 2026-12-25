@@ -219,6 +219,7 @@ class TestReleaseTooling(unittest.TestCase):
             release.WEBSITE: '"softwareVersion": "6.7.6"\n"testCount": 1547\n',
             "README.md": "v6.7.6 1,547 tests in the suite\n",
             "README.zh-CN.md": "v6.7.6 1547 项测试的完整套件\n",
+            "CITATION.cff": "version: 6.7.6\n",
         }
         for rel in release.PIN_TEST_FILES:
             files[rel] = '"6.7.6" (6, 7, 6)\n'

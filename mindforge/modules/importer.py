@@ -345,7 +345,18 @@ def _build_memory_payload(messages: List[Dict[str, Any]],
         text = (m.get("text") or "").strip()[:MAX_MESSAGE_CHARS]
         if not text or is_noise(text):
             continue
-        ts = m.get("ts") or 0.0
+        # v6.9.29：显式 None 判断保留 0.0 时间戳（旧 ts or time.time() 把 0.0
+        # 覆盖成导入时刻）；None / 非数值 / 非有限数才回退当前时间。
+        raw_ts = m.get("ts")
+        ts_val: Optional[float] = None
+        if raw_ts is not None and not isinstance(raw_ts, bool):
+            try:
+                cand_ts = float(raw_ts)
+                if math.isfinite(cand_ts):
+                    ts_val = cand_ts
+            except (TypeError, ValueError, OverflowError):
+                ts_val = None
+        created_ts = ts_val if ts_val is not None else time.time()
         if is_user_signal(text):
             payloads.append({
                 "content": text,
@@ -354,7 +365,7 @@ def _build_memory_payload(messages: List[Dict[str, Any]],
                 "importance": "HIGH",
                 "source_session": f"import:{platform}",
                 "source_agent": f"{platform}-import",
-                "created_at": ts or time.time(),
+                "created_at": created_ts,
             })
         else:
             payloads.append({
@@ -364,7 +375,7 @@ def _build_memory_payload(messages: List[Dict[str, Any]],
                 "importance": "MEDIUM",
                 "source_session": f"import:{platform}",
                 "source_agent": f"{platform}-import",
-                "created_at": ts or time.time(),
+                "created_at": created_ts,
             })
         if len(payloads) >= MAX_IMPORT_MEMORIES:
             break
@@ -503,6 +514,7 @@ def import_chat_history(mf, data: Any, dry_run: bool = False,
                 importance=p["importance"],
                 source_session=p["source_session"],
                 source_agent=p["source_agent"],
+                created_at=p.get("created_at"),
             )
             imported += 1
         except Exception as e:  # 单条失败不中断整体导入

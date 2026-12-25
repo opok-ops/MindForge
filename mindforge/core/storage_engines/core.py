@@ -61,6 +61,9 @@ class CoreStorageMixin:
         """v6.7.6 F12：引擎切换唯一入口——写闸内切换并清空缓存。"""
         with self._write_gate:
             self._encryption_engine = engine
+            # v6.9.29：同步 encrypted 布尔标志，避免经 setter 置空/更换引擎后
+            # self.encrypted 残留旧值导致加解密分支不一致。
+            self.encrypted = engine is not None
             if hasattr(self, "_memory_cache"):
                 self._memory_cache.clear()
 
@@ -694,12 +697,15 @@ class CoreStorageMixin:
                    expires_at: float = 0.0,
                    valid_from: float = 0.0,
                    valid_to: float = 0.0,
-                   metadata: Optional[Dict[str, Any]] = None) -> MemoryEntry:
+                   metadata: Optional[Dict[str, Any]] = None,
+                   created_at: Optional[float] = None) -> MemoryEntry:
         """添加记忆
 
         v5.5.2 新增 expires_at 参数（TTL 过期时间戳，0=永不过期）。
         v5.5.6 新增 pinned 参数（置顶标记）。
         v5.7.6 新增 valid_from/valid_to 参数（bi-temporal 事实有效窗口，0=无边界）。
+        v6.9.29 新增可选 created_at（导入历史对话保留原始创建时间戳，含 0.0；
+        None 时使用当前时间，非有限数值抛 ValueError）。
         """
         # v5.4.7 修复 L-8：拒绝 None 或空内容
         if content is None:
@@ -736,6 +742,17 @@ class CoreStorageMixin:
         pinned = bool(pinned)
 
         now = time.time()
+        created_ts = now
+        if created_at is not None:
+            if isinstance(created_at, bool):
+                raise ValueError("created_at must be a finite epoch timestamp")
+            try:
+                created_ts = float(created_at)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(
+                    f"created_at must be a finite number, got {created_at!r}") from None
+            if not math.isfinite(created_ts):
+                raise ValueError("created_at must be finite (not NaN or inf)")
         entry_id = str(uuid.uuid4())
 
         ciphertext = None
@@ -761,7 +778,7 @@ class CoreStorageMixin:
             layer=layer,
             source_session=source_session,
             source_agent=source_agent,
-            created_at=now,
+            created_at=created_ts,
             updated_at=now,
             last_accessed_at=now,
             metadata=clean_metadata,

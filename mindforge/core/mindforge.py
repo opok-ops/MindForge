@@ -1144,12 +1144,14 @@ class MindForge:
             expires_at: float = 0.0,
             valid_from: float = 0.0,
             valid_to: float = 0.0,
-            metadata: Optional[Dict[str, Any]] = None) -> MemoryEntry:
+            metadata: Optional[Dict[str, Any]] = None,
+            created_at: Optional[float] = None) -> MemoryEntry:
         """添加一条记忆到存储并建立索引。
 
         v5.5.2 新增 expires_at 参数（TTL 过期时间戳，0=永不过期）。
         v5.5.6 新增 pinned 参数（置顶标记）。
         v5.7.6 新增 valid_from/valid_to 参数（bi-temporal 事实有效窗口，0=无边界）。
+        v6.9.29 新增可选 created_at（保留导入对话原始创建时间戳，支持 0.0）。
 
         Args:
             content: 记忆内容文本。
@@ -1165,6 +1167,7 @@ class MindForge:
             pinned: 是否置顶（v5.5.6 新增）。
             expires_at: 过期时间戳（Unix epoch 秒），0 表示永不过期。
             metadata: 附加元数据字典。
+            created_at: 可选原始创建时间戳（epoch 秒，允许 0.0；None 取当前时间）。
 
         Returns:
             MemoryEntry: 新创建的记忆条目。包含自动生成的 id、created_at、
@@ -1244,6 +1247,7 @@ class MindForge:
             valid_from=valid_from,
             valid_to=valid_to,
             metadata=metadata,
+            created_at=created_at,
         )
 
         self._index.index_memory(
@@ -1980,17 +1984,26 @@ class MindForge:
         默认 ``"rrf"``（标准 RRF 排名融合），可显式切 ``"legacy"``。内部调用
         ``search_multi`` 时显式传入解析后的策略，不受多查询默认 legacy 影响。
         单路 ``search`` 内部融合不变；``retrieval_meta`` 记录实际使用的
-        ``fusion_strategy`` 与 ``rrf_k``。非宽泛查询或召回充足时返回
-        普通 search 结果（仍写入上述 meta 标记）。
+        ``fusion_strategy``、``rrf_k`` 与 ``fusion_applied``。只有真正经
+        ``search_multi`` RRF 合并返回的结果标 ``fusion_strategy="rrf"`` 且
+        ``fusion_applied=True``；非空单路原结果标 ``fusion_strategy="single"``
+        且 ``fusion_applied=False``（空结果集无排序可误导，保留请求策略名
+        以兼容既有默认契约，仍标 ``fusion_applied=False``）。
         """
         strategy, k_val = self._resolve_fusion_options(fusion_strategy, rrf_k)
         res = self.search(query, max_results=max_results,
                           min_relevance=min_relevance,
                           expand_context=expand_context, **kwargs)
-        res.retrieval_meta = dict(res.retrieval_meta or {})
-        res.retrieval_meta["fusion_strategy"] = strategy
-        res.retrieval_meta["rrf_k"] = k_val
+
+        def _single_meta() -> Dict[str, Any]:
+            meta = dict(res.retrieval_meta or {})
+            meta["rrf_k"] = k_val
+            meta["fusion_applied"] = False
+            meta["fusion_strategy"] = strategy if not res.chunks else "single"
+            return meta
+
         if res.chunks and len(res.chunks) >= max_results // 2:
+            res.retrieval_meta = _single_meta()
             return res
 
         # 召回不足 → 查询扩展 + 并行融合
@@ -2013,10 +2026,18 @@ class MindForge:
                                       fusion_strategy=strategy,
                                       rrf_k=k_val,
                                       **kwargs)
+            fused.retrieval_meta = dict(fused.retrieval_meta or {})
             if strategy == "rrf" and fused.chunks and len(fused.chunks) >= len(res.chunks):
+                fused.retrieval_meta["fusion_strategy"] = "rrf"
+                fused.retrieval_meta["rrf_k"] = k_val
+                fused.retrieval_meta["fusion_applied"] = True
                 return fused
             if len(fused.chunks) > len(res.chunks):
+                fused.retrieval_meta.setdefault("fusion_strategy", strategy)
+                fused.retrieval_meta["rrf_k"] = k_val
+                fused.retrieval_meta["fusion_applied"] = False
                 return fused
+        res.retrieval_meta = _single_meta()
         return res
 
     def search_temporal(self, query: str,

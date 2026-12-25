@@ -232,11 +232,46 @@ class KnowledgeGraph:
         return relations
 
     def _find_matching_entity(self, text: str, entities: List[str]) -> Optional[str]:
-        text_lower = text.lower()
+        """确定性实体匹配：精确相等优先，其次 ASCII 词边界 / 非 ASCII 子串，最长候选胜出。"""
+        text_stripped = (text or "").strip()
+        if not text_stripped:
+            return None
+        text_lower = text_stripped.lower()
+
+        def _rank_key(item: str):
+            name = item.strip()
+            return (-len(name), name.lower(), name)
+
+        # 1. 精确匹配优先（不受传入 entities 顺序影响）
+        exact = [e for e in entities
+                 if e and e.strip() and e.strip().lower() == text_lower]
+        if exact:
+            return sorted(exact, key=_rank_key)[0]
+
+        # 2. 含 ASCII 字母数字的实体必须整词匹配（避免 alice→Alicia、go→Google）；
+        #    纯中文等非 ASCII 实体无空格分词，允许子串包含。
+        matched: List[str] = []
+        seen = set()
         for entity in entities:
-            if entity.lower() in text_lower:
-                return entity
-        return None
+            if not entity or not entity.strip():
+                continue
+            ent_clean = entity.strip()
+            key = ent_clean.lower()
+            if key in seen:
+                continue
+            if re.search(r"[A-Za-z0-9]", ent_clean):
+                pattern = (r"(?<![A-Za-z0-9_])" + re.escape(ent_clean)
+                           + r"(?![A-Za-z0-9_])")
+                if re.search(pattern, text_stripped, re.IGNORECASE):
+                    matched.append(ent_clean)
+                    seen.add(key)
+            elif key in text_lower:
+                matched.append(ent_clean)
+                seen.add(key)
+
+        if not matched:
+            return None
+        return sorted(matched, key=_rank_key)[0]
 
     def _ensure_tables(self) -> None:
         """v5.7.9：确保图谱持久化表存在（旧库升级容错）"""
@@ -372,12 +407,13 @@ class KnowledgeGraph:
 
             return relation
 
-    def _get_or_create_entity(self, name: str) -> KnowledgeEntity:
+    def _get_or_create_entity(self, name: str,
+                              entity_type: str = "general") -> KnowledgeEntity:
         with self._lock:
             for entity in self.entities.values():
                 if entity.name.lower() == name.lower():
                     return entity
-            return self.add_entity(name)
+            return self.add_entity(name, entity_type=entity_type)
 
     def process_memory(self, memory_id: str, content: str) -> Tuple[List[KnowledgeEntity], List[KnowledgeRelation]]:
         """处理一条记忆，提取实体和关系"""
@@ -389,9 +425,21 @@ class KnowledgeGraph:
 
         added_entities = []
         for name, etype in entities_data:
-            entity = self._get_or_create_entity(name)
+            # v6.9.29 B-3：新建时直接以具体类型落库；已存在 general 升级为
+            # 具体类型时同步 UPDATE SQLite，保证重启后 entity_type 不回落。
+            entity = self._get_or_create_entity(name, entity_type=etype)
             if entity.entity_type == "general" and etype != "general":
-                entity.entity_type = etype
+                with self._lock:
+                    entity.entity_type = etype
+                    if self.storage:
+                        try:
+                            conn = self.storage._get_conn()
+                            conn.execute(
+                                "UPDATE knowledge_graph SET entity_type = ? WHERE id = ?",
+                                (etype, entity.id))
+                            conn.commit()
+                        except sqlite3.OperationalError as _kg_err:
+                            logger.warning("更新知识图谱实体类型失败: %s", _kg_err)
             added_entities.append(entity)
 
         relations = self.extract_relations(content, entity_names)
@@ -438,7 +486,12 @@ class KnowledgeGraph:
         return results[:max_results]
 
     def find_path(self, from_name: str, to_name: str, max_depth: int = 3) -> Optional[GraphPath]:
-        """查找两个实体间的路径"""
+        """查找两个实体间的路径（BFS 最短跳数）。
+
+        ``GraphPath.total_weight`` 为该 BFS 最短跳数路径上各边权重的连乘值
+        （与 ``get_related_entities`` 和门面 ``graph_path`` 的累乘语义一致；
+        注意 BFS 首达保证跳数最短，不保证全局边权乘积最大）。
+        """
         from_entity = self._find_entity_by_name(from_name)
         to_entity = self._find_entity_by_name(to_name)
         if not from_entity or not to_entity:
@@ -447,11 +500,11 @@ class KnowledgeGraph:
         # v6.9.10：删除本地的 `from queue import deque` —— queue 模块并未
         # 文档化导出 deque（能 import 纯属其内部 `from collections import deque`
         # 的转手副作用，mypy/typeshed 也不承认），且会遮蔽顶部的同名导入。
-        queue = deque([(from_entity.id, [from_entity.id], [])])
+        queue = deque([(from_entity.id, [from_entity.id], [], 1.0)])
         visited = {from_entity.id}
 
         while queue:
-            current, path, rels = queue.popleft()
+            current, path, rels, acc_w = queue.popleft()
             if len(path) > max_depth + 1:
                 continue
 
@@ -460,14 +513,14 @@ class KnowledgeGraph:
                 for eid in path:
                     e = self.entities.get(eid)
                     entity_names.append(e.name if e else eid)
-                total_w = 1.0
-                return GraphPath(entities=entity_names, relations=rels, total_weight=total_w)
+                return GraphPath(entities=entity_names, relations=rels, total_weight=acc_w)
 
-            for neighbor_id, rel_type, _weight in self._adjacency.get(current, []):
+            for neighbor_id, rel_type, weight in self._adjacency.get(current, []):
                 if neighbor_id in visited:
                     continue
                 visited.add(neighbor_id)
-                queue.append((neighbor_id, path + [neighbor_id], rels + [rel_type]))
+                queue.append((neighbor_id, path + [neighbor_id],
+                              rels + [rel_type], acc_w * weight))
 
         return None
 

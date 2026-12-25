@@ -4,7 +4,7 @@ MindForge 有两类「版本」概念，升级时**千万不要混淆**：
 
 | 概念 | 存放位置 | 当前取值（以代码为准） | 说明 |
 |---|---|---|---|
-| 软件版本 | `mindforge/core/version.py` 的 `__version__`（`pyproject.toml` dynamic version 读取） | 当前版本 `6.9.28` | PyPI 包版本（包名 `mindforge-memory`），如 `6.9.28` |
+| 软件版本 | `mindforge/core/version.py` 的 `__version__`（`pyproject.toml` dynamic version 读取） | 当前版本 `6.9.29` | PyPI 包版本（包名 `mindforge-memory`），如 `6.9.29` |
 | Schema 迁移版本 | SQLite `schema_version` 表（`id=1` 的 `value`） | `StorageEngine._LATEST_DB_VERSION = 2`（SQL 脚本 `0001_baseline`、`0002_v676`） | SQL 迁移脚本编号（1 → 2），**不是 6.x 软件版本号** |
 
 此外，除了 `0001`/`0002` 这类带版本号 SQL 迁移，MindForge 在打开旧库时还会执行幂等的结构兼容补列（例如历史版本的 `valid_from`/`valid_to` 等 `ALTER TABLE ... ADD COLUMN` 与 `CREATE INDEX IF NOT EXISTS`）。因此「从很老的版本升级」既包含软件包替换，也包含首次打开时的自动补列与显式 SQL 版本迁移。

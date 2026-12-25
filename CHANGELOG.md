@@ -3,6 +3,53 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.29] - 2026-12-25
+
+🛡️ 安全与数据正确性热修版：恢复密码重置故障安全（escrow `.rekey-tmp` 绝不误删）、盲索引单事务原子重建与跨进程防风暴、跨 Agent 共享记忆加密修复、压缩掩蔽与去重根治、对话导入原始时间戳保真、知识图谱类型持久化/边权/词边界修复、REST 慢连接超时与审计只读过滤、PyPI 发布门禁与幂等统一、隐私正则/TOTP 告警/测试隔离加固。无 `schema_version` 变更（仍为 2），无破坏性 API 移除。
+
+- **全量 2385 项通过**（pytest 2385 collected：2368 passed / 17 skipped / 0 failed，含 wheel 真构建对账 6/6 实跑；本机 Windows 实测）
+
+### 恢复密钥托管与加密（安全）
+
+- **修复恢复密码重置误删 `.rekey-tmp` 的致命缺陷（R-1）**：6.9.28 在重加密或文件替换失败、回滚未完成时会在 `finally` 中无条件删除预写临时密钥文件 `.rekey-tmp`，若库已切新 DEK 将造成永久数据丢失风险。现按真实状态机处理：持 `<key_file>.lock` 跨进程排他锁（复用 `filelock.exclusive_file_lock`）；预写失败清理 tmp；重加密抛错保守保留 tmp；备份/替换失败尝试反向 `rekey_memories(new→old)` 回滚，**仅确认回滚成功才删除 tmp**，回滚失败保留 tmp 并在 `SecurityError` 中给出 tmp 完整路径（可用 `init_with_password(新口令)` 自动提升 tmp 救回）；库与正式 `.key` 已切新 DEK 后 escrow 更新失败**绝不回滚库**，明确报错指引重建托管。成功返回新增/保持 `escrow_updated: True`。
+- **`reset-password` 派生向量前置 fail-closed**：与 `_rekey_locked` 对齐，改库前检查 `encrypt_derived` / `_get_encrypt_derived_meta()` 与 `_count_sealed_embeddings()`，开启派生加密或存在 v2 sealed 向量即抛 `SecurityError` 拒绝（绝不动库/不写 tmp）；检查本身异常同样 fail-closed 拒绝。
+- **`key-recovery create` 防误覆盖**：escrow 目标文件已存在时默认拒绝并返回退出码 `1`（stderr 提示旧恢复密钥将作废），需显式 `--force` 或 `--yes` 确认覆盖；自定义 `--recovery-key` 增加高熵提醒。
+- **CLI 凭据环境变量卫生**：`key-recovery` 读取后立即 `os.environ.pop`（`MINDFORGE_PASSWORD` / `MINDFORGE_OLD_PASSWORD` / `MINDFORGE_RECOVERY_KEY` / `MINDFORGE_NEW_PASSWORD`），防止子进程继承；`_key_recovery_redact` 跳过 `<6` 字符短串避免误脱敏；help 文案更正为如实说明 `VAR=xxx cmd` 行内前缀仍会进入 shell history，推荐 TTY `getpass` 或 `read -s`。
+- **隐私正则误报修复（B-9）**：`phone` / `id_card` / `bank_card` 正则改用 `(?<!\d)` / `(?!\d)` 数字前后向断言（替代 `\b` 避免汉字属 `\w` 导致紧贴中文漏报，同时避免 20 位长数字串内嵌误报），不加 Luhn 校验。
+- **TOTP 明文持久化告警（B-7）**：`register_totp_secret` 在明文库（`storage.encryption` 为 None）或 `encrypt()` 异常退化为内存态时输出 `logger.warning`，明确说明未持久化、进程重启后失效、仅当前会话可用（日志不含密钥明文）。`_verify_second_factor` 状态机不变。
+
+### 盲索引、向量检索与跨 Agent 共享（存储正确性）
+
+- **`rebuild_blind_index` 根除窗口丢写与重建风暴**：独立锁文件 `<db_path>.blind-index.lock`（非 `.key.lock`，非阻塞 `timeout=0.0`，忙时返回 `success=False, error="rebuild lock busy"` 并记 warning 防跨进程重建风暴）；`_write_gate` 内实例级完成序号 `_blind_rebuild_completed_seq` double-check 合并并发线程重复重建；单一 `BEGIN IMMEDIATE` 大事务内 `fetchmany(1000)` 流式计算插入（中间不 commit）、同事务校验 `key_generation` 并直写 `ready` 与代际，最后一次 commit；异常整体回滚后独立小事务标 `stale`，绝不假 ready。
+- **盲索引遥测与回退告警如实化**：`blind_index`（blind_used，`bool`）仅在真正由盲索引产出且未回退窗口时为 `True`；新增 `blind_fallback: bool`；`candidate_coverage` 改为实际候选扫描覆盖比例（限制在 `[0,1]`）；非 ready 回退且候选超限时输出一次不含明文的 `logger.warning`。
+- **`restore_archived` 同事务同步盲索引**：恢复归档（含 UPDATE 与重新 INSERT 分支）在提交前调用 `_blind_index_sync_tx`，保持 `ready` 且无孤儿索引行，恢复后即可盲检索命中。
+- **`vector_search` 过滤下推**：`categories` / `layers` 以参数化 `IN (?,...)` 下推到 SQL `WHERE`（过滤先于候选堆截断，空列表/`None` 保持不过滤），修复高选择性过滤下召回不足问题。
+
+### 检索、导入与知识图谱（检索与数据正确性）
+
+- **修复压缩掩蔽与去重键不一致（B-11 / B-1）**：`QueryEngine.search` 主路与补盲路统一先过滤 `compressed_into` 再登记去重集合；去重键由 `hash(content_text)`（主路 int）与补盲 str 混用统一改为字符串 `content_text` 本身，消除哈希碰撞与 str/int 恒不等导致的漏去重/误掩蔽。
+- **对话导入保留原始时间戳（B-2）**：`MindForge.add` 与 `StorageEngine.add_memory` 末尾新增可选参数 `created_at: Optional[float] = None`（`None` 取当前时间，`0.0` 精确保留；`bool`、非数值、`NaN`/`inf` 抛 `ValueError`；`updated_at`/`last_accessed_at` 仍为当前时间）；导入器 `_build_memory_payload` 显式 None 与 `math.isfinite` 判断并向 `mf.add` 透传 `created_at`。`add_memory` 签名快照已同步。
+- **知识图谱三项缺陷（B-3 / B-4 / B-8）**：
+  - B-3：`_get_or_create_entity` 接受具体 `entity_type` 落库，已存在 `general` 实体升级为具体类型时在 `_lock` 内参数化 `UPDATE knowledge_graph SET entity_type = ?` 落盘，重启后类型不回落。
+  - B-4：`find_path` BFS 队列携带累积权重 `acc_w`，`GraphPath.total_weight` 返回该最短跳数路径的边权连乘值（如单边 weight=2.0 返回 2.0），返回类型与字段不变。
+  - B-8：实体匹配顺序为精确相等（大小写归一）→ 含 ASCII 字母数字实体按 `(?<![A-Za-z0-9_])...(?![A-Za-z0-9_])` 词边界匹配（非 ASCII 保留子串）→ 候选按名称长度最长优先，杜绝 `AI` 误配 `OPENAI` 等脏边。
+- **`search_broad` meta 真实性**：`retrieval_meta` 新增 `fusion_applied: bool` 作为“是否真正执行 RRF 合并”的权威判定（非空未融合单路结果标 `fusion_strategy="single"`, `fusion_applied=False`；空结果集为兼容既有契约保留请求策略名但标 `fusion_applied=False`）。
+- **`_set_encryption` 同步布尔标志**：写闸内同步 `self.encrypted = engine is not None` 并清缓存，避免 setter 切换引擎后布尔残留。
+
+### CLI、REST API 与 Webhook（运维与接口安全）
+
+- **`db-backup` 双轮转修复**：`MindForge.create_backup` 未透传 `auto_rotate` 时 CLI 直调底层 `storage.create_backup(..., auto_rotate=False)`，由外层 `_apply_backup_rotation` 统一执行一次；未指定 `--keep` / `MINDFORGE_BACKUP_KEEP` 时不再被底层默认 `auto_rotate=True` 静默按 10 份删旧备份。
+- **REST 慢连接超时防护（S-4）**：`BoundedThreadingHTTPServer` 新增 `request_queue_size = 128` 与 `request_timeout`（环境变量 `MINDFORGE_HTTP_READ_TIMEOUT`，默认 `15.0` 秒，非有限/<=0/非法回退 15.0）；handler `setup()` 即对 socket `settimeout`；413 drain 恢复 drain 前超时值（不再恢复 `None` 无限阻塞）；`_read_body` 读超时返回 HTTP **408** 并关闭连接（复用 `_BODY_RESPONSE_SENT` 防二次发包）；连接超时/断连 `handle_error` 仅记简短 warning。
+- **`/api/audit` 只读可见性过滤与参数校验（B-6 / B-5）**：新增 `_filter_audit_readable` 批量只读过滤，替代逐条 `mf.get`，不再更新 `access_count`、不触发自动过期写库/审计写入、不解密正文（可见性判定含 trash/expires_at、`privacy.check_access` 与压缩摘要源链路）；`since` 与 `_safe_float` 增加 `math.isfinite` 校验，`NaN`/`inf` 不再绕过过滤或产生异常截断。
+- **Webhook 4xx 停止重试**：`event_bus` urllib 降级路径遇到 4xx（含 `HTTPError` 4xx）立即终止重试返回失败，与 `requests` 路径一致；5xx/网络异常仍按退避策略重试。
+- **`cmd_export` 死代码清理（B-10）**：非法/不支持格式的兜底分支改为明确报错、关闭资源并返回 `1`（消除不可达 `output = args.output` 死分支）。
+
+### 发布链路与测试质量
+
+- **`publish-pypi.yml` 门禁与幂等统一**：CI 门禁改用与 `release.yml` 同源的 `python3 scripts/release_gate.py`（`--sha` 轮询，`--force` 仅豁免无 run/超时，已完成 failure 仍阻断）；PyPI 跳过判断改为精确查询 PyPI 目标版本 JSON 接口 HTTP 200（不再依赖顶层 `info.version`）。
+- **文档与 GitHub 安全设置**：`SECURITY.md` 新增 GHSA 私密漏洞上报主渠道（已开启 GitHub Private Vulnerability Reporting、Dependabot alerts 与安全自动修复）、支持版本与协调披露、escrow/盲索引/明文列威胁模型与 shell history/`.bak` 说明；`RUNBOOK_RECOVERY_KEY.md`、`UPGRADE_AND_MIGRATION.md`、新增 `VERSIONING_AND_DEPRECATION.md`（SemVer、至少提前 1 minor 弃用预告、纯 `X.Y.Z` 工具链限制与 `MemoryConfig` 过渡政策）；master 分支保护必需检查更新为实际 12 个 CI job。
+- **测试隔离**：`TestCliMegaBatches` 四个 part 顺序解耦（part4 幂等前置预置 `follow_up` 记录）且临时目录迁至 OS Temp 不再污染仓库根 `.cov_tmp*`，`__ROOT__/` 正斜杠跨平台统一；`test_v576_bitemporal.py` 5 个测试类 setUp/tearDown 完整快照恢复 `os.environ`；`.gitignore` 忽略 `.cov_tmp*`。新增回归测试 **68** 项（2317 → 2385）。
+
 ## [6.9.28] - 2026-12-25
 
 🏗️ 架构与可靠性大项落地版：存储物理拆包（968 行外观 + 11 mixin）、core→modules 依赖清零、标准 RRF 主路径融合、加密盲索引与流式向量检索、可选密钥托管恢复（escrow）闭环与 CI 门禁全面升级。

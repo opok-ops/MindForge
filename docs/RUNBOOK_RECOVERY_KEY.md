@@ -4,7 +4,7 @@
 > 相关底层能力由 `mindforge.core.encryption.create_key_escrow` 与 `reset_password_with_recovery_key` 提供。
 > **v6.9.29 故障安全增强**：`create` 覆盖已存在 escrow 需显式 `--force`（或 `--yes`）确认；`reset-password` 增加 `<key_file>.lock` 跨进程排他锁与派生加密向量前置拒绝，并修复了旧版失败路径可能误删 `.rekey-tmp` 预写密钥文件导致恢复材料丢失的风险（详见 §5 失败恢复状态机）。
 
-> **凭据输入安全提醒（v6.9.29）**：CLI 读取 `MINDFORGE_PASSWORD` / `MINDFORGE_RECOVERY_KEY` / `MINDFORGE_NEW_PASSWORD` 后会立即从进程 env 清除以减少子进程继承，但 **shell 启动前的历史记录与外部进程仍可能看到它们**——尤其 **`VAR=值 cmd` 行内环境变量前缀同样会被 bash/zsh 记入 history**。优先使用 TTY 交互隐藏输入，或在 shell 中用 `read -s VAR` 后 `export VAR` 再执行命令。`--password` / `--recovery-key` 参数在 `ps` 进程列表中可见。`--yes`（非 TTY 确认）只是防误触确认，**不是身份权限校验**。
+> **凭据输入安全提醒（v6.9.29）**：CLI 在 `create` 成功读入口令后清除进程 env 中的 `MINDFORGE_PASSWORD` / `MINDFORGE_OLD_PASSWORD`，在 `reset-password` 读取后立即清除 `MINDFORGE_RECOVERY_KEY` / `MINDFORGE_NEW_PASSWORD`（并清除残留的旧口令 env），以减少子进程继承；但 **shell 启动前的历史记录与外部进程仍可能看到它们**——尤其 **`VAR=值 cmd` 行内环境变量前缀同样会被 bash/zsh 记入 history**。优先使用 TTY 交互隐藏输入，或在 shell 中用 `read -s VAR` 后 `export VAR` 再执行命令。`--password` / `--recovery-key` 参数在 `ps` 进程列表中可见。`--yes`（非 TTY 确认）只是防误触确认，**不是身份权限校验**。
 
 ---
 
@@ -170,7 +170,7 @@ MindForge --db-path /data/memory.db key-recovery reset-password
 | 情形 | 报错/状态特征 | 数据库与正式 `.key` 当前状态 | 正确处置步骤（照此操作，切勿乱删文件） |
 | --- | --- | --- | --- |
 | **a) 已明确回滚** | 错误明确写明**「数据库已回滚到原密钥」**（rollback completed） | 数据库与正式 `.key` 均保持原状，未切到新口令 | **无需任何修复**，直接用**原口令**正常解锁使用即可；排查失败原因（如磁盘空间不足）后再重试 |
-| **b) 回滚未完成 / 状态不确定** | 错误提示回滚未完成或状态不确定，并**给出 `.rekey-tmp` 的具体路径** | 库与密钥文件处于切换中间态，`.rekey-tmp` 保存着**新口令派生的密钥副本** | **绝对不要删除 `.rekey-tmp`！** 先立即停止所有读写该库的进程；将当前 `.db`（连同 `-wal`/`-shm` 若存在）、正式 `.key`、`.bak` 与 `.rekey-tmp` **整体复制备份到独立目录**；重新打开库时，内置 `_maybe_recover_rekey` 启动恢复逻辑可能自动协助完成未完成的替换，或联系维护者支持并提供脱敏错误信息 |
+| **b) 回滚未完成 / 状态不确定** | 报错给出 `.rekey-tmp` 的具体路径（如「数据库密钥回滚失败，新口令对应的密钥文件已保留在 …」或「数据库重加密未完成，库侧回滚状态未确认…」） | 正式 `.key` 仍为旧密钥；库内数据处于「已切新 DEK 但回滚失败」或「重加密事务未确认」状态；`.rekey-tmp` 保存着**新口令派生的密钥副本** | **绝对不要手动删除 `.rekey-tmp`！** 先立即停止所有读写该库的进程，将 `.db`（连同 `-wal`/`-shm`）、正式 `.key`、`.bak` 与 `.rekey-tmp` **整体复制备份到独立目录**。随后用**新口令**触发恢复：Python 调用 `MindForge.init_with_password(新口令)`（或 CLI 以新口令初始化）——其内部在 `<key_file>.lock` 锁内执行 `_maybe_recover_rekey`：若 tmp 能解开库中样本密文（库已切新 DEK），会把 tmp 原子替换为正式 `.key` 完成恢复；若 tmp 确定性解不开（`SecurityError`，说明库仍是旧密文），会安全清理这份多余 tmp（正式 `.key` 与库均未动），随后本次 `init_with_password(新口令)` 会因新口令与旧 `.key` 不符而报口令校验失败——此时直接**改用原旧口令正常初始化即可**（库与 `.key` 一直是旧密钥，数据完好）。若遇 DB 被锁/IO 异常等不确定状态，tmp 会继续保留供下次重试；上述操作仍失败时请联系维护者并提供脱敏错误信息。另：用原旧口令初始化不会误删 tmp（密码与 tmp 的 `verify_blob` 不匹配时直接保留 tmp 返回） |
 | **c) 库已切到新口令、仅托管更新失败** | 错误明确说明**「数据库与密钥文件已切换到新口令，但恢复托管文件更新失败」** | 数据已完整加密在新 DEK 下，正式 `.key` 已是新口令对应版本 | **直接用新口令正常登录库**（先备份当前库与 `.key`）验证数据完好；然后用原恢复密钥重新执行 `MindForge key-recovery create --force`（或 `--escrow-path` 指定原路径）**为新 DEK 重建托管文件**。注意：此时若生成新随机恢复密钥，必须替换离线保存的旧恢复密钥；也可在 create 时显式传 `--recovery-key` 使用原恢复密钥材料以保持不变 |
 
 ### 5.2 普通 `rekey` 与托管 escrow 的关系（重要）

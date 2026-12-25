@@ -20,30 +20,38 @@
   - **数据库已回滚到原密钥**：直接用原口令继续使用；
   - **回滚未完成 / 状态不确定**：报错给出 `.rekey-tmp` 路径，**严禁删除**；先备份 `.db` / `.key` / `.rekey-tmp`，重启 init 时 `_maybe_recover_rekey` 可协助完成未完成替换，或联系支持处理；
   - **数据库与密钥已切到新口令、仅托管更新失败**：直接用新口令正常登录，再运行 `MindForge key-recovery create --force` 为新 DEK 重建托管。
-- **CLI 凭据内存卫生**：CLI 读取 `MINDFORGE_PASSWORD` / `MINDFORGE_RECOVERY_KEY` / `MINDFORGE_NEW_PASSWORD` 后立即从进程 `os.environ` 清除，减少子进程继承泄露面（shell history 与 `ps` 防护要求不变，优先用 TTY `getpass` 输入）。
+- **CLI 凭据环境变量清除**：`key-recovery create` 在取得当前口令后清除进程 env 中的 `MINDFORGE_PASSWORD` / `MINDFORGE_OLD_PASSWORD`；`reset-password` 读取后立即清除 `MINDFORGE_RECOVERY_KEY` / `MINDFORGE_NEW_PASSWORD`（并清除残留的旧口令 env `MINDFORGE_PASSWORD`），减少子进程继承泄露面。注意：清除只作用于 MindForge 进程自身环境，**不会撤回已写入的 shell history**，也不防 `ps` 对 `--password` / `--recovery-key` 参数抓取；仍优先推荐 TTY `getpass` 或先 `read -s` 再 export。
 
-### 1.2 盲索引、跨进程一致性与备份轮转防误删
+### 1.2 盲索引原子性、向量过滤与备份双轮转修复
 
-- **盲索引一致性加固**：加强加密库盲索引 `memory_blind_index` 在重加密/换钥与跨进程访问场景下的代际一致性维护，避免陈旧进程在密钥轮换后写入失配索引项（重加密后按新 `key_generation` 正确重建）。
-- **备份轮转防误删加固**：进一步强化备份自动轮转（`--keep` / `rotate_backups`）的边界防护，严格限定文件名白名单与真实普通文件，继续防范误删符号链接、子目录、冷备份目录与非备份文件。
+- **盲索引重建根除丢写窗口与并发风暴**：`rebuild_blind_index` 使用独立锁文件 `<db_path>.blind-index.lock`（非阻塞获取，忙时立即返回 `success=False, error="rebuild lock busy"`，不跨进程排队全扫）与 `_write_gate` 写闸；所有清空、流式计算插入与置 `ready`/写 `key_generation` 均在**同一个 `BEGIN IMMEDIATE` 大事务**内完成，仅最后一次提交。外部写事务被 SQLite 写锁挡到提交后，并在自身业务事务内走增量同步，因此「清空→ready」之间没有任何写事务窗口能丢索引；异常整体回滚后另起小事务标 `stale`，绝不留下假 `ready`。
+- **归档恢复同步盲索引与遥测如实化**：`restore_archived` 在同事务内调用 `_blind_index_sync_tx` 同步恢复行索引，恢复后盲索引保持 `ready` 且可立即盲查命中。`fuzzy_search` 返回元数据中 `blind_index`（是否真走盲索引）与 `candidate_coverage`（实际候选覆盖比例）如实计算，新增 `blind_fallback` 标记回退路径；非就绪回退且候选超限时输出一次不含明文的 warning。
+- **向量检索过滤下推**：`vector_search` 的 `categories` / `layers` 过滤以参数化 `IN` 下推到 SQL `WHERE`（过滤先于候选堆截断，空列表/`None` 仍为不过滤），修复高选择性过滤时返回条数不足的问题。
+- **`db-backup` 双轮转修复**：此前底层 `create_backup` 默认 `auto_rotate=True` 先按 10 份删一次，外层 `_apply_backup_rotation` 再执行一次，导致未传 `--keep` 时也会静默删除第 11 份及更早的备份。现 CLI 备份阶段显式关闭内层轮转，仅由外层按 `--keep` / `MINDFORGE_BACKUP_KEEP` 执行一次（未指定时默认不删除旧备份）。
+- **跨 Agent 共享记忆加密修复**：加密库下 `agent_shared_memories` 此前硬编码写入 `encrypted=0` 并向 FTS 写明文。现加密库写 `encrypted=1` 与密文列、绝不写明文 FTS，同步盲索引并在同一事务提交（审计也并入同事务）；去重按解密后明文比对，返回预览仍为明文，非加密库行为完全不变。
 
 ### 1.3 检索去重/压缩掩蔽与导入时间戳保真
 
-- **搜索 `compressed_into` 去重顺序修复**：修正压缩/去重结果排序，避免存活副本被同组已压缩条目错误掩蔽；此前被误隐藏的存活记忆恢复正常召回（检索返回条数可能因此恢复为正确值）。
-- **对话导入时间戳保真**：ChatGPT / Claude 对话导入器现在保留原始消息时间戳（包括合法的 epoch `0.0`）写入 `created_at`，不再把原始时间误替换为导入时刻。
-- **`MindForge.add` 新增可选参数 `created_at`**：允许 Python SDK 调用方在写入单条记忆时显式指定创建时间（缺省保持原行为，完全向后兼容）。
+- **搜索 `compressed_into` 掩蔽与去重键修复（B-11 / B-1）**：主检索与补盲路统一**先过滤 `compressed_into` 再登记去重集合**，避免已压缩源先占位把存活副本挤掉；去重键由主路 `hash(content_text)`（int）与补盲路 str 混用统一为字符串 `content_text`（消除哈希碰撞与类型不一致导致的去重失效或误掩蔽）。补盲路同样过滤压缩源。修复后 `mf.search` / `search_broad` / `QueryEngine.search` 不再因同组压缩条目标记不同而误隐藏存活副本（返回条数可能从偏少恢复为正确值）。
+- **对话导入时间戳保真（B-2）**：ChatGPT / Claude 对话导入器现在保留原始消息时间戳（包括合法的 epoch `0.0`）写入 `created_at`，不再把原始时间误替换为导入时刻；非法/`NaN`/`inf` 时间回退当前时间。
+- **`MindForge.add` 新增可选参数 `created_at`**：底层 `StorageEngine.add_memory` 同步在签名末尾新增 `created_at: Optional[float] = None`。`None` 取当前时间（原默认），`0.0` 精确保留；`bool`、非数值、`NaN`/`inf` 抛 `ValueError`。`updated_at` / `last_accessed_at` 仍为当前时间，既有位置与关键字调用完全兼容。
 
-### 1.4 知识图谱持久化与实体匹配
+### 1.4 知识图谱与检索元数据真实性
 
-- **知识图谱持久化修复**：修复知识图谱抽取实体/关系在部分写入或重载路径下未可靠落库的问题，重启后图谱数据保持完整。
-- **实体匹配准确性改进**：改进实体名匹配与归一化边界，减少相近字符串误合并或漏匹配，提升图谱路检索与实体查询质量。
+- **实体类型持久化（B-3）**：知识图谱新建实体按抽取到的具体类型落库；已存在 `general` 实体升级为具体类型时在锁内执行参数化 `UPDATE knowledge_graph SET entity_type = ?` 持久化，关闭重开后类型不再回落为 `general`。
+- **路径边权连乘（B-4）**：`KnowledgeGraph.find_path` 修复此前丢弃边权、`total_weight` 恒为 `1.0` 的问题，`GraphPath.total_weight` 现在返回该 BFS 最短跳数路径上各边权重的连乘值（单边 weight=2.0 返回 2.0；BFS 仍优先最少跳数，非全局最大乘积路径），返回字段与类型不变。
+- **实体匹配防子串误配（B-8）**：匹配顺序改为 ①大小写归一精确相等 → ②含 ASCII 字母数字实体按 `(?<![A-Za-z0-9_])...(?![A-Za-z0-9_])` 词边界匹配（非 ASCII 中文名保留子串匹配）→ ③候选按名称长度最长优先。`AI` 不再误配 `OPENAI`、`alice` 不再误配 `Alicia`，减少写入共享 `graph_relations` 的脏关系边。
+- **`search_broad` 融合元数据如实标注**：`retrieval_meta` 新增权威布尔字段 **`fusion_applied`**——只有真正经 `search_multi` RRF 合并返回时才为 `True`（`fusion_strategy="rrf"`）。非空但未走 RRF 直接回退单路 `search` 的结果标 `fusion_strategy="single"`、`fusion_applied=False`；空结果集为兼容既有默认策略断言保留请求策略名，但同样标 `fusion_applied=False`。判定结果是否真经过 RRF 请以 `retrieval_meta["fusion_applied"]` 为准。
+- **加密标志同步**：存储 setter `_set_encryption(engine)` 在写闸内同步 `self.encrypted = (engine is not None)` 并清空记忆缓存，避免引擎置空后 `encrypted` 布尔残留不一致。
 
 ### 1.5 接口安全与隐私边界
 
-- **REST 慢连接超时防护**：为 REST 服务连接读取增加超时保护，降低慢速客户端占用工作线程（slowloris 类慢连接耗尽）的风险。
-- **审计只读检查修正**：修正审计相关操作在只读模式（`MINDFORGE_READONLY=1`）下的权限检查行为，确保只读实例不被审计写路径绕过只读约束。
-- **明文库 TOTP 告警**：在未加密库上调用 `register_totp_secret` 时，明确打印告警说明 TOTP 密钥仅保存在内存会话中、进程重启后即失效，消除此前「静默跳过持久化」的盲区（注：重启后 TOTP 校验为 fail-closed 拒绝，不会放行未验证访问）。
-- **隐私脱敏/边界正则改进**：改进隐私检测相关正则的边界匹配，减少词内子串误命中与漏识别。
+- **REST 慢连接超时防护（S-4）**：`BoundedThreadingHTTPServer` 新增 `request_queue_size = 128` 与连接读超时 `request_timeout`（环境变量 **`MINDFORGE_HTTP_READ_TIMEOUT`**，默认 **15.0 秒**，非法/非有限/<=0 值回退 15.0）。handler `setup()` 即对 socket 设置超时，慢 header/body 连接不再无限占用 50 个并发槽位；413 请求体 drain 的 2 秒短超时结束后恢复 drain 前超时值（不再恢复成 `None` 无限阻塞）；请求体读取超时返回 HTTP **408** 并关闭连接（防二次发包哨兵保护）。超时/断连仅记简短 warning。
+- **`/api/audit` 只读可见性过滤与参数校验（B-6 / B-5）**：带 `actor` 的审计查询此前逐条调用 `mf.get(...)` 做可见性过滤，导致每次查询都更新被引用记忆的 `access_count`/`last_accessed_at`、触发过期自动写库与审计写入并解密正文。现改为 `_filter_audit_readable` 批量只读检查（保留 trash/过期过滤、`privacy_engine.check_access` 与压缩摘要源所有权链路判定），零 `access_count` 副作用与零解密。`since` 参数与 `_safe_float` 增加 `math.isfinite` 校验，非法/`NaN`/`inf` 回退默认（`since` 回退 `0.0`）。
+- **Webhook 4xx 停止重试**：事件总线 urllib 降级投递路径遇到 4xx（含 `urllib.error.HTTPError` 4xx）立即停止重试并返回失败结果，与 `requests` 路径一致；5xx 与网络异常仍按原指数退避重试。
+- **`cmd_export` 死分支清理（B-10）**：删除导出函数中不可达/未校验路径的 `else` 死分支，不支持格式明确报错并返回退出码 1。
+- **明文库 TOTP 告警（B-7）**：在未加密库或 `encrypt()` 失败退化为内存缓存时调用 `register_totp_secret`，明确 `logger.warning` 说明密钥仅保存在内存会话、进程重启后失效，消除「静默以为已持久化」的盲区（日志不含密钥明文；重启后 TOTP 校验仍 fail-closed）。
+- **隐私数字正则边界（B-9）**：手机号/身份证/银行卡正则改用数字前后向断言 `(?<!\d)` / `(?!\d)`（未加 Luhn）：紧贴中文的数字串可正常命中，而 20 位长订单号内的子串不再误报手机号或银行卡。
 
 ### 1.6 发布与 CI 工作流修复
 
@@ -78,12 +86,10 @@ MindForge --db-path ~/.MindForge/data/store/memory.db --json stats
 
 - 详细升级与回滚步骤见 [UPGRADE_AND_MIGRATION.md](UPGRADE_AND_MIGRATION.md)；托管恢复详细手册见 [RUNBOOK_RECOVERY_KEY.md](RUNBOOK_RECOVERY_KEY.md) 与 [RUNBOOK_KEY_RECOVERY.md](RUNBOOK_KEY_RECOVERY.md)。
 
-## 4. 验证指标（待全量实测后填入）
+## 4. 验证指标（本机 Windows 全量实测 + 远端 CI）
 
-> 以下占位符由主理人跑完最终全量测试与覆盖率统计后统一替换为实测值。
-
-- **全量测试规模**：pytest 收集 `__PYTEST_COLLECTED__` 项，通过 `__PYTEST_PASSED__` 项、跳过 `__PYTEST_SKIPPED__` 项（0 failed 目标以实测为准）。
-- **本机实测覆盖率**：总覆盖率 `__COVERAGE_TOTAL__%`，`encryption.py` 行覆盖率 `__ENCRYPTION_COVERAGE__%`。
+- **全量测试规模**：pytest 收集 `2385` 项，通过 `2368` 项、跳过 `17` 项（既有环境/平台条件跳过），**0 failed**（耗时约 6 分 12 秒，含 wheel 真构建对账 6/6 实跑）。
+- **本机实测覆盖率**：总覆盖率 `79.36%`（门禁 ≥75%），`encryption.py` 行覆盖率 `93.96%`（门禁 ≥85%）；`fusion.py` `100.0%`、`backup_retention.py` `97.14%`（均 ≥85%）。
 - **CI / 发版门禁项**（以 GitHub Actions 与本机发版流水线实测通过结果为准保留）：
   - Ruff 静态检查 0 豁免通过；
   - mypy 1.14.1 门禁覆盖 10 个核心模块、0 error（无 `disable_error_code`）；

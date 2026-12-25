@@ -28,6 +28,22 @@ MindForge 有两类「版本」概念，升级时**千万不要混淆**：
    - **盲索引磁盘与 rekey**：加密库会自动建 `memory_blind_index`（派生 keyed-hash 索引，明文词项不落盘），占用额外磁盘；`rekey` 会自动按新密钥代际重建。不需要时设 `MINDFORGE_BLIND_INDEX=0`。
    - **可选密钥托管**：如需遗忘口令找回能力，可在升级后执行 `MindForge key-recovery create` 生成 escrow 与 `MFREC1-` 恢复密钥（详见 `RUNBOOK_RECOVERY_KEY.md`）；不开启则保持纯口令派生模型不变。
 
+## 升级到 6.9.29（补丁热修版）
+
+6.9.29 是**向后兼容的安全与数据正确性补丁版**：**无 `schema_version` 变更**（仍为 `_LATEST_DB_VERSION = 2`），新表/索引结构均为幂等兼容补建，既有公开 API 签名不变（`MindForge.add` 仅新增可选关键字参数 `created_at`，CLI `key-recovery create` 仅新增覆盖确认开关 `--force`/`--yes`）。
+
+**升级步骤**：
+1. 照常先用 `MindForge backup` 生成包含 DB 与 `.key` 的完整 ZIP 备份（见上方「先备份，再升级」命令），并**停掉旧版本进程**（MCP / REST / daemon / 脚本写者）——跨进程 `key_generation` 代际纪律不变。
+2. 在目标虚拟环境执行 `python -m pip install --upgrade "mindforge-memory==6.9.29"` 后重启服务。
+3. 升级后建议检查：
+   - **托管用户**：重跑一次 `MindForge key-recovery create --force`（escrow 已存在时 `--force` 覆盖确认所需；若生成新恢复密钥请更新离线备份）确认 escrow 与当前库/密钥文件匹配，并在库副本上演练一次恢复流程。
+   - **旧 `.bak` 文件**：`rekey` / `reset-password` 留下的 `<key_file>.bak` 仍能解开重置前的历史数据库备份，确认新口令可用后安全删除或离线妥善保管，勿长期堆积在工作目录（见 [SECURITY.md](../SECURITY.md) 与 [RUNBOOK_RECOVERY_KEY.md](RUNBOOK_RECOVERY_KEY.md)）。
+
+**非 breaking 但需知晓的语义修正（数据正确性修复）**：
+- **对话导入时间戳保真**：导入 ChatGPT / Claude 对话现在保留原始消息时间戳（含合法 epoch `0.0`）写入 `created_at`；导入后历史时间线反映原始消息时间而非导入时刻。若你的外部脚本此前依赖「按导入时间过滤刚导入数据」，请改用导入批次 ID 或导入前后记录 ID 差集。Python API `MindForge.add` 新增可选参数 `created_at` 不影响既有调用。
+- **加密库跨 Agent 共享（`agent_shared_memories`）**：修复了加密库上该接口此前写入异常数据的问题，现在写入正确密文与盲索引。**对 6.9.29 之前通过此接口在加密库写入过的异常共享数据，建议检查并清理/重建，或经标准共享接口重新共享一次**（先备份再处理）。
+- **搜索 `compressed_into` 去重顺序修复**：修复了压缩/去重排序掩蔽存活副本的问题——原本被误隐藏的存活副本将重新可召回，因此部分检索查询的返回条数可能从偏少恢复为正确值。
+
 ## 标准升级步骤（PyPI 安装）
 
 ```bash

@@ -2,6 +2,9 @@
 
 > 自 **v6.9.28** 起支持：`MindForge key-recovery` 子命令提供加密恢复密钥托管（escrow）创建与遗忘旧口令后的口令重置。
 > 相关底层能力由 `mindforge.core.encryption.create_key_escrow` 与 `reset_password_with_recovery_key` 提供。
+> **v6.9.29 故障安全增强**：`create` 覆盖已存在 escrow 需显式 `--force`（或 `--yes`）确认；`reset-password` 增加 `<key_file>.lock` 跨进程排他锁与派生加密向量前置拒绝，并修复了旧版失败路径可能误删 `.rekey-tmp` 预写密钥文件导致恢复材料丢失的风险（详见 §5 失败恢复状态机）。
+
+> **凭据输入安全提醒（v6.9.29）**：CLI 读取 `MINDFORGE_PASSWORD` / `MINDFORGE_RECOVERY_KEY` / `MINDFORGE_NEW_PASSWORD` 后会立即从进程 env 清除以减少子进程继承，但 **shell 启动前的历史记录与外部进程仍可能看到它们**——尤其 **`VAR=值 cmd` 行内环境变量前缀同样会被 bash/zsh 记入 history**。优先使用 TTY 交互隐藏输入，或在 shell 中用 `read -s VAR` 后 `export VAR` 再执行命令。`--password` / `--recovery-key` 参数在 `ps` 进程列表中可见。`--yes`（非 TTY 确认）只是防误触确认，**不是身份权限校验**。
 
 ---
 
@@ -80,11 +83,25 @@ CLI 在 stdout 输出：
 
 非 TTY 且未提供 `MINDFORGE_PASSWORD`/`--password` 时：不会卡 `input()` 或 `getpass`，直接输出中文错误到 stderr 并以非 0 退出。
 
+### 3.5 目标 escrow 文件已存在时的覆盖保护（v6.9.29 新增）
+
+自 v6.9.29 起，若默认路径（`<key_file>.recovery.json`）或 `--escrow-path` 指定的 **escrow 文件已存在**，`create` 默认**拒绝覆盖并以非 0 返回码退出**，错误信息会明确提示继续执行将使旧恢复密钥作废：
+
+- **确认要重建/刷新托管**（例如普通 `rekey` 换 DEK 后旧 escrow 失效需重建，见 §5.2）：**先手动复制备份旧 escrow 文件**到安全位置，再显式加 **`--force`**（或 `--yes`）执行：
+  ```bash
+  MindForge --db-path /data/memory.db key-recovery create --force
+  ```
+- **旧恢复密钥覆盖即作废**：`--force` 成功生成并覆盖 escrow 后，若本次使用了新生成的随机恢复密钥，**旧恢复密钥立即无法再解开新的 escrow 文件**；请立即用 stdout 新输出的 `MFREC1-...` 替换离线保管记录并安全销毁旧纸条/旧密码管理器条目。若覆盖中途失败，请以你事先备份的旧 escrow 副本为准恢复。
+
 ---
 
 ## 4. 口令重置：`key-recovery reset-password`
 
 适用：已经创建过 escrow 并持有对应恢复密钥，但**忘记了当前口令**。无需提供旧口令。
+
+> **v6.9.29 执行前提与并发约束**：
+> - **跨进程排他锁**：`reset-password` 会获取 `<key_file>.lock` 跨进程排他锁，防止两个重置/重加密流程并发改同一密钥文件。该锁只约束同样遵守该锁协议的进程；**运维最佳实践仍是先停止所有访问同一库的 daemon / MCP / REST 等写进程**再执行，避免业务并发写与 `key_generation` 代际保护相互干扰。
+> - **派生向量加密前置拒绝**：与正常 `rekey` 一致，**若库开启了派生加密（`MINDFORGE_ENCRYPT_DERIVED` / `encrypt_derived`）或仍存在 v2 `MFv2` sealed 加密派生向量，`reset-password` 会在修改数据库前拒绝执行**。需先关闭派生加密开关并清理/重建 v2 向量后重试（详见 [ADR-001-derived-data-encryption.md](ADR-001-derived-data-encryption.md)）。
 
 ### 4.1 推荐方式 A：环境变量 + `--yes`（脚本 / 非交互运维）
 
@@ -99,9 +116,14 @@ unset MINDFORGE_RECOVERY_KEY MINDFORGE_NEW_PASSWORD
 
 默认路径推导省略写法（key 默认解析为 `/data/.key`，escrow 默认 `/data/.key.recovery.json`）：
 
+> ⚠️ **不要用 `VAR=值 MindForge ...` 行内前缀传密钥**：bash/zsh 会把整条命令（含恢复密钥明文）记入 `~/.bash_history` / `~/.zsh_history`。推荐用 `read -s` 无回显读入再导出：
+
 ```bash
-MINDFORGE_RECOVERY_KEY='...' MINDFORGE_NEW_PASSWORD='...' \
-  MindForge --db-path /data/memory.db key-recovery reset-password --yes
+read -rsp "Recovery key: " MINDFORGE_RECOVERY_KEY && echo
+read -rsp "New password: " MINDFORGE_NEW_PASSWORD && echo
+export MINDFORGE_RECOVERY_KEY MINDFORGE_NEW_PASSWORD
+MindForge --db-path /data/memory.db key-recovery reset-password --yes
+unset MINDFORGE_RECOVERY_KEY MINDFORGE_NEW_PASSWORD
 ```
 
 ### 4.2 推荐方式 B：交互终端（全部隐藏提示输入）
@@ -134,12 +156,27 @@ MindForge --db-path /data/memory.db key-recovery reset-password
 
 底层 `reset_password_with_recovery_key` 成功返回 `success` / `rekeyed_count` / `key_file` / `escrow_path` / `escrow_updated` 等字段，CLI 会展示这些信息：
 
-1. **事务重加密**：数据库内加密记忆在事务保护下重加密到新口令（`rekeyed_count` 为重加密条数）；失败不会留下半新半旧的混合口令状态。
-2. **旧密钥自动备份为 `.bak`**：旧密钥文件被备份（默认 `<key_file>.bak` 命名），便于核对与紧急回滚参考。请在确认新口令完全可用后，妥善归档或安全删除 `.bak`，避免遗留混淆。
+1. **事务重加密与原子替换**：数据库内加密记忆（含归档与 `MFENC1:` 派生文本列）在事务保护下重加密到新口令对应的新 DEK（`rekeyed_count` 为重加密条数），随后经预写 `.rekey-tmp` → 备份旧 `.key` 为 `.bak` → 原子替换正式 `.key` 的顺序完成切换，并用同一恢复密钥重新封装 escrow。
+2. **旧密钥自动备份为 `.bak`（重要安全提醒）**：旧密钥文件备份为 `<key_file>.bak`（0600/权限收紧），用于回滚与救援。**旧 `.bak` 配合旧口令仍能解开重置前生成的历史数据库备份**——它不是无用的废文件。请在确认新口令完全可用、确认无需回滚到重置前快照后，安全删除 `.bak` 或离线妥善保管，不要长期留在默认工作目录中。
 3. **Escrow 自动更新**：`escrow_updated` 表示 escrow 是否已用**同一恢复密钥**同步更新到新密钥文件状态。
-   - 正常为 `True`（是）：同一个恢复密钥以后可再次执行 `reset-password`（二次重置），无需重新抄写新恢复密钥。
-   - 若出现 `escrow_updated=False`：请立刻用**新口令**再执行一次 `key-recovery create --escrow-path <同一escrow路径>` 刷新托管文件（若换新恢复密钥，务必替换旧记录）。
-4. **立即验证**：执行一次带 `MINDFORGE_PASSWORD=新口令` 的 `MindForge stats` 或 `search`，确认数据完整可读。
+   - 正常为 `True`：同一个恢复密钥以后可再次执行 `reset-password`，无需重新抄写新恢复密钥。
+   - 若 `escrow_updated=False` 或报错「数据库与密钥文件已切换到新口令，但恢复托管文件更新失败」：按下方 **§5.1 情形 c** 处理（直接用新口令验证登录，再 `create --force` 重建 escrow）。
+4. **立即验证**：执行一次带 `MINDFORGE_PASSWORD=新口令` 的 `MindForge stats` 或 `search`（验证完建议清理会话内变量），确认数据完整可读。
+
+### 5.1 失败恢复状态机（v6.9.29 核心故障安全承诺）
+
+> **背景与修复说明**：6.9.28 版本在极端失败分支下曾因清理预写临时文件而误删 `.rekey-tmp`，若当时数据库文件已切换而新正式密钥文件未就位，会导致仅凭内存新口令难以直接恢复的问题；**该风险已在 6.9.29 修复**。6.9.29 起 `.rekey-tmp`（重加密期间预写的新口令密钥文件副本）遵循**「绝不在状态不确定时删除」**原则，CLI 会按真实落盘状态给出明确错误指引：
+
+| 情形 | 报错/状态特征 | 数据库与正式 `.key` 当前状态 | 正确处置步骤（照此操作，切勿乱删文件） |
+| --- | --- | --- | --- |
+| **a) 已明确回滚** | 错误明确写明**「数据库已回滚到原密钥」**（rollback completed） | 数据库与正式 `.key` 均保持原状，未切到新口令 | **无需任何修复**，直接用**原口令**正常解锁使用即可；排查失败原因（如磁盘空间不足）后再重试 |
+| **b) 回滚未完成 / 状态不确定** | 错误提示回滚未完成或状态不确定，并**给出 `.rekey-tmp` 的具体路径** | 库与密钥文件处于切换中间态，`.rekey-tmp` 保存着**新口令派生的密钥副本** | **绝对不要删除 `.rekey-tmp`！** 先立即停止所有读写该库的进程；将当前 `.db`（连同 `-wal`/`-shm` 若存在）、正式 `.key`、`.bak` 与 `.rekey-tmp` **整体复制备份到独立目录**；重新打开库时，内置 `_maybe_recover_rekey` 启动恢复逻辑可能自动协助完成未完成的替换，或联系维护者支持并提供脱敏错误信息 |
+| **c) 库已切到新口令、仅托管更新失败** | 错误明确说明**「数据库与密钥文件已切换到新口令，但恢复托管文件更新失败」** | 数据已完整加密在新 DEK 下，正式 `.key` 已是新口令对应版本 | **直接用新口令正常登录库**（先备份当前库与 `.key`）验证数据完好；然后用原恢复密钥重新执行 `MindForge key-recovery create --force`（或 `--escrow-path` 指定原路径）**为新 DEK 重建托管文件**。注意：此时若生成新随机恢复密钥，必须替换离线保存的旧恢复密钥；也可在 create 时显式传 `--recovery-key` 使用原恢复密钥材料以保持不变 |
+
+### 5.2 普通 `rekey` 与托管 escrow 的关系（重要）
+
+- **普通 `rekey` 不会自动重写或绑定代际更新 escrow**（属于后续大版本演进能力）：执行普通 `rekey`（换口令或 `--upgrade-only`）会改变库 DEK 或密钥派生参数，旧 escrow 封装的仍是旧 DEK，**普通 rekey 后旧 escrow 将失效**。
+- 若你希望 `rekey` 后继续保留遗忘口令找回能力，请在 `rekey` 完成后执行一次 `MindForge key-recovery create --force` 刷新托管，并按提示妥善保存恢复密钥（若使用 `--force` 生成了新随机恢复密钥，务必更新离线备份）。
 
 ---
 
@@ -166,8 +203,8 @@ A：非 TTY 环境不会弹交互提示，请检查三个环境变量是否已�
 **Q3：`create` 报「当前口令验证失败或密钥文件不可用」**
 A：说明输入的 `MINDFORGE_PASSWORD` 与该 `.key` 的 `verify_blob` 不匹配（口令错误或 `.key` 不是该库的密钥）。`create` 在口令验证失败时**不会创建 escrow**。
 
-**Q4：`reset-password` 失败（恢复密钥错误 / escrow 损坏）会损坏现有数据库吗？**
-A：不会以半完成状态提交——底层在事务保护下重加密，验证失败会报错并以非 0 退出；CLI 不会回显你输入的恢复密钥或新口令。若持有旧口令，仍可用原口令打开库；若旧口令已遗忘但 escrow 有副本，可换用备份的 escrow 重试。
+**Q4：`reset-password` 失败（恢复密钥错误 / escrow 损坏 / 磁盘写入异常）会损坏现有数据库吗？**
+A：恢复密钥错误或 escrow 解密失败会在动库前直接拒绝。若在写入阶段发生系统级异常，6.9.29 不会留下不可辨别的静默状态，也不会在状态不确定时删除 `.rekey-tmp`——请**严格按错误消息对照 §5.1 失败恢复状态机 a/b/c 处置**（尤其是情形 b 下切勿删除 `.rekey-tmp`，先整体备份 `.db`/`.key`/`.rekey-tmp`）。CLI 不会回显你输入的恢复密钥或新口令。
 
 **Q5：第一次 reset 成功后，又忘了刚设的新口令怎么办？**
 A：只要 `escrow_updated=True` 且你仍持有**同一个恢复密钥**与对应 escrow 文件，直接再次执行 `reset-password` 设一个更新的口令即可（支持同一恢复密钥多次重置）。

@@ -4,11 +4,15 @@
 
 MindForge is a local-first encrypted memory system — security is core to the project.
 
-If you discover a security vulnerability, please report it responsibly:
+If you discover a security vulnerability, please report it responsibly (do **not** open a public issue, as public issues expose vulnerability details before a fix exists):
 
-1. **Email**: 2638895480@qq.com
-2. **Subject line**: `[SECURITY] MindForge — <brief description>`
-3. **Include**: steps to reproduce, affected version, potential impact
+1. **Primary — GitHub Private Vulnerability Reporting**: https://github.com/opok-ops/MindForge/security/advisories/new (private reporting is enabled on this repository; details stay private to maintainers inside a GitHub Security Advisory).
+2. **Backup — Email**: 2638895480@qq.com with subject line `[SECURITY] MindForge — <brief description>` (if you cannot access GitHub).
+3. **Include**: steps to reproduce, affected version, potential impact, and any suggested mitigation. Please avoid sending plaintext secrets or real user data in reports.
+
+## Supported Versions
+
+Only the **latest released patch version** receives security fixes and dependency security updates (e.g., within the `6.9` series, only its newest published patch such as the current latest `6.9.x` release). Older patch versions are not backported; please upgrade to the latest patch release of your series after following the upgrade runbook.
 
 ## Response Timeline
 
@@ -57,13 +61,16 @@ The optional REST API binds to `127.0.0.1` by default and **defaults to fail-clo
 | 演变历史预览与理由 | `memory_evolutions.from_preview` / `to_preview` / `reason` | v6.9.27 起加密库中**默认加密** | 密文带 `"MFENC1:"` 前缀；读取时透明解密；兼容历史明文行。**该保护独立于 `MINDFORGE_ENCRYPT_DERIVED` 开关**（该开关仍只控制向量） |
 | 记忆笔记正文 | `memory_notes.content` | v6.9.27 起加密库中**默认加密** | 同上：带 `"MFENC1:"` 前缀、透明解密、兼容历史明文行，不依赖 `MINDFORGE_ENCRYPT_DERIVED` |
 | 知识图谱实体与描述 | `knowledge_graph.entity` / `.description` | **明文派生** | 由正文抽取，**不随 `MINDFORGE_ENCRYPT_DERIVED` 加密** |
+| 知识图谱关系两端实体名 | `graph_relations.from_entity` / `graph_relations.to_entity`（另有 `relation_type`） | **明文派生** | 关系边两端实体名称与关系类型明文保存，**不随 `MINDFORGE_ENCRYPT_DERIVED` 加密** |
+| 记忆标签 | `memories.tags`（JSON 数组） | **明文元数据/派生** | 标签常含主题关键词，明文存储且用于检索过滤，**不随 `MINDFORGE_ENCRYPT_DERIVED` 加密** |
 | 审计明细 | `audit_log.details` | **明文派生** | 含操作上下文，**不随 `MINDFORGE_ENCRYPT_DERIVED` 加密**；备份/同步时按同敏感级处理 |
 | 全文索引 | `memory_fts`（contentless FTS5） | 加密库中**为空** | 加密正文无法建明文 FTS5 索引；检索走其他路径 |
 | 时间有效性元数据 | `memories.valid_from/valid_to`（以及 `created_at` 等时间列） | **明文元数据** | bi-temporal 查询字段与时间列不加密；**加密库下 temporal（第 5 路）检索直接跳过** |
 
 **加密库功能代价与边界事实**：
 - 加密库中 FTS5 表为空、第 5 路 temporal 检索跳过；若未安装 `[embedding]` 向量扩展，实际启用的检索路为 3 路（TF-IDF + fuzzy + 部分场景 graph），安装向量扩展后为 3~4 路而非完整 6 路。
-- 加密库 fuzzy 候选在 SQL 预算内**优先取新记忆（`created_at DESC`）**并透传截断提示；v6.9.28 起新增 DEK 域分离派生 HMAC 子密钥的 **keyed-hash 盲索引 `memory_blind_index`**（明文词项不落盘，事务内同步维护）：当候选窗口确实截断时优先按盲索引命中票数召回**窗口外老记忆**（`MINDFORGE_BLIND_INDEX=0` 可禁用；0 命中回退原窗口路径）。`rekey` 同事务清空盲索引并按新 `key_generation` 流式重建；GDPR 擦除会额外表清理该索引（不计入 17 表 `table_counts` 口径）。盲索引哈希仍属派生元数据，应按敏感派生数据对待。向量暴力扫描排序确定化，且改为**流式分块 + 有界 O(top_k) 最小堆**，取消默认 10 万条扫描硬顶（可用 `max_scan` 显式限量）。单路 `search` 内部仍是 max-score 融合；多视角入口 `search_broad`/`search_enhanced` 默认标准 RRF（`rrf_k=60.0`）。
+- 加密库 fuzzy 候选在 SQL 预算内**优先取新记忆（`created_at DESC`）**并透传截断提示；v6.9.28 起新增 DEK 域分离派生 HMAC 子密钥的 **keyed-hash 盲索引 `memory_blind_index`**（明文词项不落盘，事务内同步维护）：当候选窗口确实截断时优先按盲索引命中票数召回**窗口外老记忆**（`MINDFORGE_BLIND_INDEX=0` 可禁用；0 命中回退原窗口路径）。`rekey` 同事务清空盲索引并按新 `key_generation` 流式重建；GDPR 擦除会额外表清理该索引（不计入 17 表 `table_counts` 口径）。盲索引哈希仍属派生元数据，应按敏感派生数据对待（泄露面细节见下条）。向量暴力扫描排序确定化，且改为**流式分块 + 有界 O(top_k) 最小堆**，取消默认 10 万条扫描硬顶（可用 `max_scan` 显式限量）。单路 `search` 内部仍是 max-score 融合；多视角入口 `search_broad`/`search_enhanced` 默认标准 RRF（`rrf_k=60.0`）。
+- **盲索引泄露面精确说明（`memory_blind_index`）**：`token_hash` 为 HMAC-SHA256 截断前 **16 字节**（32 hex 字符），HMAC 子密钥由当前 DEK 经域分离（`HMAC-SHA256(DEK, "mindforge-blind-index-v1")`）派生。攻击者**只有数据库文件而没有 DEK** 时无法直接反推出明文词项；但哈希是确定性的——**相同 token 的哈希相等性、词项文档频率与跨记忆共现分布会暴露**，存在频率分析或对有限候选关键词做关联比对的残余风险，因此库文件（含盲索引表）必须按敏感派生数据整体保护。`rekey` 更换 DEK 会派生新 HMAC 子密钥并清空重建旧代际索引（前向隔离）。**碰撞不会导致越权泄露**：16 字节截断仅用于候选命中预筛，盲索引召回的候选行仍会进入正文内存解密（`_plaintext_for_index`）与真实相似度比对，理论碰撞最多多带入一个候选行并被后续正文比对过滤。
 - 10 万条规模 TF-IDF 内存索引水合后进程内存约 **~700 MB**（约为 98 MB 库文件的 ~7 倍），无横向扩展能力。
 
 **处理要求**：上述派生数据与明文元数据仍属于派生个人数据（GDPR 视角），必须在备份、同步、共享与泄露处置中按**与正文同等敏感级别**处理。向量派生加密开关 `MINDFORGE_ENCRYPT_DERIVED` / `encrypt_derived` 默认关闭，仅对加密库生效；存在加密派生向量时 `rekey()` 会 fail-closed，详见 [docs/ADR-001-derived-data-encryption.md](docs/ADR-001-derived-data-encryption.md)。备份、迁移与换钥操作手册见 [docs/BACKUP_AND_RESTORE.md](docs/BACKUP_AND_RESTORE.md) 与 [docs/RUNBOOK_KEY_RECOVERY.md](docs/RUNBOOK_KEY_RECOVERY.md)。
@@ -75,6 +82,12 @@ The optional REST API binds to `127.0.0.1` by default and **defaults to fail-clo
 - **Daemon (`MindForge daemon`)** (v6.9.27): reads `MINDFORGE_PASSWORD` from its environment to unlock an encrypted store at startup.
 - **Fail-closed on missing password** (v6.9.27): when the target database is encrypted and no password (or key file) is available, MCP and daemon **refuse to start with a non-zero exit code** rather than opening the database in plaintext or silently misreading it.
 - **Password loss & optional key escrow (v6.9.28)**: By default (pure password-derived DEK, escrow not created), MindForge does **not** hold a master key or backdoor — if you forget the password with no unlocked session or external backup, content is mathematically unrecoverable. **Optional opt-in escrow** (`create_key_escrow` / `key-recovery create` CLI) creates a `.recovery.json` escrow encrypted with a separate `MFREC1-...` recovery key, allowing password reset via `key-recovery reset-password` (same recovery key reusable because escrow is re-sealed to it after reset). Even with escrow, **losing both the password and the recovery key (or the escrow file) remains mathematically unrecoverable**; keep the recovery key offline and separate from the escrow file. Runbooks: [docs/RUNBOOK_RECOVERY_KEY.md](docs/RUNBOOK_RECOVERY_KEY.md) (escrow recovery) and [docs/RUNBOOK_KEY_RECOVERY.md](docs/RUNBOOK_KEY_RECOVERY.md) (rekey/.bak recovery).
+
+### Key Recovery CLI Credential & `.bak` Handling（v6.9.29 补充）
+
+- **命令行参数暴露（`ps` / shell history）**：`MindForge key-recovery ... --password '...'` 或 `--recovery-key '...'` 会把明文口令/恢复密钥暴露在多用户主机的进程列表（`ps`）与 shell history 文件中；CLI 会打印 stderr 警告，仅限临时受控测试使用。
+- **环境变量暴露与行内前缀陷阱**：`MINDFORGE_PASSWORD` / `MINDFORGE_RECOVERY_KEY` / `MINDFORGE_NEW_PASSWORD` 在设置期间可被同机高权限（或同用户特定场景下的进程枚举）读取。**自 6.9.29 起 CLI 读取后会立即从进程 `os.environ` 清除这些变量以减少子进程继承**，但这**无法清除父 shell 的环境、外部启动器记录或 shell 历史**；尤其 **`VAR=值 cmd` 行内环境变量前缀同样会被 bash/zsh 原样记入 history**。优先使用 TTY `getpass` 隐藏交互输入，或 `read -s VAR` 后 `export VAR` 分步执行并在完成后 `unset VAR`。`key-recovery` 非 TTY 下的 `--yes` **只是防误触确认，不是身份或权限校验**。
+- **`.bak` 密钥备份处理纪律**：`rekey` 与 `key-recovery reset-password` 会在密钥文件旁生成旧密钥文件备份（`<key_file>.bak`，POSIX 下权限收紧为 `0600`，Windows 为 best-effort ACL 收紧），用于回滚与救援。**旧 `.bak`（配合旧口令）仍能解开重置前生成的历史数据库备份**；确认新口令与恢复流程验证正常、不再需要回滚到重置前快照后，应安全删除或离线妥善保管 `.bak`，不要长期堆积在默认数据目录中。
 
 ## API Security Baseline
 
@@ -111,13 +124,14 @@ Deployment hardening checklists (including **MCP stdio trust model**) are mainta
 - 记忆正文（`memories` 正文、版本历史、笔记正文、演变预览）的机密性与完整性。
 - 加密口令与派生密钥（AES-256 密钥永不落盘明文，仅存在于解锁后的进程内存）。
 - 密钥文件 `.key`（含 salt / `kdf_params` / `verify_blob`）——虽不含明文密钥，但它是**离线口令暴破**的直接输入，必须保密与限制权限。
+- **恢复托管材料（v6.9.28 起可选）**：escrow 托管文件（默认 `<key_file>.recovery.json`）与恢复密钥（`MFREC1-...`）——前者是恢复密钥加密保护的 DEK 副本，后者是解开它的凭据，二者组合构成 `.key` 口令通道之外的**第二条解库/重置口令通道**。
 - 访问凭据：`MINDFORGE_API_KEY`、`MINDFORGE_ADMIN_KEY`、`MINDFORGE_MCP_SECRET`、Webhook 签名 secret、外部 LLM/Embedding API key。
 - 备份与导出物（ZIP 备份、数据库在线快照、JSON/CSV/Markdown 明文导出、GDPR 导出文件）及审计日志的完整性。
 
 ### 2. 信任边界（Trust Boundaries）
 
 1. **本机 OS 用户边界**：同一操作系统用户（以及 root/Administrator）可以读取进程内存、环境变量和文件。MindForge 的加密与权限防护针对**磁盘文件与跨网络访问**，无法防御已取得同机用户/root 权限的攻击者。
-2. **进程 ↔ 磁盘文件**：落盘静态加密只保护标为「加密」的列；元数据（时间戳、category、privacy 标记）、KG 实体、审计明细仍为明文。
+2. **进程 ↔ 磁盘文件**：落盘静态加密只保护标为「加密」的列；元数据（时间戳、category、privacy 标记、`memories.tags` 标签 JSON）、KG 实体与关系实体名（`graph_relations`）、审计明细仍为明文。
 3. **HTTP 客户端 ↔ REST 服务**：经 `_check_auth`、Host/Origin 校验、CSRF Content-Type 检查、请求体 10 MB 上限与分级限流。默认 `127.0.0.1` + `MINDFORGE_ALLOW_NOAUTH=0`。
 4. **MCP 宿主进程 ↔ stdio MCP Server**：stdin 写入方默认可信；`MINDFORGE_MCP_SECRET` 仅加固 `initialize` 握手，不改变「能写 stdio 即可信」的模型。严禁把 stdio 桥接到网络。
 5. **MindForge ↔ 外部服务（仅 opt-in）**：URL 连接器、Webhook、远程 Embedding、benchmark LLM answerer/judge、首次模型下载。一旦启用，相应正文/上下文会离开本机信任域。
@@ -135,7 +149,10 @@ Deployment hardening checklists (including **MCP stdio trust model**) are mainta
 **明确不在防护范围内（Out of scope / Residual risk）**：
 - 已取得宿主同 OS 用户或 root/Administrator 权限的攻击者（可读取进程内存中已解密的密钥与正文）；物理接触未锁定终端。
 - 弱口令字典攻击：scrypt 只提高成本、不消除低熵口令风险；口令必须由用户保证强度（建议 ≥16 字符高熵口令）。
-- 未加密的明文元数据泄露（时间戳、KG 实体名、审计 details、类目、隐私级别）与派生 v2 加密开启前的历史明文向量。
+- 未加密的明文元数据泄露（时间戳、KG 实体名与 `graph_relations` 关系实体名、`memories.tags` 标签、审计 details、类目、隐私级别）与派生 v2 加密开启前的历史明文向量。
+- **Escrow 材料组合泄露（若开启可选托管）**：攻击者若**同时获得 escrow 文件与对应恢复密钥（`MFREC1-...`）**，即可在**不知道旧口令**的情况下解出 DEK 并重置数据库口令——两者必须离线分地存放。普通 `rekey` 更换 DEK 后旧 escrow 不会自动重写而会失效，需重新执行 `key-recovery create --force`。
+- **恢复密钥 stdout/日志泄露**：`key-recovery create` 生成的随机恢复密钥只在终端 stdout 显示一次、不落盘明文；若终端开启会话录制/回滚缓冲被他人读取或命令在 CI 输出采集中运行，恢复密钥可能被日志记录。请在干净交互终端运行并立即离线转存。
+- **托管文件脱离备份副本**：escrow 文件默认独立存放、**不随备份 ZIP 自动打包**；换机或恢复旧库备份后若未人工同步最新 escrow 文件，托管找回可能失效（详见 [docs/RUNBOOK_RECOVERY_KEY.md](docs/RUNBOOK_RECOVERY_KEY.md)）。
 - 未使用 TLS 的远程/HTTP embedding 或 HTTP 反代链路被中间人嗅探。
 - 用户主动安装并加载的恶意插件（无沙箱）。
 - 误用配置：`MINDFORGE_ALLOW_NOAUTH=1` 开放给不可信本机其他用户；把 stdio MCP 桥接到网络；把含 `.key` 的备份公开分享。
@@ -170,4 +187,10 @@ Deployment hardening checklists (including **MCP stdio trust model**) are mainta
 
 ## Disclosure
 
-We follow coordinated disclosure. Please do not publish details publicly until a fix is released.
+We follow coordinated disclosure (协调披露):
+
+- **Embargo window**: we coordinate a default **90-day** embargo period with the reporter (adjustable by mutual agreement according to severity and remediation complexity; actively exploited critical issues may be handled on an expedited timeline). Please do not publish vulnerability details or proof-of-concept exploits publicly before the fix release and advisory publication.
+- **Fix release & advisory**: once a fix is released (typically as a patch release for the latest supported version), we publish a **GitHub Security Advisory** (https://github.com/opok-ops/MindForge/security/advisories) detailing affected versions, impact, and upgrade guidance, together with release notes.
+- **CVE identifiers**: we request a **CVE identifier through GitHub's GHSA / CNA flow** as appropriate based on severity and public impact.
+- **Reporter credit**: with your permission, we credit reporters in the advisory and release notes (tell us if you prefer to remain anonymous).
+- **Repository protections**: GitHub **Secret scanning** and **push protection** are enabled to prevent accidental credential commits, and **Dependabot security updates** are enabled (in addition to weekly update PRs). These reduce exposure but do not replace private vulnerability reporting.

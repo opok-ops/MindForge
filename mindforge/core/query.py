@@ -309,16 +309,16 @@ def _parse_query_window(query: str,
         except (ValueError, KeyError, TypeError):
             continue
         s_iso, e_iso = w0.isoformat(), w1.isoformat()
-        label = s_iso if s_iso == e_iso else f"{s_iso}..{e_iso}"
-        return s_iso, e_iso, label
+        win_label = s_iso if s_iso == e_iso else f"{s_iso}..{e_iso}"
+        return s_iso, e_iso, win_label
 
     # 2) 相对词 → 锚换算
     if today is None:
         return None
     from datetime import timedelta as _td
     ql = q.lower()
-    offset = None
-    label = None
+    offset: Optional[int] = None
+    label: Optional[str] = None
     # v6.6.3（T4）：星期级表达精确解析——last Wednesday / 上周三。
     # 旧实现「上周三」只能蹭「上周」的 -7±3 粗窗且 label 错标为「上周」，
     # 英文 weekday 完全不支持。必须先于短语表（「上周三」含子串「上周」）。
@@ -685,7 +685,7 @@ class QueryEngine:
         BFS 上限 max_depth（默认 3），visited 剪枝防指数扩散。
         """
         import json as _jp
-        adjacency = {}
+        adjacency: Dict[str, List[Tuple[str, float, Any]]] = {}
         _loaded_ids = set()
 
         def load_adj(ids):
@@ -916,7 +916,7 @@ class QueryEngine:
 
         # ===== 第一阶段：多路召回 =====
         # score_map: {memory_id: score}，多路结果按 id 合并取最高分
-        score_map = {}
+        score_map: Dict[str, float] = {}
         # v6.3.0 explain：各路原始分数与胜出路径（仅 explain=True 时填充）
         breakdown_map: Dict[str, Dict[str, Any]] = {}
 

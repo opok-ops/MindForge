@@ -102,6 +102,11 @@ class MemoryConfig:
     也不因未接线字段的值抛错（``__post_init__`` 仅保留原有 ``key_file``
     锚定逻辑），仅在此显式标注「未接线」，调用方勿依赖其自动行为。
     显式传参 ``webhooks`` 等如需生效请直接调用 EventBus 对应方法。
+
+    v6.9.28 新接线字段（非 deprecated）：``fusion_strategy``（默认 ``"rrf"``，
+    用于主多路召回 ``search_broad`` / ``search_enhanced``；可设 ``"legacy"``）与
+    ``rrf_k``（默认 ``60.0``）。``search_multi`` 为保留首查优先序契约默认
+    ``"legacy"``，可经其 ``fusion_strategy`` 参数或环境变量切 ``"rrf"``。
     """
     db_path: str = "./data/memory.db"
     # v6.7.4 环境事故根治：旧默认 "./data/.key" 依赖 cwd——db 在临时目录而
@@ -142,6 +147,11 @@ class MemoryConfig:
     # v6.7.6 F5：派生数据（当前为向量 embedding）加密开关，默认关闭。
     # 仅对加密库生效；明文库即便显式开启也不生效（fail-safe）。
     encrypt_derived: bool = False
+    # v6.9.28：多路候选合并融合策略（"legacy" 或 "rrf"）与 RRF 平滑常数。
+    # 仅作用于门面 search_multi / search_broad / search_enhanced 的多路合并，
+    # 不改单路 QueryEngine.search 内部的分数尺度与 min_relevance 契约。
+    fusion_strategy: str = "rrf"
+    rrf_k: float = 60.0
     key_file_explicit: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self):

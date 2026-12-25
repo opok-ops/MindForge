@@ -570,6 +570,21 @@ class SearchVectorMixin:
         # 是垃圾单字符 key；改为对 original_id 与新记录 id 精准失效缓存。
         for _mid in restored_ids:
             self._memory_cache.invalidate(_mid)
+        # v6.9.29：恢复归档回 memories 后同事务同步盲索引（_blind_index_sync_tx
+        # 内部自行判断 ready 与加密引擎，未 ready 时安全跳过）。明文仅在内存中
+        # 用于计算 token HMAC，绝不写回 content 列或 FTS。先删旧 token_hash 再
+        # 插入新哈希，保证恢复后无孤儿盲行且索引状态保持 ready。
+        if self.encrypted and self.encryption and restored_ids:
+            _blind_items: List[Tuple[str, str]] = []
+            for _rid in sorted(restored_ids):
+                _r = conn.execute(
+                    "SELECT * FROM memories WHERE id = ? AND category != 'trash'",
+                    (_rid,)).fetchone()
+                if _r is not None:
+                    _blind_items.append(
+                        (_rid, self._plaintext_for_index(self._row_to_entry(_r))))
+            if _blind_items:
+                self._blind_index_sync_tx(conn, _blind_items)
         conn.commit()
 
         return {"restored": True, "memory_id": original_id}
@@ -746,18 +761,34 @@ class SearchVectorMixin:
         pool = top_k * 2
         scan_chunk = 2048
         heap = []  # (score, mem_id) 最小堆
+        # v6.9.29：categories / layers 条件下推到 SQL WHERE（仅参数化 ? 占位符，
+        # 列名硬编码白名单），避免无关类别高分向量先占满 top_k*2 堆池导致过滤后
+        # 结果远少于 top_k。空列表/None 保持原语义（不附加过滤），Python 侧
+        # 过滤保留作兜底。表列名与取值：memories.category / memories.layer（存 .value）。
+        _vec_where = ["m.category != 'trash'"]
+        _vec_params: List[Any] = []
+        if categories:
+            _cats = list(categories)
+            _vec_where.append(
+                "m.category IN (" + ",".join(["?"] * len(_cats)) + ")")
+            _vec_params.extend(_cats)
+        if layers:
+            _lyrs = [x.value if hasattr(x, "value") else str(x) for x in layers]
+            _vec_where.append(
+                "m.layer IN (" + ",".join(["?"] * len(_lyrs)) + ")")
+            _vec_params.extend(_lyrs)
         _vec_base_sql = (
             "SELECT me.memory_id, me.embedding"
             " FROM memory_embeddings me"
             " INNER JOIN memories m ON m.id = me.memory_id"
-            " WHERE m.category != 'trash'"
+            " WHERE " + " AND ".join(_vec_where) +
             " ORDER BY m.created_at DESC, me.rowid DESC"
         )
         if max_scan is not None and int(max_scan) > 0:
             cur = self._get_conn().execute(
-                _vec_base_sql + " LIMIT ?", (int(max_scan),))
+                _vec_base_sql + " LIMIT ?", _vec_params + [int(max_scan)])
         else:
-            cur = self._get_conn().execute(_vec_base_sql)
+            cur = self._get_conn().execute(_vec_base_sql, _vec_params)
         chunk = []
         _dim_mismatch = 0
         for mem_id, blob in cur:
@@ -1017,72 +1048,133 @@ class SearchVectorMixin:
     def rebuild_blind_index(self) -> Dict[str, Any]:
         """流式全量重建加密库盲索引（fetchmany(1000)，内存有界）。
 
-        重建期间 blind_index_state='building'，读路径不会使用半成品索引；
-        全部批次写入完成并核对 key_generation 未变后才标记 ready。
+        v6.9.29 原子性与并发互斥契约：
+        - 跨进程防重建风暴：使用独立锁文件 ``<db_path>.blind-index.lock``
+          （非阻塞获取；与密钥 rekey 的 ``.key.lock`` 完全分离，绝不交叉持锁，
+          无死锁环）。锁已被其他进程持有时不抛异常，返回
+          ``success=False, error='rebuild lock busy'``，读路径回退窗口扫描。
+        - 进 ``_write_gate`` 后 double-check：以实例级完成序号识别“本进程内
+          其他线程在我们排队写闸期间已完成一次全量重建”——此时复查
+          ``_blind_index_is_ready`` 为真即直接返回成功、不重复全扫；序号未变
+          的顺序显式调用仍执行真实重建（保留运维强制重建与既有测试契约）。
+        - 单事务原子提交：同一写事务内完成 ``BEGIN IMMEDIATE`` → 标记 building
+          与 ``DELETE`` 旧索引 → ``fetchmany(1000)`` 流式读取并分批
+          ``executemany`` 写入 token HMAC（中间绝不 commit）→ 同事务直接
+          ``conn.execute`` 写入 ``blind_index_key_generation`` 与
+          ``blind_index_state='ready'`` → 最后一次 ``conn.commit()``。
+        - 互斥论证：``_write_gate`` 使本实例 ``add_memory`` / ``update_memory``
+          等加密写路径（``@_with_write_gate``）在重建期间无法并发写入；其他进程
+          的写事务则被 SQLite ``BEGIN IMMEDIATE`` 写锁阻塞到本事务 commit 之后，
+          提交后它们看到 ready 并在各自业务事务内调用 ``_blind_index_sync_tx``
+          增量同步。因此“清空→ready”之间没有任何写事务能插入提交，窗口丢写从根
+          上消除；外部读事务也看不到未提交的 ``building``/残缺索引。任何异常先
+          ``rollback()`` 保持库内一致，再用独立小事务把状态置 ``stale`` 并
+          commit，绝不留下“ready 但索引残缺”的假 ready。
         """
         if not (self.encrypted and self.encryption):
             return {"success": False, "indexed": 0, "error": "blind index requires encryption"}
-        conn = self._get_conn()
-        with self._write_gate:
-            try:
-                cur_gen_row = conn.execute(
-                    "SELECT value FROM mindforge_meta WHERE key = 'key_generation'").fetchone()
-                start_gen = str(cur_gen_row[0]) if cur_gen_row else "1"
-                conn.execute(
-                    "INSERT OR REPLACE INTO mindforge_meta(key, value) "
-                    "VALUES('blind_index_state', 'building')")
-                conn.execute("DELETE FROM memory_blind_index")
-                conn.commit()
+        from mindforge.core.filelock import exclusive_file_lock
 
-                cur = conn.execute(
-                    "SELECT * FROM memories WHERE category != 'trash' ORDER BY rowid")
-                indexed = 0
-                buf: List[Tuple[str, str]] = []
-                try:
-                    while True:
-                        batch = cur.fetchmany(1000)
-                        if not batch:
-                            break
-                        for row in batch:
-                            mid = row["id"]
-                            entry = self._row_to_entry(row)
-                            text = self._plaintext_for_index(entry)
-                            for th in self._blind_hmac_hexes(self._blind_extract_tokens(text)):
-                                buf.append((th, mid))
-                            indexed += 1
-                        if buf:
-                            conn.executemany(
-                                "INSERT OR IGNORE INTO memory_blind_index(token_hash, memory_id) "
-                                "VALUES (?, ?)", buf)
-                            buf.clear()
-                        conn.commit()
-                finally:
-                    cur.close()
+        lock_file = str(self.db_path) + ".blind-index.lock"
+        seq_before = getattr(self, "_blind_rebuild_completed_seq", 0)
+        try:
+            with exclusive_file_lock(lock_file, timeout=0.0):
+                with self._write_gate:
+                    conn = self._get_conn()
+                    try:
+                        # 进程内并发排队去重：等待写闸期间已有线程完成重建且 ready
+                        if (getattr(self, "_blind_rebuild_completed_seq", 0) != seq_before
+                                and self._blind_index_is_ready(conn)):
+                            _cnt = int(conn.execute(
+                                "SELECT COUNT(*) FROM memory_blind_index").fetchone()[0])
+                            _gen_row = conn.execute(
+                                "SELECT value FROM mindforge_meta WHERE key = 'key_generation'"
+                            ).fetchone()
+                            return {
+                                "success": True,
+                                "indexed": _cnt,
+                                "key_generation": str(_gen_row[0]) if _gen_row else "1",
+                                "already_ready": True,
+                            }
+                        # 确保连接不携带外层未提交事务（BEGIN IMMEDIATE 前置条件）
+                        if conn.in_transaction:
+                            conn.rollback()
+                        indexed = 0
+                        conn.execute("BEGIN IMMEDIATE")
+                        try:
+                            cur_gen_row = conn.execute(
+                                "SELECT value FROM mindforge_meta WHERE key = 'key_generation'"
+                            ).fetchone()
+                            start_gen = str(cur_gen_row[0]) if cur_gen_row else "1"
+                            conn.execute(
+                                "INSERT OR REPLACE INTO mindforge_meta(key, value) "
+                                "VALUES('blind_index_state', 'building')")
+                            conn.execute("DELETE FROM memory_blind_index")
 
-                end_gen_row = conn.execute(
-                    "SELECT value FROM mindforge_meta WHERE key = 'key_generation'").fetchone()
-                end_gen = str(end_gen_row[0]) if end_gen_row else "1"
-                if end_gen != start_gen:
-                    self._blind_mark_stale(conn)
-                    conn.commit()
-                    return {"success": False, "indexed": indexed, "error": "key generation changed"}
-                conn.execute(
-                    "INSERT OR REPLACE INTO mindforge_meta(key, value) "
-                    "VALUES('blind_index_key_generation', ?)", (start_gen,))
-                conn.execute(
-                    "INSERT OR REPLACE INTO mindforge_meta(key, value) "
-                    "VALUES('blind_index_state', 'ready')")
-                conn.commit()
-                return {"success": True, "indexed": indexed, "key_generation": start_gen}
-            except Exception as exc:
-                conn.rollback()
-                try:
-                    self._blind_mark_stale(conn)
-                    conn.commit()
-                except sqlite3.Error:
-                    pass
-                logger.warning("盲索引全量重建失败: %s", exc)
-                return {"success": False, "indexed": 0, "error": "rebuild failed"}
+                            cur = conn.execute(
+                                "SELECT * FROM memories WHERE category != 'trash' ORDER BY rowid")
+                            buf: List[Tuple[str, str]] = []
+                            try:
+                                while True:
+                                    batch = cur.fetchmany(1000)
+                                    if not batch:
+                                        break
+                                    for row in batch:
+                                        mid = row["id"]
+                                        entry = self._row_to_entry(row)
+                                        text = self._plaintext_for_index(entry)
+                                        for th in self._blind_hmac_hexes(
+                                                self._blind_extract_tokens(text)):
+                                            buf.append((th, mid))
+                                        indexed += 1
+                                    if buf:
+                                        conn.executemany(
+                                            "INSERT OR IGNORE INTO memory_blind_index(token_hash, memory_id) "
+                                            "VALUES (?, ?)", buf)
+                                        buf.clear()
+                            finally:
+                                cur.close()
+
+                            end_gen_row = conn.execute(
+                                "SELECT value FROM mindforge_meta WHERE key = 'key_generation'"
+                            ).fetchone()
+                            end_gen = str(end_gen_row[0]) if end_gen_row else "1"
+                            if end_gen != start_gen:
+                                raise RuntimeError("key generation changed")
+                            conn.execute(
+                                "INSERT OR REPLACE INTO mindforge_meta(key, value) "
+                                "VALUES('blind_index_key_generation', ?)", (start_gen,))
+                            conn.execute(
+                                "INSERT OR REPLACE INTO mindforge_meta(key, value) "
+                                "VALUES('blind_index_state', 'ready')")
+                            conn.commit()
+                        except Exception:
+                            conn.rollback()
+                            raise
+                        self._blind_rebuild_completed_seq = seq_before + 1
+                        return {
+                            "success": True, "indexed": indexed,
+                            "key_generation": start_gen,
+                        }
+                    except Exception as exc:
+                        try:
+                            if conn.in_transaction:
+                                conn.rollback()
+                        except sqlite3.Error:
+                            pass
+                        try:
+                            self._blind_mark_stale(conn)
+                            conn.commit()
+                        except sqlite3.Error:
+                            pass
+                        logger.warning("盲索引全量重建失败: %s", exc)
+                        return {"success": False, "indexed": 0, "error": "rebuild failed"}
+        except (TimeoutError, OSError) as lock_exc:
+            # 仅捕获跨进程文件锁获取/释放异常（内层业务异常均已捕获并转为 dict）
+            logger.warning(
+                "盲索引重建锁繁忙（其他进程持有重建锁），跳过全量重建并回退窗口扫描: %s",
+                lock_exc)
+            return {"success": False, "indexed": 0, "error": "rebuild lock busy"}
 
 
     def _blind_entry_iter(self, conn, q_hashes: List[str], category: Optional[str],
@@ -1256,10 +1348,19 @@ class SearchVectorMixin:
                 and candidate_limit > 0 and total_cand > candidate_limit
                 and self._blind_index_enabled()):
             if not self._blind_index_is_ready(conn):
+                _rb_res: Dict[str, Any] = {}
                 try:
-                    self.rebuild_blind_index()
+                    _rb_res = self.rebuild_blind_index() or {}
                 except Exception as exc:
+                    _rb_res = {"error": str(exc)}
                     logger.warning("盲索引透明构建异常，回退候选窗口扫描: %s", exc)
+                if not self._blind_index_is_ready(conn):
+                    # 每次查询至多输出一次明确原因与候选规模的回退告警（不含明文）
+                    logger.warning(
+                        "盲索引未就绪，回退候选窗口扫描：reason=%s, total_candidates=%d, "
+                        "candidate_limit=%d",
+                        _rb_res.get("error", "state_not_ready_or_rebuild_skipped"),
+                        total_cand, candidate_limit)
             if self._blind_index_is_ready(conn):
                 q_hashes = self._blind_hmac_hexes(
                     self._blind_extract_tokens(query_lower, max_tokens=64))
@@ -1274,10 +1375,18 @@ class SearchVectorMixin:
             finally:
                 _cur.close()
 
+        fallback_used = {"flag": False}
+
+        def _tracked_fallback_iter():
+            # _blind_entry_iter 第一批无命中而实际回退窗口扫描时如实置位，
+            # 使 blind_used 不被误标为 True（区分盲索引召回与窗口兜底）。
+            fallback_used["flag"] = True
+            return _normal_iter()
+
         if use_blind:
             entries = self._blind_entry_iter(
                 conn, q_hashes, category, layer, candidate_limit, safe_offset,
-                scanned_holder, fallback=_normal_iter)
+                scanned_holder, fallback=_tracked_fallback_iter)
         else:
             entries = _normal_iter()
 
@@ -1385,20 +1494,28 @@ class SearchVectorMixin:
 
         scanned_n = scanned_holder["n"]
         end_pos = safe_offset + scanned_n
-        blind_used = bool(use_blind and end_pos > safe_offset)
-        truncated = (safe_offset + candidate_limit < total_cand) if use_blind else (end_pos < total_cand)
+        blind_fallback = bool(fallback_used["flag"])
+        blind_used = bool(use_blind and not blind_fallback and end_pos > safe_offset)
+        # blind_used 仅在真正走盲索引候选产出且未回退窗口时为 True（bool 契约不变）。
+        # candidate_truncated 对真实盲路径保持原“候选预算是否小于候选总数”口径；
+        # 对窗口/回退路径按实际窗口扫描结束位置是否越过全部候选判断。
+        truncated = (safe_offset + candidate_limit < total_cand) if blind_used else (end_pos < total_cand)
         self._last_fuzzy_meta = {
             "total_candidates": total_cand,
             "candidates_scanned": scanned_n,
             "candidate_limit": candidate_limit,
             "candidate_offset": safe_offset,
             "candidate_truncated": truncated,
+            # candidate_coverage 按实际扫描/覆盖的候选比例计算并限制在 [0,1]，
+            # 不再用候选预算上限（如 50000/60000=83.3%）冒充盲查只命中几十条时的覆盖。
             "candidate_coverage": (
-                round(min(1.0, (safe_offset + candidate_limit) / total_cand), 6)
-                if (use_blind and candidate_limit > 0 and total_cand > 0)
-                else (round(scanned_n / total_cand, 6) if total_cand > 0 else 1.0)),
+                round(min(1.0, max(0.0, scanned_n / total_cand)), 6)
+                if (blind_used and total_cand > 0)
+                else (round(min(1.0, max(0.0, end_pos / total_cand)), 6)
+                      if total_cand > 0 else 1.0)),
             "encrypted_scan": bool(self.encrypted),
             "blind_index": blind_used,
+            "blind_fallback": blind_fallback,
         }
         if truncated:
             logger.warning(

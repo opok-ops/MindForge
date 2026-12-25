@@ -59,3 +59,6 @@ scripts/_*
 # PR/讨论附件提交，本目录仅保留 .gitkeep 占位。
 benchmarks/results/*
 !benchmarks/results/.gitkeep
+
+# 测试 CLI 临时目录
+.cov_tmp*

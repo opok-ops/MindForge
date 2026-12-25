@@ -166,6 +166,22 @@ jobs:
           print(f'MCP tools: {len(tools)} OK')
           "
 
+  docker:
+    # v6.9.28：真实 Docker 构建与容器冒烟（ubuntu-latest 自带 Docker）。
+    # 脚本仅用标准库驱动 docker CLI，宿主机直接用 runner 自带 python3 即可。
+    name: docker (build & smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Build Docker image
+        run: docker build -t mindforge:ci .
+
+      - name: Docker container smoke
+        run: python3 scripts/docker_smoke.py mindforge:ci
+
   smoke-wheel:
     name: Wheel smoke (clean venv)
     runs-on: ubuntu-latest

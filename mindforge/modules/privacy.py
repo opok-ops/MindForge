@@ -50,10 +50,12 @@ class AccessGrant:
 
 
 SENSITIVE_PATTERNS = {
-    "phone": [r"1[3-9]\d{9}"],
+    # v6.9.29（B-9）：用数字前后向断言替代 \b——汉字属于 \w，紧贴中文的号码
+    # 在 \b 语义下反而无词边界；(?<!\d)/(?!\d) 既支持紧贴中文又防长数字串内嵌误报。
+    "phone": [r"(?<!\d)1[3-9]\d{9}(?!\d)"],
     "email": [r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"],
-    "id_card": [r"\d{17}[\dXx]"],
-    "bank_card": [r"\d{16,19}"],
+    "id_card": [r"(?<!\d)\d{17}[\dXx](?!\d)"],
+    "bank_card": [r"(?<!\d)\d{16,19}(?!\d)"],
     "password": [r"(password|passwd|pwd|密码)\s*[:=]\s*\S+"],
     "address": [r"(地址|住址|家|住)\s*[:：]\s*.+"],
     "name": [r"(姓名|名字)\s*[:：]\s*.+"],
@@ -117,7 +119,10 @@ class PrivacyEngine:
         # v6.9.20：2FA 会话/计数/锁定三个内存字典的线程锁——此前无锁，
         # REST 多线程并发验证时 fail-count 存在竞争（最坏锁定绕过/误锁）
         self._2fa_lock = threading.Lock()
-        # v5.8.3：标准 TOTP（RFC 6238）密钥内存缓存（加密落库，见 totp_secrets 表）
+        # v5.8.3：标准 TOTP（RFC 6238）密钥内存缓存。
+        # 持久化条件：仅当 storage.encryption 可用、encrypt(secret) 成功且 SQLite
+        # 写入成功时才加密落库到 totp_secrets 表；明文库或加密失败退化时仅存内存，
+        # 进程重启后失效（register_totp_secret 对此会打 warning）。
         self._totp_secrets: Dict[str, str] = {}
         # v5.4.2 安全修复：持久化 grants 和 2FA tokens 到 SQLite，重启不丢失
         self._init_persistence()
@@ -585,6 +590,11 @@ class PrivacyEngine:
         即退化为静态口令。本方法按 RFC 6238 语义：注册只存 base32 密钥，
         验证对时间派生码（verify_totp_code）比较。
 
+        持久化说明（v6.9.29 B-7）：仅当存储引擎配置了加密引擎（加密库）且
+        encrypt() 成功时，密钥才加密写入 totp_secrets 表跨重启保留；明文库
+        （无 encryption）或 encrypt() 异常退化为仅存内存时，secret 仅当前会话
+        有效、重启后失效，并记录 logger.warning（不记录密钥明文）。
+
         Args:
             actor: 用户/Agent ID
             secret_b32: 可选 base32 密钥；缺省生成随机 20 字节密钥
@@ -607,6 +617,16 @@ class PrivacyEngine:
                 blob = self.storage.encryption.encrypt(secret_b32)
             except Exception:
                 blob = None
+            if blob is None:
+                logger.warning(
+                    "TOTP secret 未持久化（加密引擎 encrypt 异常），仅保存在内存中；"
+                    "进程重启后将失效，仅在当前会话可用"
+                )
+        else:
+            logger.warning(
+                "TOTP secret 未持久化（明文库未配置加密引擎），仅保存在内存中；"
+                "进程重启后将失效，仅在当前会话可用"
+            )
         self._totp_secrets[actor] = secret_b32
         if blob is not None:
             try:

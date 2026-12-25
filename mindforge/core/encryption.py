@@ -12,7 +12,7 @@ import base64
 import logging
 import threading  # v5.4.7 修复 H-4：全局引擎初始化线程安全
 from pathlib import Path
-from typing import Any, Optional, Tuple, Callable
+from typing import Any, Dict, Optional, Tuple, Callable
 from dataclasses import dataclass
 
 # 懒加载 cryptography：避免 CLI 启动时导入耗时（低配电脑 300ms+）
@@ -720,7 +720,7 @@ def init_engine(password: str, key_file: str = "./data/.key") -> EncryptionEngin
                 import logging as _logging
                 _logging.getLogger("core.encryption").warning(
                     "检测到 legacy 密钥文件（无 verify_blob）。为避免密码校验失效，"
-                    "已跳过自动格式升级；如需升级请运行 `mindforge rekey`。"
+                    "已跳过自动格式升级；如需升级请运行 `MindForge rekey`。"
                 )
         else:
             # 新密钥文件：使用当前推荐的 KDF 参数（v6.3.1 起为 scrypt）
@@ -872,3 +872,260 @@ def _set_global_engine(engine: Optional[EncryptionEngine],
             if norm:
                 _engines_by_key[norm] = engine
                 _last_key_path = norm
+
+
+# =============================================================================
+# v6.9.28 R8：恢复密钥托管（Key Escrow）与忘记口令安全重置
+# =============================================================================
+RECOVERY_KEY_PREFIX = "MFREC1-"
+_ESCROW_FORMAT = "MFRESCROW1"
+_ESCROW_AAD = b"MFRESCROW1"
+
+
+def generate_recovery_key() -> str:
+    """生成 256-bit 恢复密钥（MFREC1- + urlsafe base64(32B)）。"""
+    return RECOVERY_KEY_PREFIX + base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
+
+
+def _decode_recovery_key(recovery_key: str) -> bytes:
+    """严格校验恢复密钥格式并解码为 32 字节原始密钥。"""
+    if not isinstance(recovery_key, str) or not recovery_key.startswith(RECOVERY_KEY_PREFIX):
+        raise ValueError("恢复密钥格式非法：缺少 MFREC1- 前缀")
+    encoded = recovery_key[len(RECOVERY_KEY_PREFIX):]
+    try:
+        raw = base64.b64decode(encoded.encode("ascii"), altchars=b"-_", validate=True)
+    except Exception as exc:
+        raise ValueError("恢复密钥格式非法：base64 编码无效") from exc
+    if len(raw) != 32:
+        raise ValueError("恢复密钥格式非法：解码后必须为 32 字节")
+    return raw
+
+
+def _atomic_write_bytes(target: Path, payload: bytes) -> None:
+    """同目录临时文件 + fsync + 0600 + 原子替换写二进制文件。"""
+    import stat
+    import sys
+    import tempfile
+
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        if sys.platform != "win32":
+            os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(str(tmp_path), str(target))
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    if sys.platform == "win32":
+        try:
+            import subprocess
+            username = os.environ.get("USERNAME") or os.environ.get("USER")
+            if username:
+                subprocess.run(
+                    ["icacls", str(target), "/inheritance:r", "/grant:r", f"{username}:F"],
+                    capture_output=True, timeout=5, check=False,
+                )
+        except Exception:
+            pass
+
+
+def create_key_escrow(engine: EncryptionEngine, key_file: str, escrow_path: str, recovery_key: Optional[str] = None) -> str:
+    """用恢复密钥加密当前 DEK 并原子写入托管文件，返回明文恢复密钥。
+
+    AAD 固定为 b"MFRESCROW1"，不绑定 key_file 或 escrow_path 路径。
+    key_file 参数保留用于调用方契约一致性（托管文件不存密钥文件内容）。
+    """
+    if not isinstance(engine, EncryptionEngine) or not engine._key:
+        raise SecurityError("加密引擎无效，无法创建恢复托管")
+    if recovery_key is None:
+        rk = generate_recovery_key()
+        rk_bytes = _decode_recovery_key(rk)
+    else:
+        rk_bytes = _decode_recovery_key(recovery_key)
+        rk = recovery_key
+
+    crypto = _get_crypto()
+    if not crypto:
+        raise SecurityError("加密组件不可用，无法创建恢复托管")
+    AESGCM = crypto[0]
+    nonce = os.urandom(12)
+    ciphertext = AESGCM(rk_bytes).encrypt(nonce, engine._key, _ESCROW_AAD)
+    import time as _time
+    payload = json.dumps({
+        "format": _ESCROW_FORMAT,
+        "nonce": base64.b64encode(nonce).decode("ascii"),
+        "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
+        "created_at": _time.time(),
+    }, indent=2).encode("utf-8")
+    try:
+        _atomic_write_bytes(Path(escrow_path), payload)
+    except Exception as exc:
+        raise SecurityError("恢复托管文件写入失败") from exc
+    return rk
+
+
+def recover_key_from_escrow(escrow_path: str, recovery_key: str) -> bytes:
+    """从托管文件恢复 32 字节 DEK；任何格式/密钥/篡改错误均抛 SecurityError。"""
+    try:
+        rk_bytes = _decode_recovery_key(recovery_key)
+        raw = Path(escrow_path).read_bytes()
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict) or data.get("format") != _ESCROW_FORMAT:
+            raise ValueError("bad format")
+        nonce = base64.b64decode(data["nonce"], validate=True)
+        ciphertext = base64.b64decode(data["ciphertext"], validate=True)
+        if len(nonce) != 12 or not ciphertext:
+            raise ValueError("bad fields")
+        crypto = _get_crypto()
+        if not crypto:
+            raise RuntimeError("crypto unavailable")
+        dek = crypto[0](rk_bytes).decrypt(nonce, ciphertext, _ESCROW_AAD)
+        if len(dek) != 32:
+            raise ValueError("bad dek length")
+        return dek
+    except Exception:
+        raise SecurityError("恢复失败：托管文件损坏或恢复密钥不正确") from None
+
+
+def recover_engine_from_escrow(escrow_path: str, recovery_key: str) -> EncryptionEngine:
+    """从托管文件恢复 EncryptionEngine（不依赖原密码与 key_file）。"""
+    return EncryptionEngine(key=recover_key_from_escrow(escrow_path, recovery_key))
+
+
+def reset_password_with_recovery_key(db_path: str, key_file: str, escrow_path: str, recovery_key: str, new_password: str) -> Dict[str, Any]:
+    """凭恢复密钥在忘记旧密码时重置口令并重加密数据库。
+
+    安全顺序：
+      1. 托管恢复 DEK，校验库为密文库且恢复 DEK 可解密库内密文/verify_blob；
+      2. 预写新密钥文件到 .rekey-tmp；
+      3. 单事务 rekey_memories(old_engine, new_engine)；
+      4. 备份旧 key_file 为 .bak 后原子 os.replace 新 key 文件（失败反向 rekey 回滚库）；
+      5. 用同一 recovery_key 重新加密新 DEK 并原子更新 escrow。
+    """
+    import shutil
+    import sqlite3
+
+    if not isinstance(new_password, str) or not new_password:
+        raise SecurityError("新密码不能为空")
+
+    dek = recover_key_from_escrow(escrow_path, recovery_key)
+    old_engine = EncryptionEngine(key=dek)
+
+    db_p = Path(db_path)
+    key_p = Path(key_file)
+    if not db_p.is_file():
+        raise SecurityError("数据库文件不存在，拒绝重置密码")
+
+    # 1) 只读预检：拒绝明文库，并验证托管 DEK 确实能解开库内数据（绝不动库）
+    uri = db_p.resolve().as_uri() + "?mode=ro"
+    try:
+        ro_conn = sqlite3.connect(uri, uri=True)
+        try:
+            tbl = ro_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='memories'"
+            ).fetchone()
+            if not tbl:
+                raise SecurityError("目标数据库不是有效的 MindForge 数据库")
+            total, enc_cnt = ro_conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN encrypted = 1 THEN 1 ELSE 0 END), 0) FROM memories"
+            ).fetchone()
+            if total > 0 and enc_cnt != total:
+                raise SecurityError("拒绝在明文或混合明文数据库上执行恢复重置")
+            sample_rows = ro_conn.execute(
+                "SELECT ciphertext, nonce, salt FROM memories "
+                "WHERE encrypted = 1 AND ciphertext IS NOT NULL LIMIT 5"
+            ).fetchall()
+        finally:
+            ro_conn.close()
+    except SecurityError:
+        raise
+    except Exception:
+        raise SecurityError("数据库读取失败，拒绝重置密码") from None
+
+    try:
+        for ct, nonce, salt in sample_rows:
+            if ct and nonce and salt:
+                old_engine.decrypt(EncryptedBlob(ciphertext=ct, nonce=nonce, salt=salt))
+
+        if key_p.is_file():
+            with open(key_p, "r", encoding="utf-8") as fh:
+                key_data = json.load(fh)
+            if isinstance(key_data, dict) and "verify_blob" in key_data:
+                vb = EncryptedBlob.from_dict(key_data["verify_blob"])
+                if not hmac.compare_digest(old_engine.decrypt(vb), _KEY_VERIFY_TOKEN):
+                    raise SecurityError("恢复密钥与密钥文件校验材料不匹配")
+    except SecurityError:
+        raise
+    except Exception:
+        raise SecurityError("恢复密钥无法解密当前数据库，未做任何修改") from None
+
+    kp = get_key_params(key_file) or KDFParams()
+    new_salt = os.urandom(16)
+    new_engine, _ = EncryptionEngine.from_password(new_password, new_salt, kdf_params=kp)
+
+    # 局部导入避免模块级循环依赖
+    from mindforge.core.storage import StorageEngine
+
+    tmp_key = Path(str(key_p) + ".rekey-tmp")
+    storage = None
+    try:
+        _write_key_file(tmp_key, new_salt, kp, new_engine)
+        storage = StorageEngine(db_path=str(db_p), encryption=old_engine, encrypted=True)
+        count = storage.rekey_memories(old_engine, new_engine)
+
+        backup_path = key_p.with_suffix(key_p.suffix + ".bak")
+        if key_p.exists():
+            shutil.copy2(str(key_p), str(backup_path))
+        try:
+            os.replace(str(tmp_key), str(key_p))
+        except OSError:
+            try:
+                storage.rekey_memories(new_engine, old_engine)
+            except Exception:
+                pass
+            try:
+                tmp_key.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise SecurityError("密钥文件替换失败，数据库已尝试回滚到原密钥") from None
+
+        # 成功后同步更新托管文件为新 DEK（沿用同一个恢复密钥）
+        create_key_escrow(new_engine, str(key_p), str(escrow_path), recovery_key=recovery_key)
+        return {
+            "success": True,
+            "rekeyed_count": int(count),
+            "key_file": str(key_file),
+            "escrow_path": str(escrow_path),
+            "escrow_updated": True,
+        }
+    except SecurityError:
+        raise
+    except Exception:
+        # rekey_memories 内部失败会自行回滚事务；统一不泄露敏感上下文
+        raise SecurityError("恢复密码重置失败，数据库未切换密钥") from None
+    finally:
+        if storage is not None:
+            try:
+                storage.close()
+            except Exception:
+                pass
+        try:
+            if tmp_key.exists():
+                tmp_key.unlink()
+        except OSError:
+            pass

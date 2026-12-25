@@ -4,9 +4,9 @@
 
 **AI Agent 的终身记忆库，就在本地一个文件里。** 今晚关掉你的 Agent，明天它还记得你的名字、你的偏好、你的项目。正文静态加密、毫秒级召回、不需要任何云账号。
 
-**硬实力数字，不是下载量：** 2,145 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms**（常驻进程、内存索引已完成水合）· 单个 **98 MB** SQLite 文件（10 万条 TF-IDF 模式进程内存约 700 MB）。提供可复现脚本与明确口径——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+**硬实力数字，不是下载量：** 2317 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms**（常驻进程、内存索引已完成水合）· 单个 **98 MB** SQLite 文件（10 万条 TF-IDF 模式进程内存约 700 MB）。提供可复现脚本与明确口径——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
-> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.27：没有团队，没有融资，2,145 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v6.9.28：没有团队，没有融资，2317 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨** · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 
@@ -14,7 +14,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.27-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-6.9.28-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -171,8 +171,9 @@ MindForge stats
 
 ## 最新动态
 
-> **口径与时效说明**：首条为当前 v6.9.27 发布摘要，其后条目为精选历史摘录（主要截至 v6.9.10）。逐版本完整记录以 **[CHANGELOG.md](CHANGELOG.md)** 为准（唯一最新权威来源）。下文历史条目中的「最新判分仍为 75.83%」指当时发布时点的数字，最新一次全量复跑判分为 **75.78%**（见上方「规模与质量实测」）。
+> **口径与时效说明**：首条为当前 v6.9.28 发布摘要，其后条目为精选历史摘录（主要截至 v6.9.10）。逐版本完整记录以 **[CHANGELOG.md](CHANGELOG.md)** 为准（唯一最新权威来源）。下文历史条目中的「最新判分仍为 75.83%」指当时发布时点的数字，最新一次全量复跑判分为 **75.78%**（见上方「规模与质量实测」）。
 
+- **v6.9.28 — 存储物理拆包与分层解耦完成 + 标准 RRF 主路径融合 + 加密检索扩容与密钥托管找回**（2026-12-25）。`storage.py` 物理拆为 **968 行外观** + `mindforge/core/storage_engines/` 下 **11 个领域 mixin**（拆分前 304 个方法签名与 71 个模块级导出符号 100% 保留，已入 wheel）。除 `module_defaults.py` 外 core→modules 直接 import 从 44 处降为 **0**（44 个懒加载工厂键，AST 守卫防回流）。`search_broad` / `search_enhanced` 默认改为**标准 RRF**（`fusion_strategy='rrf'`、`rrf_k=60.0`；`relevance_score` 变为 RRF 量纲约 0.016–0.05，需旧行为可传 `fusion_strategy='legacy'` 或设 `MINDFORGE_FUSION_STRATEGY=legacy`；单路 `mf.search` 分数不变，`search_multi` 默认仍为 legacy）。加密检索新增 DEK 域分离 HMAC 盲索引（`memory_blind_index`），候选窗口截断时可召回窗口外老记忆（`MINDFORGE_BLIND_INDEX=0` 可关）；向量检索改流式分块 + 有界最小堆，取消默认 10 万条扫描硬顶。新增可选密钥托管口令找回（`key-recovery create` / `reset-password` 与 `MFREC1-` 恢复密钥，默认不开启；口令与恢复密钥同时丢失仍不可逆）。备份支持 `--keep N` / `MINDFORGE_BACKUP_KEEP` 轮转。mypy 门禁扩至 10 个模块（0 error）；CI 新增真实 Docker 构建冒烟 job 与轮询式 `release_gate.py` 发布门禁。全量测试收集 **2317** 项（2300 passed / 17 skipped / 0 failed）。本版未重跑 LoCoMo LLM judge（最新全量复跑 75.78%）。详见 **[CHANGELOG.md](CHANGELOG.md)** 与 [docs/RELEASE_NOTES_v6.9.28.md](docs/RELEASE_NOTES_v6.9.28.md)。
 - **v6.9.27 — 安全与可靠性加固 + 加密库全入口解锁**（2026-12-25）。`rekey` 同事务重加密归档密文与 `MFENC1:` 演进/笔记文本列（加密库默认加密，独立于仅控向量的 `MINDFORGE_ENCRYPT_DERIVED`）；加密库 fuzzy 新记忆优先（`created_at DESC`，默认候选上限 50,000）且截断显式提示。MCP（`--password` / `MINDFORGE_PASSWORD`）与 daemon（`MINDFORGE_PASSWORD`）支持解锁加密库，未提供口令仍 fail-closed（MCP 退出码 2）。REST 新增 Host/Origin 白名单、CSRF Content-Type 415 防护、`MINDFORGE_ADMIN_KEY`（守卫 `/api/meta/report` 与 `/api/meta/privacy`）与 `critical` 健康状态 HTTP 503。在线快照原子 ZIP 备份（`MindForge.backup`）与原子回滚恢复（ZIP 静态 `MindForge.restore_backup` / `.db` `StorageEngine.restore_backup`）、`doctor --fix` 前置备份与坏库拒修/确认护栏、`key_generation` 跨进程旧密钥写保护、KDF legacy 下限防降级与密钥原子写。插件安装拒绝 symlink 并限制体积/条目、移至初始化或显式加载。CI 新增 Ruff 零豁免、覆盖率门禁（总 55%，实测 63.27%；`encryption.py` 60%，实测 88.13%）与 mypy 扩至 5 个核心模块（0 error）。全量测试 **2,145** 项。本版未重跑 LoCoMo 判分，最新全量复跑仍为 **75.78%**（75.83% 为 v6.8.8 差分协议最优）。Breaking 与升级说明详见 **[CHANGELOG.md](CHANGELOG.md)** 与 [docs/RELEASE_NOTES_v6.9.27.md](docs/RELEASE_NOTES_v6.9.27.md)。
 - **v6.9.10 — bug 修复版：安装 + 静态分析 + 语义审查**（2026-12-12）。仓库从零安装（venv + 可编辑），以 ruff 严格规则 / mypy / bandit -lll / pip-audit、全量测试、三个端到端脚本与语义级代码审查全面清查。三处修复：(1) CLI `forget-run --days 0` 自 v6.9.2 起被 `_positive_int`（≥1）误拒，而 0 = 关闭冷却在核心与 MCP 层（`lo=0`）都合法 → 改用 `_non_negative_int`，负数仍拒绝；(2) `dashboard_3d_snapshot` 的 `link_limit` 用 SQL LIMIT 截全表前 N 行（rowid 序 ≈ 最早插入），而可见节点是最新 `node_limit` 条——超过上限后可见连线被静默丢弃 → 改为游标扫描、先按可见集过滤、凑满 `link_limit` 即停，保留 50k 行扫描护栏；(3) 删除 `knowledge_graph.find_path` 里脆弱的 `from queue import deque`（未文档化转手导出，遮蔽顶部 `collections.deque`）。新增 7 项契约，全量 **1895** 项（1884 passed / 11 skipped）。
 - **v6.9.9 — 答案质量预演：确定性相对时间换算**（2026-12-10）。`resolve_relative_time()` 按片段 `[YYYY-MM-DD]` 锚点把 yesterday / last night / the day before yesterday / N days ago 换算成绝对日期（ISO + 英文长格式），**只追加不替换**原句——0 反转是构造性保证；重叠保护确保长表达式优先。497 问 A/B（确定性判官、无 LLM）：**+4 temporal 回收 / 0 反转**，代理 acc 6.6% → 7.4%——严格子串代理指标，**不是判官分**（最新判分仍为 75.83%）。存在性门实测 **0 触发**（抽取式最佳句与问句重叠不可能为 0）→ 保持默认关。runner 把 `category` 透传给 answerer（旧签名 TypeError 自动降级）；防泄漏契约改为「参数白名单 + 禁 gold 形参」。新增 26 项契约，全量 **1888** 项（1885 passed / 3 skipped）。产品默认行为不变。
@@ -244,7 +245,7 @@ v6.1.3 – v6.4.9 连发（2026-11-01 → 11-11，两日内四发），由 **125
 
 **检索**
 
-- **六路混合检索** — 向量、FTS5、TF-IDF、模糊、时间锚定与知识图谱邻接，融合为单一排序结果。前四路采用未校准的逐路最大分数融合（非标准 RRF；魔数经小样本调优，权重校准记为 M3）。**第 5–6 路合并方式不同（`mindforge/core/query.py`）**：第 5 路 **temporal 混排进主排序**（时间窗口命中写入 `score_map`，仅当分数更高时覆盖既有分）；第 6 路 **graph 仅在尾部补位**（只在前四路结果不足 `max_results` 时追加，绝不挤掉四路既有命中）。降级矩阵：加密库跳过 temporal（密文不可 SQL 匹配；KG 实体为明文故 graph 路仍可在加密库运行，KG 为空或实体未命中时 graph 返回空），无时间锚时 temporal 退化为绝对日期匹配。加密库 fuzzy 候选按 `created_at DESC` 优先取新记忆、超上限明确提示截断；向量暴力扫描排序确定化。
+- **六路混合检索** — 向量、FTS5、TF-IDF、模糊、时间锚定与知识图谱邻接，融合为单一排序结果。单路 `mf.search` 前四路仍采用逐路最大分数融合（max-score）保持不变；多视角扩展入口 **`search_broad` / `search_enhanced` 自 v6.9.28 起默认标准 RRF 融合**（`rrf_k=60.0`，参数/`MINDFORGE_FUSION_STRATEGY`/`MemoryConfig` 可切 `legacy`；RRF 模式下 `relevance_score` 量纲约 0.016–0.05）。**第 5–6 路合并方式不同（`mindforge/core/query.py`）**：第 5 路 **temporal 混排进主排序**（时间窗口命中写入 `score_map`，仅当分数更高时覆盖既有分）；第 6 路 **graph 仅在尾部补位**（只在前四路结果不足 `max_results` 时追加，绝不挤掉四路既有命中）。降级矩阵：加密库跳过 temporal（密文不可 SQL 匹配；KG 实体为明文故 graph 路仍可在加密库运行，KG 为空或实体未命中时 graph 返回空），无时间锚时 temporal 退化为绝对日期匹配。加密库 fuzzy 候选按 `created_at DESC` 优先取新记忆、超上限明确提示截断，v6.9.28 起可由 DEK 派生 HMAC 盲索引（`memory_blind_index`）在窗口截断时召回窗口外老记忆（`MINDFORGE_BLIND_INDEX=0` 关闭）；向量暴力扫描排序确定化并改为流式分块 + O(top_k) 有界堆（取消默认 10 万条硬顶）。
 - **知识图谱** — 自动实体与关系提取、路径查找、关联推理召回。
 - **加权召回** — 覆盖率、重要度、访问频次、时间衰减多因子打分，而非单纯的相似度排序。
 
@@ -361,7 +362,7 @@ memory:
 
 ## 安全说明
 
-- **加密数据库**：存在密钥文件时，需设置 `MINDFORGE_PASSWORD` 以便进程解锁存储。dsh-mindforge 桥接及一切非交互集成（MCP / daemon / REST API / 脚本）访问加密存储时均需该变量。v6.9.27 起 **MCP**（`MindForge-mcp`，另有可选 `--password` 参数——优先级低于环境变量 `MINDFORGE_PASSWORD`）与 **`MindForge daemon`** 同样支持通过 `MINDFORGE_PASSWORD` 解锁加密库；**未提供密码时 fail-closed 拒绝启动（退出码非 0），绝不会把加密库当明文库打开**。共享主机上避免在命令行参数明文传密码（进程列表可见）。密钥找回与换钥流程见 [docs/RUNBOOK_KEY_RECOVERY.md](docs/RUNBOOK_KEY_RECOVERY.md)。
+- **加密数据库**：存在密钥文件时，需设置 `MINDFORGE_PASSWORD` 以便进程解锁存储。dsh-mindforge 桥接及一切非交互集成（MCP / daemon / REST API / 脚本）访问加密存储时均需该变量。v6.9.27 起 **MCP**（`MindForge-mcp`，另有可选 `--password` 参数——优先级低于环境变量 `MINDFORGE_PASSWORD`）与 **`MindForge daemon`** 同样支持通过 `MINDFORGE_PASSWORD` 解锁加密库；**未提供密码时 fail-closed 拒绝启动（退出码非 0），绝不会把加密库当明文库打开**。共享主机上避免在命令行参数明文传密码（进程列表可见）。换钥与 `.rekey-tmp` 恢复见 [docs/RUNBOOK_KEY_RECOVERY.md](docs/RUNBOOK_KEY_RECOVERY.md)；v6.9.28 起新增可选恢复密钥托管找回遗忘口令（默认不开启，需提前创建 escrow 并持有 `MFREC1-` 恢复密钥）：[docs/RUNBOOK_RECOVERY_KEY.md](docs/RUNBOOK_RECOVERY_KEY.md)。
 - **API 认证**：使用 `MINDFORGE_API_KEY` 配合 `Authorization: Bearer <token>`（`hmac.compare_digest` 常量时间比较）。**`MINDFORGE_ALLOW_NOAUTH` 默认为 `0`**：未配置 API key 时请求一律返回 **401**（fail-closed），即使绑定在 `127.0.0.1` 也一样，除非显式设置 `MINDFORGE_ALLOW_NOAUTH=1`（仅限单用户本机）。`anonymous` **不是**绕过 401 的匿名通行身份——它只是请求已通过认证门（或显式本机 noauth 模式）之后由 `_extract_actor()` 产生的受限身份，仅能访问 PUBLIC 记忆。全部读写路径携带操作者身份用于授权与审计。v6.9.27 起 API 增加 Host/Origin 校验（防 DNS rebinding 与跨站请求）、无有效 Bearer 的写请求显式非 JSON `Content-Type` 返回 **415**，`/api/meta/report` 与 `/api/meta/privacy` 需 `MINDFORGE_ADMIN_KEY`（`/api/stats` 与 `/api/gdpr/*` 仍限无 API key 的本机管理员上下文访问）。详见 [docs/REST_API.md](docs/REST_API.md) 与 [docs/DEPLOYMENT_SECURITY.md](docs/DEPLOYMENT_SECURITY.md)。
 - **日志脱敏**：访问日志剥离搜索词与记忆 ID。
 - **升级提示**：v5.5.7 已移除实验性 HMAC-XOR 降级加密路径。曾启用该开关创建的密文无法再解密，升级前请先备份数据库。
@@ -384,7 +385,7 @@ memory:
 - [REST API 参考（67 分发点）](docs/REST_API.md) · [MCP 工具参考（90 工具）](docs/MCP_TOOLS.md)
 - [密钥找回与恢复 Runbook](docs/RUNBOOK_KEY_RECOVERY.md) · [备份与恢复](docs/BACKUP_AND_RESTORE.md) · [升级与迁移](docs/UPGRADE_AND_MIGRATION.md) · [故障排查](docs/TROUBLESHOOTING.md)
 - [安全策略与威胁模型](SECURITY.md) · [部署安全指南](docs/DEPLOYMENT_SECURITY.md) · [GDPR 工具包](docs/GDPR.md)
-- [架构 ADR-002：分层与端口](docs/ADR-002-layering-and-ports.md) · [记忆可携带权](docs/MEMORY_PORTABILITY.md) · [插件 SDK](docs/PLUGIN_SDK.md)
+- [v6.9.28 发布说明](docs/RELEASE_NOTES_v6.9.28.md) · [架构 ADR-002：分层与端口](docs/ADR-002-layering-and-ports.md) · [记忆可携带权](docs/MEMORY_PORTABILITY.md) · [插件 SDK](docs/PLUGIN_SDK.md)
 - [评测与对标——诚实版](docs/BENCHMARKS.md)
 - [首发套件（英文首发文案与清单）](LAUNCH.md)
 - [贡献指南](CONTRIBUTING.md)

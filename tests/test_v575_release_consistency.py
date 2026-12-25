@@ -45,8 +45,8 @@ class TestVersionTruth(unittest.TestCase):
     def test_core_version_matches_release(self):
         # 版本推进时必须一并更新此处的钉值（与 test_v568_fixes 的
         # _EXPECTED_VERSION 同一约定：让「忘记 bump 版本」在测试里显形）。
-        self.assertEqual(core_version.__version__, "6.9.27")
-        self.assertEqual(core_version.VERSION_INFO, (6, 9, 27))
+        self.assertEqual(core_version.__version__, "6.9.28")
+        self.assertEqual(core_version.VERSION_INFO, (6, 9, 28))
 
     def test_pyproject_matches_core_version(self):
         # v5.8.13 起 pyproject 不再写死静态版本：
@@ -219,6 +219,7 @@ class TestReleaseTooling(unittest.TestCase):
             release.WEBSITE: '"softwareVersion": "6.7.6"\n"testCount": 1547\n',
             "README.md": "v6.7.6 1,547 tests in the suite\n",
             "README.zh-CN.md": "v6.7.6 1547 项测试的完整套件\n",
+            "CITATION.cff": "version: 6.7.6\n",
         }
         for rel in release.PIN_TEST_FILES:
             files[rel] = '"6.7.6" (6, 7, 6)\n'

@@ -449,7 +449,8 @@ class HTTPBackend(EmbeddingBackend):
         import ipaddress
         import socket
         import urllib.parse
-        from mindforge.modules import connectors as _conn
+        from .module_defaults import get_connectors_module
+        _conn = get_connectors_module()
 
         _require_http_url(url)
         parsed = urllib.parse.urlparse(url)
@@ -541,7 +542,8 @@ class HTTPBackend(EmbeddingBackend):
         try:
             import urllib.request
             import urllib.error
-            from mindforge.modules import connectors as _conn
+            from .module_defaults import get_connectors_module
+            _conn = get_connectors_module()
 
             url = _require_http_url(self._api_url)
             self._validate_endpoint(url)

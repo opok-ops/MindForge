@@ -44,6 +44,7 @@ jobs:
   consistency:
     name: 版本一致性校验
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -84,32 +85,17 @@ jobs:
           FORCE_CI_GATE: ${{ github.event.inputs.force_ci_gate || 'false' }}
         run: |
           set -euo pipefail
-          SHA=$(git rev-parse HEAD)
-          # v6.7.7 修复：ci.yml 对 tag 推送也会触发 CI——打 tag 发版时，同 SHA
-          # 会立刻多出一条「进行中」的新 run（conclusion=null）。旧写法取 .[0]
-          # （最新一条）必然拿到这条 null，把「发布触发的新 run 还没跑完」误判成
-          # 「未找到 CI run」，v6.7.6/v6.7.7 两次 tag 发布均被自己的门禁误拒
-          # （远程 Release run #63/#64 实测 11s/14s 即失败）。现改为：过滤掉
-          # 未完成（conclusion=null）的 run，取最新一条「已完成」的结论——
-          # 进行中的 run 不影响判定；已完成且非 success 仍阻断（CI 红仍拒绝）。
-          if ! CONCLUSION=$(gh run list --workflow=ci.yml --commit "$SHA" --limit 50 \
-            --json conclusion --jq '[.[] | select(.conclusion != null and .conclusion != "")] | .[0].conclusion // empty'); then
-            echo "::error::无法查询同 SHA 的 CI run（$SHA），拒绝发布"
-            exit 1
+          # v6.9.28 修复发布竞态：同 SHA 同时推 master + tag 时，tag CI 与 Release
+          # 同时刚触发，仍处于 queued/in_progress。旧写法只过滤已完成 run，
+          # 过滤后为空立刻误拒发布（v6.9.27 run 51720624765 实测）。现委托
+          # scripts/release_gate.py 轮询：有已完成 success 立即放行；有进行中
+          # run 则继续等待；全部已完成且无 success 才立即阻断。--force 只豁免
+          # 「无 run / 超时未出结论」，已完成 failure 仍阻断（CI 红不发版）。
+          ARGS=(--sha "$(git rev-parse HEAD)" --timeout-seconds 2700 --poll-interval-seconds 30)
+          if [ "$FORCE_CI_GATE" = "true" ]; then
+            ARGS+=(--force)
           fi
-          if [ -z "$CONCLUSION" ] || [ "$CONCLUSION" = "null" ]; then
-            if [ "$FORCE_CI_GATE" = "true" ]; then
-              echo "::warning::未找到 SHA $SHA 的已完成 CI run，按 force_ci_gate=true 放行"
-              exit 0
-            fi
-            echo "::error::未找到同 SHA 的已完成 CI run（$SHA），拒绝发布"
-            exit 1
-          fi
-          echo "CI conclusion for $SHA = $CONCLUSION"
-          if [ "$CONCLUSION" != "success" ]; then
-            echo "::error::同 SHA 的 CI 未成功（$CONCLUSION），拒绝发布"
-            exit 1
-          fi
+          python scripts/release_gate.py "${ARGS[@]}"
 
       - name: Check version.py matches tag
         env:

@@ -134,6 +134,12 @@ result = m.gdpr_erase_all(backup=False)
 
 表名写入 SQL 前均经过 `_GDPR_TABLES` 白名单校验（v6.9.21 起），防止标识符注入。
 
+> **v6.9.28 补充：派生盲索引表 `memory_blind_index` 的清理与计数口径**
+> - `memory_blind_index` 是 v6.9.28 为加密库模糊检索新增的**第 18 类派生加密检索结构**（只存由 DEK 域分离派生子密钥计算的 HMAC token 哈希与 `memory_id`，不存明文词项）。
+> - **擦除**：`gdpr_erase_all` / `gdpr-erase` 在擦除上述 17 张主业务/元数据表之外，会对该表额外执行 `DELETE FROM memory_blind_index` 整体清空（见 `mindforge/core/storage_engines/privacy_gdpr.py`），避免检索词项哈希残留；其删除行数**不计入** `result["deleted"]` 的 17 表字典。
+> - **rekey 联动**：`rekey` 在换钥事务内同步清空 `memory_blind_index` 并将状态标记为 `stale`（旧 DEK 派生的 HMAC 立即失效），随后按新密钥代际（`key_generation`）流式透明重建（`rebuild_blind_index()`，重建期间状态为 `building`）。
+> - **`table_counts` 口径不变**：`gdpr_report.table_counts` 仍按对外契约返回上述 17 张表的行数与 `tables_tracked = 17`（不含派生索引表 `memory_blind_index`），与 `tests/test_v6927_core_security_storage.py` 中 `test_gdpr_report_17_tables_and_legacy_categories` 契约一致。
+
 ## 4. 派生数据与静态加密边界（与 GDPR 相关的同等敏感级要求）
 
 加密库的正文加密（含 v6.9.27 新增的 `MFENC1:` 文本列加密）**不改变其余派生数据的敏感级别**：
@@ -158,7 +164,7 @@ result = m.gdpr_erase_all(backup=False)
 
 ## 6. 限制与合规建议（数据地图之外必须人工清理的部分）
 
-`gdpr-erase` 只作用于**当前指定的这一个 SQLite 数据库文件**内的 17 张表。以下数据**不在单次 `gdpr-erase` 自动覆盖范围内**，部署方必须纳入自己的数据地图逐一清理：
+`gdpr-erase` 只作用于**当前指定的这一个 SQLite 数据库文件**（清空上述 17 张表，并额外清空 v6.9.28 派生盲索引表 `memory_blind_index`）。以下数据**不在单次 `gdpr-erase` 自动覆盖范围内**，部署方必须纳入自己的数据地图逐一清理：
 
 1. **擦除前自动备份与历史备份**：`create_backup` 生成的快照、复制出的 `memory_backup.key`、CLI `backup`/`db-backup` 产生的 ZIP 或数据库副本、`export-json` 导出的加密/明文 JSON、Markdown/CSV/Obsidian 明文导出。删除源库不会让备份自动消失；若备份里仍有同一数据主体数据，必须在备份保留期届满时销毁。
 2. **Preview Channel 独立预览库**：`preview-open` 打开的并行 Preview Channel 使用**独立 SQLite 预览库**（不写入稳定主库）。若预览库中存放过相关个人数据，需对相应预览通道执行 `preview-close`（`purge=True`）并删除其独立库文件。

@@ -16,9 +16,10 @@ CHANGELOG.md 条目仍需手写（内容无法自动化），脚本会提醒。
 
 spots 清单（与 docs consistency guard、版本钉测试的断言一一对应）：
   1. mindforge/core/version.py        __version__ + VERSION_INFO
-  2. tests/test_v5*_fixes.py 等 7 钉   字符串钉 "X.Y.Z" + 元组钉 (X, Y, Z)
-  3. website/index.html               版本位 9 处 + 测试计数 5 处
-  4. README.md / README.zh-CN.md      badge / 架构图 / 开发历程 / 计数
+  2. PIN_TEST_FILES 中 9 个测试钉文件  字符串钉 "X.Y.Z" + 元组钉 (X, Y, Z)
+  3. CITATION.cff                     version 字段（date-released 人工确认）
+  4. website/index.html               当前版本位 + 测试计数 5 处（不动历史卡）
+  5. README.md / README.zh-CN.md      badge / 架构图 / 开发历程 / 当前计数行
 """
 import argparse
 import re
@@ -39,7 +40,15 @@ PIN_TEST_FILES = [
     "tests/test_v645_fixes.py",
     "tests/test_v646_fixes.py",
     "tests/test_v649_fixes.py",
+    "tests/test_v694_packaging_dashboard.py",
+    "tests/test_v6928_storage_split.py",
 ]
+
+# 4 位及以上测试数（兼容 2317 与 2,317 两种写法），且行内带测试语义关键词
+TEST_COUNT_RE = re.compile(
+    r"(?<![\w.])(?!(?:19|20)\d{2}\b)(?:[1-9]\d{3,}|\d{1,3}(?:,\d{3})+)"
+    r"(?!-\d{2}\b).*?(?:测试|test|passed|项)"
+)
 
 VERSION_FILE = "mindforge/core/version.py"
 WEBSITE = "website/index.html"
@@ -115,7 +124,7 @@ def scan_test_count_spots() -> dict:
         p = ROOT / f
         src = p.read_text(encoding="utf-8")
         out[f] = [i + 1 for i, ln in enumerate(src.splitlines())
-                  if re.search(r"\b1[23]\d\d\b.*(?:测试|test|passed|项)", ln)
+                  if TEST_COUNT_RE.search(ln)
                   or re.search(r'"testCount"\s*:', ln)]
     return {k: v for k, v in out.items() if v}
 
@@ -155,22 +164,56 @@ def apply_bump(old: str, new: str, test_count: int) -> list:
             (rf'\({ox}, {oy}, {oz}\)', f'({nx}, {ny}, {nz})'),
         ], required=False)
 
-    # 3. 官网（版本位；仅在显式给计数时同步）
-    website_patterns = [(re.escape(old), new)]
+    # 3. CITATION.cff（版本号；date-released 日期仍需人工确认）
+    sub_file("CITATION.cff", [
+        (r'(?m)^version:\s*[\d.]+', f'version: {new}'),
+    ])
+
+    # 4. 官网（只改当前版本位，绝不全局替换以免污染历史更新日志卡片）
+    website_patterns = [
+        (rf'"softwareVersion"\s*:\s*"{re.escape(old)}"',
+         f'"softwareVersion": "{new}"'),
+        (rf'(class="brand-ver">v){re.escape(old)}(<)', rf'\g<1>{new}\g<2>'),
+        (rf'(<span class="hero-badge">\s*<b>v){re.escape(old)}(</b>)',
+         rf'\g<1>{new}\g<2>'),
+        (rf'(Successfully installed [\w-]+-){re.escape(old)}', rf'\g<1>{new}'),
+        (rf'敲到 v{re.escape(old)}</h2>', f'敲到 v{new}</h2>'),
+        (rf'(从 v[\d.]+ 到 v){re.escape(old)}(，)', rf'\g<1>{new}\g<2>'),
+        (rf'(一个人从第一行代码敲到 v){re.escape(old)}', rf'\g<1>{new}'),
+        (rf'(到现在 v){re.escape(old)}', rf'\g<1>{new}'),
+    ]
     if test_count > 0:
-        website_patterns.append(
-            (r'"testCount"\s*:\s*\d+', f'"testCount": {test_count}'))
+        tc = str(test_count)
+        website_patterns.extend([
+            (r'"testCount"\s*:\s*\d+', f'"testCount": {tc}'),
+            (r'(class="stat-num">)\d+(</div><div class="stat-lbl">测试用例<)',
+             rf'\g<1>{tc}\g<2>'),
+            (r'(class="about-stat"><b>)\d+(</b><span>测试用例全绿<)',
+             rf'\g<1>{tc}\g<2>'),
+            (r'\d+(?= 个测试用例全部通过)', tc),
+            (r'(项目维护\s*<b class="hl">)\d+(</b>\s*个测试用例)',
+             rf'\g<1>{tc}\g<2>'),
+        ])
     sub_file(WEBSITE, website_patterns)
 
-    # 4. README ×2（badge / 架构图 / 开发历程；计数同上）
+    # 5. README ×2（badge / 架构图 / 开发历程当前版本位；不动 What's New 历史条目）
     for f in READMES:
-        patterns = [(re.escape(old), new)]
+        patterns = [
+            (rf'badge/version-{re.escape(old)}-', f'badge/version-{new}-'),
+            (rf'MindForge v{re.escape(old)}(\s*[│|])', rf'MindForge v{new}\1'),
+            (rf'(to v){re.escape(old)}(: no team, no funding)', rf'\g<1>{new}\2'),
+            (rf'(到 v){re.escape(old)}(：没有团队，没有融资)', rf'\g<1>{new}\2'),
+        ]
         if test_count > 0:
             patterns.extend([
-                (r'(\d{1,3}(?:,\d{3})*) tests in the suite',
+                (r'([\d,]+) tests in the suite',
                  f'{test_count:,} tests in the suite'),
-                (r'(\d+) 项测试的完整套件',
+                (r'([\d,]+) 项测试的完整套件',
                  f'{test_count} 项测试的完整套件'),
+                (r'(\d{1,3}(?:,\d{3})*|\d+) tests ·',
+                 f'{test_count:,} tests ·'),
+                (r'(\d{1,3}(?:,\d{3})*|\d+) 项测试 ·',
+                 f'{test_count} 项测试 ·'),
             ])
         sub_file(f, patterns)
     return changed

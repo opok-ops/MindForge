@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 import re
-from typing import List
+from typing import Dict, List, Union
 
 # 语种检测阈值
 _CJK_RATIO_ZH = 0.25
@@ -265,7 +265,7 @@ def to_traditional_candidates(query: str) -> List[str]:
     if simplified != query:
         variants.append(simplified)
     # 简转繁：反向表
-    rev = {}
+    rev: Dict[str, Union[str, int, None]] = {}
     for k, v in _TS_S_MAP.items():
         _s = v[0]
         for _ch in k:

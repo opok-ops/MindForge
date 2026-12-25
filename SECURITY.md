@@ -63,7 +63,7 @@ The optional REST API binds to `127.0.0.1` by default and **defaults to fail-clo
 
 **加密库功能代价与边界事实**：
 - 加密库中 FTS5 表为空、第 5 路 temporal 检索跳过；若未安装 `[embedding]` 向量扩展，实际启用的检索路为 3 路（TF-IDF + fuzzy + 部分场景 graph），安装向量扩展后为 3~4 路而非完整 6 路。
-- 加密库 fuzzy 候选在 SQL 预算内**优先取新记忆（`created_at DESC`）**，候选数触及预算上限时会给出明确的截断提示（避免静默漏召回旧记忆）；向量暴力扫描的结果排序已确定化。
+- 加密库 fuzzy 候选在 SQL 预算内**优先取新记忆（`created_at DESC`）**并透传截断提示；v6.9.28 起新增 DEK 域分离派生 HMAC 子密钥的 **keyed-hash 盲索引 `memory_blind_index`**（明文词项不落盘，事务内同步维护）：当候选窗口确实截断时优先按盲索引命中票数召回**窗口外老记忆**（`MINDFORGE_BLIND_INDEX=0` 可禁用；0 命中回退原窗口路径）。`rekey` 同事务清空盲索引并按新 `key_generation` 流式重建；GDPR 擦除会额外表清理该索引（不计入 17 表 `table_counts` 口径）。盲索引哈希仍属派生元数据，应按敏感派生数据对待。向量暴力扫描排序确定化，且改为**流式分块 + 有界 O(top_k) 最小堆**，取消默认 10 万条扫描硬顶（可用 `max_scan` 显式限量）。单路 `search` 内部仍是 max-score 融合；多视角入口 `search_broad`/`search_enhanced` 默认标准 RRF（`rrf_k=60.0`）。
 - 10 万条规模 TF-IDF 内存索引水合后进程内存约 **~700 MB**（约为 98 MB 库文件的 ~7 倍），无横向扩展能力。
 
 **处理要求**：上述派生数据与明文元数据仍属于派生个人数据（GDPR 视角），必须在备份、同步、共享与泄露处置中按**与正文同等敏感级别**处理。向量派生加密开关 `MINDFORGE_ENCRYPT_DERIVED` / `encrypt_derived` 默认关闭，仅对加密库生效；存在加密派生向量时 `rekey()` 会 fail-closed，详见 [docs/ADR-001-derived-data-encryption.md](docs/ADR-001-derived-data-encryption.md)。备份、迁移与换钥操作手册见 [docs/BACKUP_AND_RESTORE.md](docs/BACKUP_AND_RESTORE.md) 与 [docs/RUNBOOK_KEY_RECOVERY.md](docs/RUNBOOK_KEY_RECOVERY.md)。
@@ -74,7 +74,7 @@ The optional REST API binds to `127.0.0.1` by default and **defaults to fail-clo
 - **MCP server (`MindForge-mcp`)** (v6.9.27): supports `MINDFORGE_PASSWORD` and an optional `--password` CLI flag. **Priority: environment `MINDFORGE_PASSWORD` > `--password` flag.** Prefer the environment variable (or a process supervisor's secret store), since CLI arguments are visible in `ps` on multi-user hosts.
 - **Daemon (`MindForge daemon`)** (v6.9.27): reads `MINDFORGE_PASSWORD` from its environment to unlock an encrypted store at startup.
 - **Fail-closed on missing password** (v6.9.27): when the target database is encrypted and no password (or key file) is available, MCP and daemon **refuse to start with a non-zero exit code** rather than opening the database in plaintext or silently misreading it.
-- **Password loss is unrecoverable**: MindForge does not escrow keys or keep a master backdoor. If you forget the password and have no unlocked session or external backup key, the encrypted content cannot be mathematically decrypted. See [docs/RUNBOOK_KEY_RECOVERY.md](docs/RUNBOOK_KEY_RECOVERY.md).
+- **Password loss & optional key escrow (v6.9.28)**: By default (pure password-derived DEK, escrow not created), MindForge does **not** hold a master key or backdoor — if you forget the password with no unlocked session or external backup, content is mathematically unrecoverable. **Optional opt-in escrow** (`create_key_escrow` / `key-recovery create` CLI) creates a `.recovery.json` escrow encrypted with a separate `MFREC1-...` recovery key, allowing password reset via `key-recovery reset-password` (same recovery key reusable because escrow is re-sealed to it after reset). Even with escrow, **losing both the password and the recovery key (or the escrow file) remains mathematically unrecoverable**; keep the recovery key offline and separate from the escrow file. Runbooks: [docs/RUNBOOK_RECOVERY_KEY.md](docs/RUNBOOK_RECOVERY_KEY.md) (escrow recovery) and [docs/RUNBOOK_KEY_RECOVERY.md](docs/RUNBOOK_KEY_RECOVERY.md) (rekey/.bak recovery).
 
 ## API Security Baseline
 

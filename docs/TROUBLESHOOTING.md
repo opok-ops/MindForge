@@ -81,7 +81,7 @@ v6.9.27 起这是**预期的 fail-closed 行为**：目标 DB 是加密库而进
 - 确认 `--key-file` 指向的是这个库的 `.key`（默认 `<db目录>/.key`，同名隐藏文件，不是 `memory.db.key`）。
 - 确认库是否刚被**另一个进程 rekey 过**：如果你看到「密钥已被其他进程轮换（DB key_generation=...）」的 `SecurityError`，这是 O12 保护在阻止你用旧密钥写出混合代际密文——**重启进程并用新口令重新 `init_with_password`**，不要反复重试旧口令。
 - 若存在 `.key.rekey-tmp` 残留或怀疑 rekey 中途断电，**不要删 tmp、不要覆盖 `.key`**，按 [RUNBOOK_KEY_RECOVERY.md](RUNBOOK_KEY_RECOVERY.md) 场景 B 处理。
-- 口令彻底丢失且无备份：密码学上无法恢复，只能从外部明文导出/备份重建（诚实告知，无后门）。
+- 口令彻底丢失：若**未开启**可选恢复密钥托管（默认纯口令派生不托管），密码学上无法恢复，只能从外部明文导出/备份重建；若**事先已用 `key-recovery create` 创建 escrow 且保管了 `MFREC1-` 恢复密钥**，按 [RUNBOOK_RECOVERY_KEY.md](RUNBOOK_RECOVERY_KEY.md) 执行 `MindForge key-recovery reset-password` 重置新口令（无需旧口令，重置后同一恢复密钥仍有效）。若口令与恢复密钥/escrow 同时丢失，仍不可逆。
 
 ### 症状 D：`rekey` 报派生数据相关 `SecurityError`
 
@@ -173,8 +173,8 @@ MCP 启动命令：`MindForge-mcp --db-path /path/to/memory.db`（可另加 `--k
    - `memory_fts` 在加密库中为空 → FTS5 明文索引路不可用。
    - 第 5 路 **temporal 跳过**（`not self.storage.encrypted` 条件不满足）→ 时间窗口类补盲在加密库不生效；但 `valid_at` / `search_temporal` 等显式按双时态字段或元数据接口仍可查时间元数据。
    - 第 6 路 **graph 只做尾部补位**（四路结果不足 `max_results` 时才追加，不挤占前四路名额），KG 为空或未匹配到实体时返回空。
-   - fuzzy 候选在加密库优先取新记忆（`created_at DESC`），触及候选预算上限时会返回截断提示；向量暴力扫描排序确定化。
-3. **融合分数与阈值**：前四路是逐路最大分数融合（非标准 RRF），`MindForge.search` 门面默认 `min_relevance=0.3` 可能过滤低分弱相关候选（全部低于阈值时引擎有放宽兜底逻辑，见 `query.py`）。调低 `min_relevance` 测试是否阈值过严；用 **`search --explain`（或 Python `search(q, explain=True)` / REST `?explain=1`）** 查看每条候选的逐路分数与胜出路径。
+   - fuzzy 候选在加密库优先取新记忆（`created_at DESC`），触及候选预算上限时会返回截断提示；v6.9.28 起候选窗口确实截断时还会优先用 HMAC 盲索引（`memory_blind_index`）召回窗口外老记忆（可用 `MINDFORGE_BLIND_INDEX=0` 对比禁用前后结果排查）。向量扫描排序确定化，v6.9.28 起为流式分块 + O(top_k) 堆（无默认 10 万条硬顶）。
+3. **融合分数与阈值（区分入口）**：单路 `MindForge.search` / `QueryEngine.search` 内部仍是逐路 max-score 融合，默认 `min_relevance=0.3` 可能过滤低分弱相关候选（有放宽兜底）。**`search_broad` / `search_enhanced` 自 v6.9.28 起默认标准 RRF（`rrf_k=60.0`）**：RRF 模式下 `relevance_score` 量纲约 `0.016–0.05`，若你的二次过滤或业务代码按 `>0.3` 旧相似度阈值筛结果会筛空——改用前 K/名次筛选或传 `fusion_strategy='legacy'`。用 **`search --explain`** 或 `retrieval_meta`（`fusion_strategy`/`fusion_details`）查看逐路得分与融合明细。
 4. **已过期或被取代的事实搜不到**：v6.7.9 起 `_fact_current` 过滤让 `search` 只召回当前有效事实（`valid_to` 已过期或已被 supersede 的不进主搜索结果）。查历史时点请用 `valid_at(ts)` / `MindForge valid-at --ts <ts>` / MCP `memory_valid_at` / REST `GET /api/valid-at?ts=<ts>`。
 5. **四/五/六路权重与加固层**：`auto_consolidate` 配置不生效不代表 bug——它是未接线旋钮（见第 6 节）。
 

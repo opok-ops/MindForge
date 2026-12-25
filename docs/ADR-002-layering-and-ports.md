@@ -2,7 +2,7 @@
 
 - **状态**：Accepted（v6.9.27 第一阶段已落地；v6.9.28 完成 core→modules 依赖清零与标准 RRF 接入）
 - **制定背景**：v6.9.x 架构复盘（v6.9.27 O10 渐进分层解耦；v6.9.28 O10 闭环、RRF 融合与 O17 类型收敛深化）
-- **说明**：storage 物理拆包（`mindforge/core/storage_engines/` mixin）由 Cody 线在本版完成（公开/内部方法名与签名不变，模块化细节由 Cody 线交付说明记录），拆包本身由主理人合并后统一验证。核心解耦与标准 RRF 已在本分支 v6.9.28 落地（代码 `version.py` 保持 6.9.27，Wave 2 统一升版）。
+- **说明**：storage 物理拆包已完成合并：原 20,363 行 `storage.py` 拆为 **968 行外观** + `mindforge/core/storage_engines/` 下 **11 个领域 mixin 模块**，拆分前 **304 个方法签名与 71 个模块级导出符号 100% 保留**（`inspect.getsource` 锚点测试全过，`__init__.py` 已入 `pyproject.toml` packages 且真实 wheel 包含全部新文件）。核心解耦与标准 RRF 亦已在 v6.9.28 全部落地。
 
 ---
 
@@ -13,7 +13,7 @@ MindForge 对外常被描述为「四层记忆架构（sensory → short-term �
 当前仓库真实的 Python 包组织是平铺式的：
 
 - `mindforge/core/mindforge.py`：统一门面 `MindForge`，对外暴露 CRUD、检索、整合、导入导出、rekey、GDPR 等大量方法；内部聚合存储、查询、索引、加密、事件总线、模块懒加载等。
-- `mindforge/core/storage.py`：`StorageEngine` 承担 SQLite 连接管理、WAL 事务、schema 迁移、备份恢复、GDPR 擦除、向量 blob 读写、密钥文件与 `key_generation` 检查等众多职责（v6.9.28 起并行做机械 mixin 拆包，见上）。
+- `mindforge/core/storage.py`：`StorageEngine` 现为 **968 行外观**，具体 SQLite 连接管理、WAL 事务、schema 迁移、备份恢复、GDPR 擦除、向量 blob 读写、密钥文件与 `key_generation` 检查等职责已按领域机械拆分到 `mindforge/core/storage_engines/` 下 **11 个 mixin 模块**（方法签名与导出符号 100% 兼容）。
 - `mindforge/modules/`：业务功能模块平铺放置（压缩、冲突、技能、护照、遗忘、预览、图谱、连接器、插件支撑等）。
 - `mindforge/adapters/`：外部框架适配器（LangGraph、CrewAI、Claude Code、OpenClaw、通用 API）与 `modules/` 平级。
 - `mindforge/api/server.py`、`mindforge/mcp/server.py`、`mindforge/daemon/server.py`、`mindforge/cli/main.py`：多个并列入口各自做参数解析、权限/认证与门面调用。
@@ -135,7 +135,7 @@ CLI / MCP(stdio) / REST / daemon / Python 入口
 1. **引入 ANN（近似最近邻）向量索引**：加密库向量以加密 blob 存储、检索走确定性暴力扫描以保证密文安全与结果确定性；引入外部 ANN 索引需要重新评估明文向量落盘风险与规模收益。
 2. **全量 `StorageEngine` 接口 Protocol 化与 `MindForge` 门面物理拆分**：本次已完成 core→modules import 清零与 storage 机械 mixin 拆包的装配侧配合；对全部存储方法做静态 Protocol 强约束与门面按能力域物理拆分留待后续，避免影响稳定事务与加密语义。
 
-~~拆分 `storage.py` 物理结构~~ 与 ~~标准 RRF 可选融合~~ 已从推迟清单移出（分别在 v6.9.28 由 Cody mixin 拆包线与本 ADR §2.2–2.4 落地）。
+~~拆分 `storage.py` 物理结构~~（v6.9.28 已完成：968 行外观 + 11 个领域 mixin，304 方法签名 / 71 导出符号不变）与 ~~标准 RRF 主路径融合~~（v6.9.28 `search_broad` / `search_enhanced` 默认 `rrf`，见本 ADR §2.2–2.4；单路 `mf.search` 内仍保留 max-score 融合）已从推迟清单移出。
 
 ## 6. 影响与权衡
 

@@ -480,9 +480,9 @@ mem0 官方公布的 LoCoMo 成绩为 **92.5**（2026-04 发布的 token-efficie
 - **零依赖模式只有三路检索**（TF-IDF + FTS5 + Fuzzy）：换措辞的语义查询可能召回不到。装 `.[embedding]` 才有向量路，六路融合才完整。README 的"六路混合检索"不是零依赖模式的默认能力。
 - **单机定位**：无横向扩展路径；>10^5 条 / TF-IDF 降级模式 ~700MB 进程内存需另行评估。
 - **LoCoMo 弱项如实挂着**：判分口径 multi-hop 49.6%、open-domain 43.8%（§2.11）；装配层（v6.9.0）把同桶确定性证据召回从 34.5%/50.0% 提到 55.6%/67.3%，但判分未重跑，且纯 k=60 底座在多跳仍更高（62.7%）——组装质量本身仍是已命名的改进目标，不是已解决项；证据召回分析（第 2.5 节、第 2.12 节）给出各弱项的确定性上界与主因归位。
-- **加密边界**：正文静态加密；向量派生索引默认不加密（可选开关 `MINDFORGE_ENCRYPT_DERIVED` **只加密向量 v2 `MFv2` blob**，详见 [ADR-001-derived-data-encryption.md](ADR-001-derived-data-encryption.md)，注意相对路径不写 `docs/` 前缀以免在本目录下拼成不存在的 `docs/docs/`）；知识图谱、时间戳、审计 `details` 等派生元数据在加密库中仍为明文。v6.9.27 起加密库的 `memory_evolutions.from_preview/to_preview/reason` 与 `memory_notes.content` **默认以 `MFENC1:` 前缀密文存储**（独立于上述向量开关，读取透明解密、兼容历史明文）。加密库无 FTS5 全文索引、第 5 路 temporal 混排跳过（详见 [SECURITY.md](../SECURITY.md) 静态加密边界表）。
+- **加密边界**：正文静态加密；向量派生索引默认不加密（可选开关 `MINDFORGE_ENCRYPT_DERIVED` **只加密向量 v2 `MFv2` blob**，详见 [ADR-001-derived-data-encryption.md](ADR-001-derived-data-encryption.md)，注意相对路径不写 `docs/` 前缀以免在本目录下拼成不存在的 `docs/docs/`）；知识图谱、时间戳、审计 `details` 等派生元数据在加密库中仍为明文。v6.9.27 起加密库的 `memory_evolutions.from_preview/to_preview/reason` 与 `memory_notes.content` **默认以 `MFENC1:` 前缀密文存储**（独立于上述向量开关，读取透明解密、兼容历史明文）。加密库无 FTS5 全文索引、第 5 路 temporal 混排跳过；v6.9.28 起加密库有 DEK 派生 HMAC 盲索引辅助窗口外老记忆 fuzzy 召回、向量改流式 O(top_k) 堆扫描（详见 [SECURITY.md](../SECURITY.md) 静态加密边界表）。
 - **没有可公开讲的企业客户**：商业模式尚未成形，不做客户案例包装。
-- 融合权重为小样本调参（非标准 RRF），校准 tracked as M3；`search --explain` 可查每条结果的逐路得分。
+- 融合口径（v6.9.28 更新）：单路 `mf.search` / `QueryEngine.search` 内部仍为逐路 max-score 融合（权重为小样本调参，`search --explain` 可查逐路得分）；多视角扩展入口 `search_broad` / `search_enhanced` 自 v6.9.28 起默认标准 RRF（`reciprocal_rank_fusion`，`k=60.0`，可用 `fusion_strategy='legacy'` 回切）。本地无 LLM A/B：中文换说法 24 问 Recall@10 均 1.0、MRR 0.9583→0.9792；合成异尺度 3 路 200 问 Recall@10 0.4575→0.7362（+0.2787）而 MRR 0.8499→0.8368（-0.0131）；未重跑 LoCoMo 外部 LLM judge，详见 `CHANGELOG.md` v6.9.28 与 `docs/RELEASE_NOTES_v6.9.28.md`。
 
 ## English summary
 

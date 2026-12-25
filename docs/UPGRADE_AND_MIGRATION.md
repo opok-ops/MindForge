@@ -4,7 +4,7 @@ MindForge 有两类「版本」概念，升级时**千万不要混淆**：
 
 | 概念 | 存放位置 | 当前取值（以代码为准） | 说明 |
 |---|---|---|---|
-| 软件版本 | `mindforge/core/version.py` 的 `__version__`（`pyproject.toml` dynamic version 读取） | 当前版本 `6.9.27` | PyPI 包版本（包名 `mindforge-memory`），如 `6.9.27` |
+| 软件版本 | `mindforge/core/version.py` 的 `__version__`（`pyproject.toml` dynamic version 读取） | 当前版本 `6.9.28` | PyPI 包版本（包名 `mindforge-memory`），如 `6.9.28` |
 | Schema 迁移版本 | SQLite `schema_version` 表（`id=1` 的 `value`） | `StorageEngine._LATEST_DB_VERSION = 2`（SQL 脚本 `0001_baseline`、`0002_v676`） | SQL 迁移脚本编号（1 → 2），**不是 6.x 软件版本号** |
 
 此外，除了 `0001`/`0002` 这类带版本号 SQL 迁移，MindForge 在打开旧库时还会执行幂等的结构兼容补列（例如历史版本的 `valid_from`/`valid_to` 等 `ALTER TABLE ... ADD COLUMN` 与 `CREATE INDEX IF NOT EXISTS`）。因此「从很老的版本升级」既包含软件包替换，也包含首次打开时的自动补列与显式 SQL 版本迁移。
@@ -22,6 +22,11 @@ MindForge 有两类「版本」概念，升级时**千万不要混淆**：
 3. **特别注意 v5.5.7 及更早的实验性 HMAC-XOR 库**：实验性降级加密（`EXPERIMENTAL_HMAC_XOR`）自 v5.5.7 已移除且不再可解。若极老库曾开启过它，必须在能读它的老版本环境里先导出明文 JSON 再用新版本导入。
 4. **注意 Python 依赖版本**：`pyproject.toml` 要求 Python ≥3.10、`cryptography>=50.0.2,<52`；要语义向量检索需额外装 `pip install "mindforge-memory[embedding]"`。
 5. **区分默认 DB 路径**：CLI/MCP 默认 `~/.MindForge/data/store/memory.db`；Python `MemoryConfig` 默认 `./data/memory.db`。升级命令务必显式传 `--db-path`（放在子命令之前）或 `db_path=`。
+6. **v6.9.28 特有升级注意事项**：
+   - **RRF 默认切换**：`search_broad` / `search_enhanced` 默认改为标准 RRF（`rrf_k=60.0`），其 `relevance_score` 量纲为约 `0.016–0.05` 而非原始相似度。若业务层按固定相似度阈值二次过滤，请传 `fusion_strategy='legacy'` 或设 `MINDFORGE_FUSION_STRATEGY=legacy`，或改用前 K 名次筛选。`mf.search` 与 `search_multi` 默认不变。
+   - **`storage.py` 物理拆包**：`StorageEngine` 外观签名与模块级导出完全不变，但内部实现拆在 `mindforge/core/storage_engines/` 11 个 mixin 文件中；外部若用私有路径 `mindforge.core.storage.<私有符号>` 请优先改用公开导入面，升级前务必做完整 ZIP 备份。
+   - **盲索引磁盘与 rekey**：加密库会自动建 `memory_blind_index`（派生 keyed-hash 索引，明文词项不落盘），占用额外磁盘；`rekey` 会自动按新密钥代际重建。不需要时设 `MINDFORGE_BLIND_INDEX=0`。
+   - **可选密钥托管**：如需遗忘口令找回能力，可在升级后执行 `MindForge key-recovery create` 生成 escrow 与 `MFREC1-` 恢复密钥（详见 `RUNBOOK_RECOVERY_KEY.md`）；不开启则保持纯口令派生模型不变。
 
 ## 标准升级步骤（PyPI 安装）
 
@@ -71,7 +76,7 @@ MindForge --db-path /path/to/memory.db doctor
 
 ## 迁移的事务与失败保护机制
 
-`_apply_migration_batch`（`mindforge/core/storage.py`）行为：
+`_apply_migration_batch`（`StorageEngine` 方法；v6.9.28 物理拆包后定义于 `mindforge/core/storage_engines/` 对应 mixin，经 `StorageEngine` 外观调用）行为：
 
 1. 若当前连接存在未提交事务（`conn.in_transaction`），直接抛 `RuntimeError` 拒绝迁移，避免半提交状态。
 2. 建表幂等保护：`CREATE TABLE IF NOT EXISTS schema_version`（v0 老库没有该表时先建表，但真实版本值仍记 0）。

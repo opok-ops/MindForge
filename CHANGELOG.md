@@ -3,6 +3,46 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.28] - 2026-12-25
+
+🏗️ 架构与可靠性大项落地版：存储物理拆包（968 行外观 + 11 mixin）、core→modules 依赖清零、标准 RRF 主路径融合、加密盲索引与流式向量检索、可选密钥托管恢复（escrow）闭环与 CI 门禁全面升级。
+
+- **全量 2299 项通过**（占位，待 Tessa 覆盖率测试合并后更新为实测终值）
+
+### Breaking / 行为变化
+
+- **`search_broad` 与 `search_enhanced` 默认融合改为标准 RRF**：默认 `fusion_strategy="rrf"`、`rrf_k=60.0`（新增 `MemoryConfig` 末尾字段 `fusion_strategy: str = "rrf"`、`rrf_k: float = 60.0`；优先级为显式参数 > 环境变量 `MINDFORGE_FUSION_STRATEGY` / `MINDFORGE_RRF_K` > `MemoryConfig`）。需要旧行为时传 `fusion_strategy="legacy"` 或设 `MINDFORGE_FUSION_STRATEGY=legacy` 即可回切。
+  - **分数尺度提醒**：RRF 模式下返回 chunk 的 `relevance_score` 为 **RRF 量纲（约 0.016–0.05）**而非原始相似度；依赖原始相似度固定阈值做二次业务过滤的用户需调整筛选方式（改用名次/前 K 截断，或回切 `"legacy"`）。
+  - **保持不变项**：`RecallResult` 类型不变（`retrieval_meta` 新增 `fusion_strategy` / `rrf_k` / `fusion_details`；`search_enhanced` 返回 dict 新增顶层 `retrieval_meta` 键，`rerank=True/False` 返回项键集合不变）；单路 `mf.search` / `QueryEngine.search` 分数、排序与 `min_relevance` 语义完全不变；`search_multi` 因 query-priority 契约默认仍为 `"legacy"` 与 `strategy_used="multi:Nqueries"`（显式参数或 env 切 RRF 后标签为 `"multi:Nqueries+rrf"`）。
+- **可选密钥托管默认关闭**：`key-recovery` / escrow 为显式 opt-in 功能，不开启时行为与旧版完全一致（纯口令 KDF 派生）。开启托管不会绕过加密本身：escrow 文件与恢复密钥缺一不可解密；口令与恢复密钥（或 escrow 文件）同时丢失仍数学不可逆。
+- **加密库新增盲索引表**：启用盲索引的加密库新增 `memory_blind_index` 表（落盘占用增加，不存明文词项）；`rekey` 会同事务将其清空标 `stale` 并按新 `key_generation` 流式重建。该表不计入 `gdpr_report` 原 17 表 `table_counts` 统计口径，但 GDPR 擦除会单独清理它。可用 `MINDFORGE_BLIND_INDEX=0` 禁用。
+
+### 新增功能
+
+- **恢复密钥托管与口令重置（R8）**：`encryption.py` 新增 `generate_recovery_key()`、`create_key_escrow(...)`、`recover_key_from_escrow`、`recover_engine_from_escrow`、`reset_password_with_recovery_key(...)`（恢复密钥前缀 `MFREC1-`）。Escrow 以恢复密钥 AES-256-GCM（AAD 固定 `MFRESCROW1`，不绑路径）加密 DEK，0600 原子写，不含明文密钥。CLI 新增 `key-recovery create` 与 `key-recovery reset-password`（支持 `MINDFORGE_RECOVERY_KEY` / `MINDFORGE_NEW_PASSWORD` / `MINDFORGE_PASSWORD` 或 TTY `getpass`；非 TTY 必须 `--yes`；escrow 默认 `<key_file>.recovery.json`；重置经 `.rekey-tmp` 预写 → 全库/归档/`MFENC1` 事务重加密 → `.bak` 备份 → 原子替换 → 用同一恢复密钥更新 escrow，故同一恢复密钥可多次找回；错恢复密钥/篡改/明文库拒绝且不动库）。应急手册见 `docs/RUNBOOK_RECOVERY_KEY.md`。
+- **备份轮转（Y5）**：新增 `mindforge/core/backup_retention.py` 的 `rotate_backups`（`keep>=1` 校验，白名单模式 `mindforge_backup_*.zip` / `memory_backup_*.db`，防 symlink/子目录/冷备份/隐藏文件误删，支持 `dry_run`）。CLI `backup` / `db-backup` 新增 `--keep N` 与环境变量 `MINDFORGE_BACKUP_KEEP`：未设或 `0` 不自动删保持兼容；显式 `--keep<1` 或删除失败返回 **rc=2** 且保留新备份；非法 env 只告警不删文件。
+- **标准 RRF 纯函数模块**：`mindforge/core/fusion.py` 提供 `reciprocal_rank_fusion(ranked_lists, k=60.0, weights=None) -> List[RRFFusedItem]`（标准公式 `Σ w_i/(k+rank_i)`，支持带权重与 Mapping 输入）。
+
+### 架构与存储重构
+
+- **存储物理拆包（O11 完成）**：`mindforge/core/storage.py` 由 20,363 行拆为 **968 行外观** + `mindforge/core/storage_engines/` 下 **11 个领域 mixin 模块**。拆分前 **304 个方法签名与 71 个模块级导出符号 100% 保留**；`inspect.getsource` 锚点测试全过；`storage_engines/__init__.py` 已加入 `pyproject.toml` packages，真实构建 wheel 包含全部新文件。
+- **core→modules 解耦清零（O10 完成）**：`mindforge/core/` 内（唯一白名单装配模块 `mindforge/core/module_defaults.py` 除外）对 `mindforge.modules` 的直接 import 由 **44 处降为 0**（`mindforge.py` 42 处 + `embedding.py` 2 处全部收口）；`default_module_factories()` 统一注册 **44 个**工厂键，`ModuleRegistry` 保持懒加载与实例缓存语义；`ports.py` 新增 `ModuleRegistryPort` / `ModuleDefaultsPort` / `RankedFusionPort`。永久 AST 守卫测试钉住分层边界。
+
+### 检索与存储容量
+
+- **加密 fuzzy 盲索引扩容（R3）**：新增 keyed-hash 盲索引表 `memory_blind_index(token_hash, memory_id)`，HMAC 子密钥由 DEK 域分离派生（明文词项不落盘），写/更新/批量写事务内同步维护。加密 `fuzzy_search` 在候选窗口确实截断（`total_cand > candidate_limit`）时优先按盲索引命中票数聚合召回**超出候选窗口的老记忆**（50,050 条规模实测最老目标可命中）；0 命中或窗口充足回退原窗口路径（小库拼写容错与旧截断元数据语义不变）。`MINDFORGE_BLIND_INDEX=0` 可禁用，`MINDFORGE_FUZZY_CANDIDATE_LIMIT` 仍为候选安全上限并透传截断元数据。
+- **加密向量流式扫描**：`vector_search` 取消默认 10 万条扫描硬顶，改为流式分块 + 有界最小堆（内存 **O(top_k)**），100,050 条规模实测最老目标向量可召回；新增可选 `max_scan` 参数按需限量。
+- **FTS 硬删修复**：修复硬删加密记忆对 contentless FTS5 执行 delete 导致 `database disk image is malformed` 的问题。
+- **本地 A/B 实测（无外部 LLM）**：中文换说法 24 问 Recall@10 均 1.0000、MRR `0.9583` → `0.9792`（+0.0209）；10 个多视角实体查询 Recall@10/MRR 均 1.0；合成 3 路异尺度 200 问 Recall@10 `0.4575` → `0.7362`（+0.2787），MRR `0.8499` vs `0.8368`（-0.0131）。**本版未重跑 LoCoMo 外部 LLM judge**（最新全量复跑仍 75.78%，75.83% 为 v6.8.8 差分最优）。
+
+### 工程与 CI / 发布门禁
+
+- **mypy 1.14.1 门禁扩至 10 模块**：在原有 5 个基础上新增 `lang.py`、`ports.py`、`fusion.py`、`query.py`、`module_defaults.py`，0 error 且未加 `disable_error_code`。
+- **CI 新增真实 Docker job**：`ci.yml` 新增 `docker` job（`docker (build & smoke)`）在 `ubuntu-latest` 真实 `docker build` 并跑 `scripts/docker_smoke.py`（非 root、无挂载与 named volume 两种 `/data` 可写、`MindForge-mcp --help`、Content-Length 帧 MCP stdio `initialize` / `tools/list` 90 工具、Healthcheck/User 元数据）。Docker 真实构建与容器冒烟由 CI `docker` job 执行验证（本机无 docker daemon，以 GitHub Actions 该 job 通过结果为准）。
+- **发布门禁防竞态**：`release.yml` 门禁改为 `scripts/release_gate.py` 轮询（最长 45 分钟，有已完成 success 即放行、有进行中 run 等待、全失败/无运行立即拒、已完成红 CI 连 `--force` 也不豁免），修复同 SHA 同时推 master+tag 时 Release 误拒。
+- **构建依赖与覆盖率门禁**：`requirements-dev.txt` 补 `build==1.6.1`、`setuptools==84.2.1`、`wheel==0.48.0`，使 wheel 构建对账测试不再 skip；CI 总覆盖率与 `encryption.py` 覆盖率门禁上调（具体门禁百分比以最终 `.github/workflows/ci.yml` 配置为准，收口占位值 64%）。
+- **工具脚本修复**：`scripts/release.py` 的 `PIN_TEST_FILES` 补齐 `test_v694_packaging_dashboard.py` 与 `test_v6928_storage_split.py`，测试计数扫描支持 4 位及以上与逗号分隔数字，`apply_bump` 改为精确点位替换避免污染历史条目并覆盖全部 5 处官网计数与 `CITATION.cff`。
+
 ## [6.9.27] - 2026-12-25
 
 🔐 安全与可靠性加固 + 加密库全入口解锁：rekey 与派生文本列加密收敛、加密库 MCP/daemon 口令解锁、备份恢复与 `doctor --fix` 护栏、REST/MCP/HTTP embedding 边界加固与 CI 质量门禁升级。

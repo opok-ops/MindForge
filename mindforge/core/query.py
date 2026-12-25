@@ -1215,20 +1215,21 @@ class QueryEngine:
                     logger.warning("记忆 %s 解密失败，已跳过", entry.id)
                     continue
 
+            # v6.3.5：已被压缩合并的源记忆不再独立参与召回（由其摘要代表）。
+            # v6.9.29：压缩过滤必须先于去重键登记——否则被压缩副本排第一时
+            # 会把同内容的存活副本挤掉（压缩掩蔽）；解压后标记移除即恢复召回。
+            if (entry.metadata or {}).get("compressed_into"):
+                continue
+
             # v5.7.2：内容去重——不同 ID 但 content 完全相同的记忆只保留
             # 分数最高的一条（raw_results 已按分数降序），避免用户重复 add
             # 相同内容时搜索结果出现重复卡片。
-            content_key = hash(content_text)
+            # v6.9.29：直接用字符串本身作去重键，消除 hash 碰撞及与补盲路的
+            # str/int 类型不一致（补盲此前 str in set[int] 恒 False）。
+            content_key = content_text
             if content_key in seen_contents:
                 continue
             seen_contents.add(content_key)
-
-            # v6.3.5：已被压缩合并的源记忆不再独立参与召回（由其摘要代表）。
-            # 摘要本身无 compressed_into 标记，不受此过滤影响；解压后标记
-            # 移除，源恢复独立召回。过滤位于 chunk 构建点，对 query_engine
-            # 直调 / recall / CLI / REST / MCP 全部检索路径生效。
-            if (entry.metadata or {}).get("compressed_into"):
-                continue
 
             chunk = MemoryChunk(
                 memory_id=entry.id,
@@ -1276,6 +1277,9 @@ class QueryEngine:
                         content_text = self.storage.decrypt_content(entry)
                     except Exception:
                         continue
+                # v6.9.29：补盲候选同样先过滤已压缩合并源，再按字符串内容去重
+                if (entry.metadata or {}).get("compressed_into"):
+                    continue
                 if content_text in seen_contents:
                     continue
                 seen_contents.add(content_text)

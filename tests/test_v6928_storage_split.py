@@ -118,8 +118,8 @@ _EXPECTED_METHOD_SIGS = {'__init__': "(self, db_path: str = './data/memory.db', 
                "mindforge.core.types.MemoryLayer = <MemoryLayer.SHORT_TERM: 'short_term'>, "
                "source_session: str = '', source_agent: str = '', starred: bool = False, pinned: "
                'bool = False, expires_at: float = 0.0, valid_from: float = 0.0, valid_to: float = '
-               '0.0, metadata: Optional[Dict[str, Any]] = None) -> '
-               'mindforge.core.storage.MemoryEntry',
+               '0.0, metadata: Optional[Dict[str, Any]] = None, created_at: Optional[float] = None) '
+               "-> mindforge.core.storage.MemoryEntry",
  'add_note': "(self, memory_id: str, content: str, author: str = '', tags: Optional[List[str]] = "
              'None) -> Dict[str, Any]',
  'add_scene': '(self, drama_id: str, episode: int, scene_number: int, title: str, content: str = '

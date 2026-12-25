@@ -41,7 +41,16 @@ MindForge --db-path /path/to/memory.db backup -o /backups/mindforge_$(date +%Y%m
 
 # 加 --json（全局位置）输出机器可读结果
 MindForge --db-path /path/to/memory.db --json backup -o /backups/mindforge_daily.zip
+
+# 可选：备份成功后按保留策略只保留最新 3 份同名 ZIP（v6.9.28 Y5）
+MindForge --db-path /path/to/memory.db backup -o /backups/mindforge_daily.zip --keep 3
 ```
+
+**自动轮转规则（v6.9.28，`rotate_backups`）**：
+- 触发条件：显式传 `--keep N` 或环境变量 `MINDFORGE_BACKUP_KEEP` 为非 0 整数；**未传且 env 未设/为 `0` 时不自动删除任何旧 ZIP**（保持向后兼容）。
+- 安全边界：只匹配当前备份类型白名单文件名（`backup` 轮转 `mindforge_backup_*.zip`，`db-backup` 额外轮转 `memory_backup_*.db`），拒绝 `keep<1`（绝不删光备份），跳过并保护 symlink、子目录、`.pre-restore-cold-*` 冷备份目录与隐藏文件；底层 `rotate_backups(..., dry_run=True)` 支持预演。
+- 返回码与失败保护：显式 `--keep < 1` 或实际删除失败时命令返回 **rc=2**，但**本次已生成的新备份完整保留**并在 stderr 明确告警（`--json` 输出额外带 `rotation` 详情）；`MINDFORGE_BACKUP_KEEP` 非法字符串或负数只打告警、不删任何文件、保持 rc=0。
+- 注意：`db-backup` 底层 `create_backup` 本身仍带旧的 `keep_count=10` 自动轮转，显式 `--keep N` 会在其之后再按白名单规则保留 N 份；手工清理仍可用 `db-clean-backups --keep 5`。
 
 Python：
 

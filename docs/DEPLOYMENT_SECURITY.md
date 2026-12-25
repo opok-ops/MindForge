@@ -70,7 +70,7 @@ KDF 参数存放位置（准确区分）：`EncryptedBlob.to_dict()` 字典序�
 FROM python:3.12-slim
 
 # 安装固定版本的 mindforge-memory（升级时显式修改版本号并走迁移流程）
-ARG MINDFORGE_VERSION=6.9.27
+ARG MINDFORGE_VERSION=6.9.28
 RUN pip install --no-cache-dir "mindforge-memory==${MINDFORGE_VERSION}" \
     && groupadd -r mindforge && useradd -r -g mindforge -d /var/lib/mindforge mindforge
 
@@ -89,6 +89,7 @@ CMD ["MindForge", "--db-path", "/var/lib/mindforge/data/memory.db", "serve", "--
 - **不要**将 `MINDFORGE_API_KEY`、`MINDFORGE_PASSWORD` 等真实密钥硬编码在 `Dockerfile` 的 `ENV` 中（镜像层历史 `docker history` 可见）。上面的 `ENV MINDFORGE_API_KEY=...` 写法（旧版示例）仅作反例，请用 `docker run --env-file`（权限 0600）、Kubernetes Secret 或 Docker secrets 在运行时注入，并确认 `MINDFORGE_PASSWORD` / `MINDFORGE_API_KEY` 已出现在进程环境变量里。
 - 容器内服务若需被宿主机反代访问，绑定地址用反代所在可达地址（同主机用宿主机 loopback 映射或同 docker network 内指定 IP），但非回环绑定仍强制要求 `MINDFORGE_API_KEY`；同时注意 v6.9.27 的 Host 头白名单包含绑定主机名/IP 与 loopback，经域名反代访问时需确认反代传递的 `Host` 能通过校验或按部署文档设置。
 - 建议加 `--read-only`（根文件系统只读，仅挂数据卷可写）、`--cap-drop=ALL`、`--no-new-privileges` 等容器运行时约束，并在编排层固定镜像 digest。
+- **构建验证口径（v6.9.28）**：仓库根目录 Dockerfile（非上述教学精简示例）采用本地源码锁定安装 + 非 root `USER mindforge` + `VOLUME /data` + `HEALTHCHECK`。Docker 真实构建与容器冒烟由 CI `docker` job 执行验证（本机无 docker daemon，以 GitHub Actions 该 job 通过结果为准）：冒烟覆盖非 root 下无挂载与 named volume 两种 `/data` 可写、`MindForge-mcp --help`、Content-Length 帧 MCP stdio `initialize`/`tools/list`（90 工具）以及 Healthcheck/User 元数据检查。
 
 ## systemd 服务示例
 

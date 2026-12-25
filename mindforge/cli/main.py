@@ -2592,7 +2592,9 @@ def cmd_export(args):
             cm.close()
             return 1
     else:
-        output = args.output
+        print(c(f"❌ 不支持的格式：{args.format}", "red"))
+        cm.close()
+        return 1
 
     if args.format == "json":
         count = cm.export_json(
@@ -4463,9 +4465,13 @@ def main(argv=None):
         description=(
             "管理加密口令恢复密钥（escrow）：\n"
             "  create          用当前口令为密钥文件创建恢复托管，恢复密钥仅显示一次\n"
+            "                  （托管文件已存在时需 --force 或 --yes 确认覆盖，否则拒绝）\n"
             "  reset-password  凭恢复密钥在忘记旧口令时重置新口令（非交互必须 --yes）\n"
-            "推荐口令与恢复密钥均经环境变量（MINDFORGE_PASSWORD / MINDFORGE_RECOVERY_KEY / "
-            "MINDFORGE_NEW_PASSWORD）或交互隐藏输入提供，避免留在 shell history。"
+            "最安全方式是交互式 TTY 下用 getpass 隐藏输入口令与恢复密钥。若用环境变量\n"
+            "（MINDFORGE_PASSWORD / MINDFORGE_RECOVERY_KEY / MINDFORGE_NEW_PASSWORD）传入：\n"
+            "请先用 read -s MINDFORGE_PASSWORD 等方式设置变量后再运行命令（env 只减少 argv\n"
+            "暴露，VAR=xxx cmd 行内前缀仍会写入 shell history）；环境变量对同机其他进程可见，\n"
+            "本程序读取后会立即从进程环境中清除。"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -4498,7 +4504,11 @@ def main(argv=None):
     )
     p_key_recovery.add_argument(
         "--yes", action="store_true", default=False,
-        help="[reset-password] 非交互/脚本环境确认执行口令重置（非 TTY 无 --yes 一律拒绝）",
+        help="[reset-password] 非交互/脚本环境确认执行口令重置（非 TTY 无 --yes 一律拒绝）；[create] 亦视为确认覆盖已存在托管文件",
+    )
+    p_key_recovery.add_argument(
+        "--force", action="store_true", default=False,
+        help="[create] 覆盖已存在的恢复托管文件（旧恢复密钥立即作废）",
     )
 
     p_backup_restore = sub.add_parser(
@@ -4843,7 +4853,7 @@ def main(argv=None):
         "--keep",
         type=int,
         default=None,
-        help="备份成功后自动轮转保留最新 N 份数据库备份（须 ≥1；未指定时可用 MINDFORGE_BACKUP_KEEP）",
+        help="备份成功后自动轮转保留最新 N 份数据库备份（须 ≥1；未指定时可用 MINDFORGE_BACKUP_KEEP；均未指定默认不删除旧备份）",
     )
 
     p_db_backups = sub.add_parser("db-backups", help="列出备份文件（v5.2.0 新增）")
@@ -11145,7 +11155,14 @@ def cmd_merge_tags(args):
 
 
 def cmd_db_backup(args):
-    """创建数据库备份（v5.2.0 新增）"""
+    """创建数据库备份（v5.2.0 新增；v6.9.29 修复双轮转）
+
+    保留策略只由外层 `_apply_backup_rotation` 执行一次：
+    - `--keep N` 或 `MINDFORGE_BACKUP_KEEP=N`（N ≥ 1）：只保留最新 N 份 `memory_backup_*.db`；
+    - 未传 `--keep` 且未设环境变量（或 env 为 0/空）：默认不轮转、绝不静默删除旧备份。
+    """
+    import inspect as _inspect
+
     cm = _get_memory(args)
 
     print(c("\n💾 创建数据库备份...", "yellow"))
@@ -11157,7 +11174,29 @@ def cmd_db_backup(args):
         cm.close()
         return 1
 
-    result = cm.create_backup(backup_dir=str(backup_dir))
+    # 关闭底层 create_backup 默认 auto_rotate=True（会按内层默认 10 份先删一次）的内层轮转，
+    # 避免与外层 _apply_backup_rotation 重复执行导致多删。
+    create_fn = cm.create_backup
+    create_kwargs = {"backup_dir": str(backup_dir)}
+
+    def _supports_auto_rotate(fn) -> bool:
+        try:
+            params = _inspect.signature(fn).parameters
+            return "auto_rotate" in params or any(
+                p.kind is _inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            return False
+
+    # 门面 MindForge.create_backup(backup_dir) 暂未透传 auto_rotate（不在本白名单内），
+    # 此时改调其底层 storage.create_backup 以真实关闭内层轮转；每次执行只调用一次备份。
+    if not _supports_auto_rotate(create_fn):
+        storage_engine = getattr(cm, "storage", None) or getattr(cm, "_storage", None)
+        if storage_engine is not None and hasattr(storage_engine, "create_backup"):
+            create_fn = storage_engine.create_backup
+    if _supports_auto_rotate(create_fn):
+        create_kwargs["auto_rotate"] = False
+    result = create_fn(**create_kwargs)
 
     if result["success"]:
         print(c("\n✅ 备份成功", "green"))
@@ -11176,12 +11215,20 @@ def cmd_db_backup(args):
 
 
 def _key_recovery_redact(text: str, *secrets) -> str:
-    """对错误输出脱敏：防止异常消息意外回显口令或恢复密钥原文。"""
+    """对错误输出脱敏：防止异常消息意外回显口令或恢复密钥原文（忽略 <6 字符的短秘密）。"""
     out = str(text)
     for secret in secrets:
-        if isinstance(secret, str) and secret:
+        if isinstance(secret, str) and len(secret) >= 6:
             out = out.replace(secret, "***")
     return out
+
+
+def _pop_secret_env(name: str) -> str:
+    """读取秘密环境变量并立即从 os.environ 清除，防止被子进程（如 icacls）继承。"""
+    try:
+        return os.environ.get(name, "")
+    finally:
+        os.environ.pop(name, None)
 
 
 def cmd_key_recovery(args):
@@ -11206,6 +11253,23 @@ def cmd_key_recovery(args):
 
 
 def _key_recovery_create(args, resolved_key: str, escrow_path: str) -> int:
+    # v6.9.29 防误覆盖：托管文件已存在时须显式 --force 或 --yes，否则拒绝且不改动原文件
+    force = bool(getattr(args, "force", False))
+    yes = bool(getattr(args, "yes", False))
+    if (os.path.lexists(escrow_path)) and not (force or yes):
+        print(
+            f"❌ 托管文件已存在：{escrow_path}；重复创建会生成新随机恢复密钥并使旧恢复密钥作废。"
+            "确认备份旧文件后请加 --force",
+            file=sys.stderr,
+        )
+        return 1
+    custom_rk_arg = getattr(args, "recovery_key", None)
+    if custom_rk_arg:
+        print(
+            "⚠️  安全提示：自定义 --recovery-key 请使用高熵随机串，切勿用低熵口令简单改 base64；"
+            "命令行参数可能留在进程列表与 shell history 中，推荐省略该参数由程序生成随机密钥。",
+            file=sys.stderr,
+        )
     import getpass
 
     from mindforge.core import encryption as enc_mod
@@ -11243,6 +11307,9 @@ def _key_recovery_create(args, resolved_key: str, escrow_path: str) -> int:
         print("❌ 当前加密模块尚未提供 create_key_escrow API（版本尚未包含恢复密钥能力）", file=sys.stderr)
         return 1
 
+    # 口令已读入局部变量 password：立即清除环境变量，防止后续子进程继承秘密
+    os.environ.pop("MINDFORGE_PASSWORD", None)
+    os.environ.pop("MINDFORGE_OLD_PASSWORD", None)
     custom_rk = getattr(args, "recovery_key", None)
     try:
         engine = enc_mod.init_engine(password, key_file=resolved_key)
@@ -11298,8 +11365,11 @@ def _key_recovery_reset_password(
 
     stdin_tty = bool(getattr(sys.stdin, "isatty", lambda: False)())
 
+    # 旧口令 secret 环境变量若在调用者 shell 中残留，也一并清除防子进程继承（本流程不使用）
+    os.environ.pop("MINDFORGE_PASSWORD", None)
+
     # 1) 恢复密钥：MINDFORGE_RECOVERY_KEY → 可选 --recovery-key（不推荐，stderr 告警）→ TTY getpass
-    rk_env = os.environ.get("MINDFORGE_RECOVERY_KEY", "")
+    rk_env = _pop_secret_env("MINDFORGE_RECOVERY_KEY")
     rk_flag = getattr(args, "recovery_key", None)
     recovery_key_input = rk_env or ""
     if not recovery_key_input and rk_flag:
@@ -11316,7 +11386,7 @@ def _key_recovery_reset_password(
         return 1
 
     # 2) 新口令：MINDFORGE_NEW_PASSWORD → TTY getpass 两次确认；非 TTY 缺失直接报错不阻塞
-    new_password = os.environ.get("MINDFORGE_NEW_PASSWORD", "")
+    new_password = _pop_secret_env("MINDFORGE_NEW_PASSWORD")
     if not new_password and stdin_tty:
         try:
             pw1 = getpass.getpass("请输入新口令: ")

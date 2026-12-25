@@ -517,7 +517,7 @@ class EventBus:
                         "requests 未安装，Webhook 降级到 urllib；建议安装 "
                         "mindforge-memory[webhook] 以使用 requests 后端")
                     _WEBHOOK_REQUESTS_MISSING_WARNED = True
-                # requests 库不可用时降级到 urllib（自带重试/退避，与 requests 路径一致）
+                # requests 库不可用时降级到 urllib（重试/退避与 requests 路径一致：4xx 不重试）
                 last_error = self._deliver_webhook_urllib(config, body, headers)
                 if last_error is True:
                     return True
@@ -568,10 +568,15 @@ class EventBus:
                                          config.url, status)
                             return True
                         last_error = f"HTTP {status}"
+                        if 400 <= status < 500:
+                            break
             except urllib.error.HTTPError as e:
                 self._record_delivery(config.url, headers.get("X-MindForge-Event", "unknown"),
                                       e.code, False, attempt)
                 last_error = f"HTTP {e.code}"
+                # 与 requests 路径一致：4xx 客户端错误不重试，5xx/网络异常才按策略重试
+                if 400 <= e.code < 500:
+                    break
             except Exception as e:
                 self._record_delivery(config.url, headers.get("X-MindForge-Event", "unknown"),
                                       0, False, attempt)

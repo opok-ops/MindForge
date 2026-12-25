@@ -63,7 +63,7 @@ _EXPECTED_METHOD_SIGS = {'__init__': "(self, db_path: str = './data/memory.db', 
  '_init_db': '(self)',
  '_maybe_prune_access_locked': '(self, now: float) -> None',
  '_migration_text': 'classmethod: (cls, filename: str) -> str',
- '_online_backup_to': '(self, dest_path: pathlib._local.Path) -> pathlib._local.Path',
+ '_online_backup_to': '(self, dest_path: pathlib.Path) -> pathlib.Path',
  '_plaintext_for_index': '(self, entry: mindforge.core.storage.MemoryEntry) -> str',
  '_purge_graph_relations': '(self, conn: sqlite3.Connection, memory_ids: List[str]) -> int',
  '_row_to_character': '(self, row) -> mindforge.core.types.DramaCharacter',
@@ -170,7 +170,7 @@ _EXPECTED_METHOD_SIGS = {'__init__': "(self, db_path: str = './data/memory.db', 
  'auto_archive': "(self, max_age_hours: int = 24, layer: str = 'sensory', actor: str = 'system') "
                  '-> Dict[str, Any]',
  'auto_layer_consolidate': '(self, dry_run: bool = False) -> Dict[str, Any]',
- 'backup': '(self, backup_dir: str) -> pathlib._local.Path',
+ 'backup': '(self, backup_dir: str) -> pathlib.Path',
  'batch_add': '(self, entries: List[Dict[str, Any]], chunk_size: Optional[int] = None) -> int',
  'batch_add_tags': "(self, entry_ids: List[str], tags: List[str], actor: str = '', session_id: str "
                    "= '') -> int",
@@ -284,10 +284,10 @@ _EXPECTED_METHOD_SIGS = {'__init__': "(self, db_path: str = './data/memory.db', 
                           'Dict[str, Any]',
  'export_as_excel': '(self, output_path: str, category: Optional[str] = None, layer: '
                     'Optional[mindforge.core.types.MemoryLayer] = None, starred_only: bool = '
-                    'False) -> pathlib._local.Path',
+                    'False) -> pathlib.Path',
  'export_as_markdown': '(self, output_path: str, category: Optional[str] = None, layer: '
                        'Optional[mindforge.core.types.MemoryLayer] = None, starred_only: bool = '
-                       'False) -> pathlib._local.Path',
+                       'False) -> pathlib.Path',
  'export_audit': "(self, limit: int = 1000, since: float = 0.0, actor: str = '') -> List[Dict[str, "
                  'Any]]',
  'find_similar': '(self, content: str, limit: int = 5, threshold: float = 0.3, scan_limit: int = '
@@ -626,7 +626,8 @@ def _current_method_sigs():
                 out[name] = s
             elif inspect.isfunction(val):
                 out[name] = str(inspect.signature(getattr(StorageEngine, name)))
-    return out
+    # Python 3.13 on Windows 的 pathlib.Path 内部模块名为 pathlib._local，统一归一跨平台比较
+    return {k: v.replace("pathlib._local.Path", "pathlib.Path") for k, v in out.items()}
 
 
 class TestStoragePhysicalSplit(unittest.TestCase):

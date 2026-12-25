@@ -534,6 +534,9 @@ def _run_mega_slice(env, start, end):
                     for tok, val in static.items():
                         if tok in s:
                             s = s.replace(tok, val)
+                    root_val = str(static.get("__ROOT__", ""))
+                    if root_val and sys.platform != "win32" and (root_val + "\\") in s:
+                        s = s.replace(root_val + "\\", root_val + "/")
                     args.append(s)
             cli_main._json_mode = False
             old_stdin = sys.stdin

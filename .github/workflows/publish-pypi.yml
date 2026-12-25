@@ -87,29 +87,16 @@ jobs:
           FORCE_CI_GATE: ${{ github.event.inputs.force_ci_gate || 'false' }}
         run: |
           set -euo pipefail
-          SHA=$(git rev-parse HEAD)
-          # v6.7.7 修复：与 release.yml 同源的门禁缺陷——tag 推送自身会在同 SHA
-          # 上触发一条新的「进行中」CI run，旧写法 .[0] 取其 null 结论即误拒
-          # （远程 Publish to PyPI run #96 实测 12s 失败）。改为取最新一条
-          # 「已完成」的 CI 结论；进行中不影响判定，已完成且非 success 仍阻断。
-          if ! CONCLUSION=$(gh run list --workflow=ci.yml --commit "$SHA" --limit 50 \
-            --json conclusion --jq '[.[] | select(.conclusion != null and .conclusion != "")] | .[0].conclusion // empty'); then
-            echo "::error::无法查询同 SHA 的 CI run（$SHA），拒绝上传 PyPI"
-            exit 1
+          # v6.9.29 与 release.yml 同源统一：委托 scripts/release_gate.py 轮询
+          # 同 SHA 的 CI 结论（有 success 放行、进行中等待、全失败拒绝，--force
+          # 只豁免无 run / 超时未出结论，已完成 failure 仍阻断）。
+          # Gate 位于 Set up Python 之前，直接用 ubuntu-latest 自带的 python3
+          #（脚本仅用 Python 标准库，兼容 3.10+）。
+          ARGS=(--sha "$(git rev-parse HEAD)" --timeout-seconds 2700 --poll-interval-seconds 30)
+          if [ "$FORCE_CI_GATE" = "true" ]; then
+            ARGS+=(--force)
           fi
-          if [ -z "$CONCLUSION" ] || [ "$CONCLUSION" = "null" ]; then
-            if [ "$FORCE_CI_GATE" = "true" ]; then
-              echo "::warning::未找到 SHA $SHA 的已完成 CI run，按 force_ci_gate=true 放行"
-              exit 0
-            fi
-            echo "::error::未找到同 SHA 的已完成 CI run（$SHA），拒绝上传 PyPI"
-            exit 1
-          fi
-          echo "CI conclusion for $SHA = $CONCLUSION"
-          if [ "$CONCLUSION" != "success" ]; then
-            echo "::error::同 SHA 的 CI 未成功（$CONCLUSION），拒绝上传 PyPI"
-            exit 1
-          fi
+          python3 scripts/release_gate.py "${ARGS[@]}"
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -135,17 +122,15 @@ jobs:
               r'__version__\s*(?::\s*\w+\s*)?=\s*["\']([\d.]+)["\']', src).group(1))
           PY
           )
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
-            https://pypi.org/pypi/mindforge-memory/json)
-          PUBLISHED=""
+          # 精确查询目标版本 JSON URL 的 HTTP 状态码，而非顶层 info.version
+          #（顶层只反映最新发布版，补发旧版/部分上传中间态时会误判或漏判）。
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 \
+            "https://pypi.org/pypi/mindforge-memory/${VERSION}/json")
           if [ "$STATUS" = "200" ]; then
-            PUBLISHED=$(curl -s https://pypi.org/pypi/mindforge-memory/json \
-              | python -c "import json,sys;print(json.load(sys.stdin)['info']['version'])")
-          fi
-          if [ -n "$PUBLISHED" ] && [ "$PUBLISHED" = "$VERSION" ]; then
-            echo "PyPI 已有 $VERSION，跳过上传（幂等：重打标签/重跑不会 409）"
+            echo "PyPI 已有 $VERSION（HTTP 200），跳过上传（幂等：重打标签/重跑不会 409）"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
+            echo "PyPI 尚无 $VERSION（HTTP $STATUS，含 404 未发布），继续上传"
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 

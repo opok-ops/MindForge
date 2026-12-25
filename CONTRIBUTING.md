@@ -22,6 +22,10 @@ First off, thank you for considering contributing to MindForge! 🎉
 - **Follow existing code style** — match the patterns in the codebase
 - **Write clear commit messages** — use conventional commits format
 
+## Versioning & Deprecation Policy
+
+Version bumping, SemVer guarantees, public API/config/CLI deprecation windows, and backup compatibility baselines are defined in [docs/VERSIONING_AND_DEPRECATION.md](docs/VERSIONING_AND_DEPRECATION.md) — please read it before proposing breaking changes, removing config fields, or choosing release tags.
+
 ## Commit Message Format
 
 ```

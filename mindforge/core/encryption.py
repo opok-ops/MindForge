@@ -1010,15 +1010,19 @@ def recover_engine_from_escrow(escrow_path: str, recovery_key: str) -> Encryptio
 def reset_password_with_recovery_key(db_path: str, key_file: str, escrow_path: str, recovery_key: str, new_password: str) -> Dict[str, Any]:
     """凭恢复密钥在忘记旧密码时重置口令并重加密数据库。
 
-    安全顺序：
+    安全顺序（v6.9.29 故障安全加固）：
       1. 托管恢复 DEK，校验库为密文库且恢复 DEK 可解密库内密文/verify_blob；
-      2. 预写新密钥文件到 .rekey-tmp；
-      3. 单事务 rekey_memories(old_engine, new_engine)；
-      4. 备份旧 key_file 为 .bak 后原子 os.replace 新 key 文件（失败反向 rekey 回滚库）；
-      5. 用同一 recovery_key 重新加密新 DEK 并原子更新 escrow。
+      2. 持 key_file.lock 跨进程排他锁；打开 StorageEngine 后先 fail-closed
+         检查派生开关与 v2 sealed 派生向量（存在则拒绝，绝不动库/写 tmp）；
+      3. 预写新密钥文件到 .rekey-tmp，单事务 rekey_memories(old_engine, new_engine)；
+      4. 备份旧 key_file 为 .bak 后原子 os.replace 新 key 文件（失败尝试反向
+         rekey 回滚库；只有确认回滚成功才删 .rekey-tmp，回滚失败保留 tmp）；
+      5. 用同一 recovery_key 重新加密新 DEK 并原子更新 escrow（此步失败时库与
+         key 文件已切到新口令，绝不回滚库，明确报错指引重建托管）。
     """
     import shutil
     import sqlite3
+    from mindforge.core.filelock import exclusive_file_lock
 
     if not isinstance(new_password, str) or not new_password:
         raise SecurityError("新密码不能为空")
@@ -1082,50 +1086,106 @@ def reset_password_with_recovery_key(db_path: str, key_file: str, escrow_path: s
     from mindforge.core.storage import StorageEngine
 
     tmp_key = Path(str(key_p) + ".rekey-tmp")
+    lock_path = Path(str(key_p) + ".lock")
     storage = None
-    try:
-        _write_key_file(tmp_key, new_salt, kp, new_engine)
-        storage = StorageEngine(db_path=str(db_p), encryption=old_engine, encrypted=True)
-        count = storage.rekey_memories(old_engine, new_engine)
+    db_rekeyed = False
+    key_file_replaced = False
+    escrow_updated = False
 
-        backup_path = key_p.with_suffix(key_p.suffix + ".bak")
-        if key_p.exists():
-            shutil.copy2(str(key_p), str(backup_path))
+    with exclusive_file_lock(lock_path):
         try:
-            os.replace(str(tmp_key), str(key_p))
-        except OSError:
-            try:
-                storage.rekey_memories(new_engine, old_engine)
-            except Exception:
-                pass
-            try:
-                tmp_key.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise SecurityError("密钥文件替换失败，数据库已尝试回滚到原密钥") from None
+            storage = StorageEngine(db_path=str(db_p), encryption=old_engine, encrypted=True)
 
-        # 成功后同步更新托管文件为新 DEK（沿用同一个恢复密钥）
-        create_key_escrow(new_engine, str(key_p), str(escrow_path), recovery_key=recovery_key)
-        return {
-            "success": True,
-            "rekeyed_count": int(count),
-            "key_file": str(key_file),
-            "escrow_path": str(escrow_path),
-            "escrow_updated": True,
-        }
-    except SecurityError:
-        raise
-    except Exception:
-        # rekey_memories 内部失败会自行回滚事务；统一不泄露敏感上下文
-        raise SecurityError("恢复密码重置失败，数据库未切换密钥") from None
-    finally:
-        if storage is not None:
+            # 派生/sealed 前置 fail-closed：必须在写 tmp_key 与改库之前完成
             try:
-                storage.close()
+                derived_on = (bool(getattr(storage, "encrypt_derived", False))
+                              or bool(storage._get_encrypt_derived_meta()))
+                sealed_count = int(storage._count_sealed_embeddings())
             except Exception:
-                pass
-        try:
-            if tmp_key.exists():
-                tmp_key.unlink()
-        except OSError:
-            pass
+                raise SecurityError(
+                    "重置被拒绝：派生数据状态检查失败，无法确认切钥后派生数据仍可解密，未做任何修改"
+                ) from None
+            if derived_on or sealed_count > 0:
+                raise SecurityError(
+                    "重置被拒绝：库中开启派生数据加密（encrypt_derived / MINDFORGE_ENCRYPT_DERIVED）"
+                    "或存在加密的 v2 派生向量；请先关闭派生加密开关并清理/重建为明文 v1 派生向量"
+                    "后再执行 reset-password"
+                ) from None
+
+            # 预写临时密钥文件（尚未改库，失败可安全删除 tmp_key）
+            try:
+                _write_key_file(tmp_key, new_salt, kp, new_engine)
+            except Exception:
+                try:
+                    tmp_key.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise SecurityError("重置失败：预写新密钥文件失败，数据库未做任何修改") from None
+
+            # 单事务重加密数据库；抛异常时库侧状态未完全确认，保守保留 tmp_key
+            try:
+                count = storage.rekey_memories(old_engine, new_engine)
+                db_rekeyed = True
+            except Exception:
+                raise SecurityError(
+                    "恢复密码重置失败：数据库重加密未完成，库侧回滚状态未确认；"
+                    f"候选新密钥文件已保留在 {tmp_key}，请勿删除该文件。"
+                    "若旧口令仍可正常打开数据库则数据未变；若旧口令失效而库已切换，"
+                    "可用新口令配合该保留文件恢复"
+                ) from None
+
+            try:
+                backup_path = key_p.with_suffix(key_p.suffix + ".bak")
+                if key_p.exists():
+                    shutil.copy2(str(key_p), str(backup_path))
+                os.replace(str(tmp_key), str(key_p))
+                key_file_replaced = True
+
+                # 库与 key 文件均已切到新口令：只更新 escrow，失败绝不回滚库
+                try:
+                    create_key_escrow(
+                        new_engine, str(key_p), str(escrow_path),
+                        recovery_key=recovery_key)
+                    escrow_updated = True
+                except Exception:
+                    raise SecurityError(
+                        "数据库与密钥文件已切换到新口令，但恢复托管文件更新失败；"
+                        "请用新口令正常登录，并重新执行 key-recovery create 重建托管"
+                    ) from None
+            except SecurityError:
+                raise
+            except Exception:
+                # key_file 尚未替换（仍是旧 DEK）：尝试反向 rekey 把库回滚到旧 DEK
+                if db_rekeyed and not key_file_replaced:
+                    try:
+                        storage.rekey_memories(new_engine, old_engine)
+                        db_rekeyed = False
+                    except Exception:
+                        # 回滚失败：绝不删除 tmp_key（可能是唯一新口令密钥副本）
+                        raise SecurityError(
+                            "数据库密钥回滚失败，新口令对应的密钥文件已保留在 "
+                            f"{tmp_key}，请勿删除该文件，可用新口令配合恢复"
+                        ) from None
+                # 已确认回到旧 DEK（或未 rekey）：允许清理临时文件
+                try:
+                    tmp_key.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise SecurityError(
+                    "重置失败，数据库已回滚到原密钥，未做变更（密钥文件备份或替换失败）"
+                ) from None
+
+            return {
+                "success": True,
+                "rekeyed_count": int(count),
+                "key_file": str(key_file),
+                "escrow_path": str(escrow_path),
+                "escrow_updated": escrow_updated,
+            }
+        finally:
+            if storage is not None:
+                try:
+                    storage.close()
+                except Exception:
+                    pass
+            # 注意：这里绝不无条件删除 tmp_key。只有各已确认安全分支内才会显式 unlink。

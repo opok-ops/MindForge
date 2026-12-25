@@ -12,7 +12,18 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Hashable,
+    List,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+    Tuple,
+)
 
 
 class StoragePort(Protocol):
@@ -82,4 +93,55 @@ class EventBusPort(Protocol):
 
     def publish(self, event: str, data: Optional[Dict[str, Any]] = None,
                 sync: bool = False) -> Dict[str, Any]:
+        ...
+
+
+# ---------------------------------------------------------------------------
+# v6.9.28：模块装配与检索融合静态端口契约（纯 typing，零业务 import）
+# ---------------------------------------------------------------------------
+
+
+class ModuleRegistryPort(Protocol):
+    """模块符号/实例装配注册表契约（对应 ``ModuleRegistry`` 鸭子类型面）。
+
+    契约约定：
+    - ``register`` 注册的 ``factory`` 为无参可调用对象；
+    - ``get`` 首次调用执行 factory 并按名称缓存返回对象；factory 若返回
+      类对象则 ``get`` 返回该类本身（由调用方实例化），只有显式实例工厂
+      才缓存服务实例；
+    - ``reset`` 清除缓存实例（``name=None`` 清全部）但不删除注册工厂。
+    """
+
+    def register(self, name: str, factory: Callable[[], Any]) -> None:
+        ...
+
+    def get(self, name: str) -> Any:
+        ...
+
+    def reset(self, name: Optional[str] = None) -> None:
+        ...
+
+
+class ModuleDefaultsPort(Protocol):
+    """显式装配模块（``module_defaults``）契约：返回名称 → 惰性工厂的映射。"""
+
+    def __call__(self) -> Mapping[str, Callable[[], Any]]:
+        ...
+
+
+class RankedFusionPort(Protocol):
+    """标准 RRF 融合函数契约（对应 ``fusion.reciprocal_rank_fusion``）。
+
+    输入各路已按相关性降序的 ``(item_id, payload)`` 序列（来源名 → 列表），
+    输出含 ``item_id`` / ``score`` / ``ranks`` / ``contributions`` 属性的
+    结果对象列表（按 ``score`` 降序、确定性 tie-break）。仅描述类型形状，
+    具体结果 dataclass 由 ``fusion.py`` 定义，避免 ports 反向依赖实现。
+    """
+
+    def __call__(
+        self,
+        ranked_lists: Mapping[str, Sequence[Tuple[Hashable, Any]]],
+        k: float = 60.0,
+        weights: Optional[Sequence[float]] = None,
+    ) -> List[Any]:
         ...

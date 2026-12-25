@@ -55,6 +55,8 @@ from .indexer import IndexEngine
 # query 模块本就已在顶部导入（无循环导入风险），一并导入真名。
 from .query import QueryEngine, RecallResult
 from .embedding import EmbeddingEngine
+from .fusion import reciprocal_rank_fusion
+from .module_defaults import default_module_factories
 
 # v5.6.2 收敛：版本号唯一真值在 mindforge/core/version.py，
 # 此前此处带一份硬编码兜底，发版漏改会导致与顶层包版本漂移
@@ -160,11 +162,12 @@ def _coerce_time(value, name: str) -> float:
 
 
 class ModuleRegistry:
-    """轻量惰性模块装配注册表（v6.9.27 O10 渐进分层解耦）。
+    """轻量惰性模块装配注册表（v6.9.27 O10 起，v6.9.28 收口全部 modules 导入）。
 
     把散落在门面各方法里的 ``mindforge.modules.*`` 函数内懒导入收口为
-    显式工厂注册 + ``get(name)`` 惰性实例化：首次访问才 import 与构造，
-    实例按名称缓存复用。不引入 DI 框架依赖、不改变任何公开方法签名。
+    显式工厂注册 + ``get(name)``：首次访问才执行工厂。工厂若返回类/函数/
+    模块符号，缓存的是该符号本身（调用方按需实例化，每次新建语义不变）；
+    显式实例工厂则按名称缓存服务实例。不引入第三方 DI 框架依赖。
     """
 
     def __init__(self):
@@ -416,58 +419,57 @@ class MindForge:
             self._query = QueryEngine(self._storage, self._index)
 
     def _register_module_factories(self) -> None:
-        """v6.9.27 (O10)：集中注册 modules.* 懒加载装配工厂。
+        """v6.9.27 (O10) → v6.9.28 闭环：经 ``module_defaults`` 注册全部装配工厂。
 
-        工厂首次被 ``ModuleRegistry.get`` 调用时才执行 import 与实例化，
-        并同步写回原有实例属性（如 ``self._kg``），保持既有行为与属性一致。
+        ``module_defaults.default_module_factories()`` 提供返回**类/函数/
+        模块对象本身**的工厂（注册表缓存这些轻量符号，不缓存每次新建的对象）；
+        原本按实例缓存的引擎服务继续在此注册实例工厂并写回原有 ``self._xxx``
+        属性，懒加载时机与实例复用语义均保持不变。
         """
         reg = self._module_registry
+        for name, factory in default_module_factories().items():
+            reg.register(name, factory)
 
         def _compressor_factory():
             if getattr(self, "_compressor", None) is None:
-                from mindforge.modules.memory_compressor import MemoryCompressor
-                self._compressor = MemoryCompressor(
+                cls = reg.get("memory_compressor_cls")
+                self._compressor = cls(
                     self._storage, self._index,
                     authorize=self._authorized_memory)
             return self._compressor
 
         def _adaptive_factory():
             if getattr(self, "_adaptive_engine", None) is None:
-                from mindforge.modules.context_window import AdaptiveContextEngine
-                self._adaptive_engine = AdaptiveContextEngine(
-                    self._storage, self._index)
+                cls = reg.get("adaptive_context_engine_cls")
+                self._adaptive_engine = cls(self._storage, self._index)
             return self._adaptive_engine
 
         def _kg_factory():
             if self._kg is None:
-                from mindforge.modules.knowledge_graph import KnowledgeGraph
-                self._kg = KnowledgeGraph(storage=self._storage, auto_load=True)
+                cls = reg.get("knowledge_graph_cls")
+                self._kg = cls(storage=self._storage, auto_load=True)
             return self._kg
 
         def _event_bus_factory():
             if self._event_bus is None:
-                from mindforge.modules.event_bus import EventBus
-                self._event_bus = EventBus()
+                cls = reg.get("event_bus_cls")
+                self._event_bus = cls()
             return self._event_bus
 
         def _intent_router_factory():
             if self._intent_router is None:
-                from mindforge.modules.intent_router import IntentRouter
-                self._intent_router = IntentRouter()
+                cls = reg.get("intent_router_cls")
+                self._intent_router = cls()
             return self._intent_router
 
         def _multi_agent_factory():
             if self._multi_agent is None:
-                from mindforge.modules.multi_agent import MultiAgentMemoryManager
-                self._multi_agent = MultiAgentMemoryManager(
+                cls = reg.get("multi_agent_manager_cls")
+                self._multi_agent = cls(
                     self._storage,
                     authorizer=lambda memory_id, actor: self._authorized_memory(
                         memory_id, actor))
             return self._multi_agent
-
-        def _conflict_detector_factory():
-            from mindforge.modules.conflict_detector import ConflictDetector
-            return ConflictDetector()
 
         reg.register("compressor", _compressor_factory)
         reg.register("adaptive_engine", _adaptive_factory)
@@ -475,7 +477,55 @@ class MindForge:
         reg.register("event_bus", _event_bus_factory)
         reg.register("intent_router", _intent_router_factory)
         reg.register("multi_agent", _multi_agent_factory)
-        reg.register("conflict_detector", _conflict_detector_factory)
+        reg.register("conflict_detector",
+                     lambda: reg.get("conflict_detector_cls")())
+
+    def _mod(self, name: str) -> Any:
+        """经 ``ModuleRegistry`` 获取装配对象（类/函数/模块或缓存实例）。"""
+        return self._module_registry.get(name)
+
+    def _resolve_fusion_options(self,
+                                fusion_strategy: Optional[str] = None,
+                                rrf_k: Optional[float] = None,
+                                *,
+                                use_config_default: bool = True
+                                ) -> Tuple[str, float]:
+        """解析门面融合参数：显式参数 > 环境变量 > 入口默认值。
+
+        - ``use_config_default=True``（``search_broad`` / ``search_enhanced``）：
+          入口默认取 ``MemoryConfig.fusion_strategy``（默认 ``"rrf"``）。
+        - ``use_config_default=False``（多查询入口 ``search_multi``）：
+          为保留首查优先序与 ``strategy_used="multi:Nqueries"`` 契约，入口默认
+          ``"legacy"``（仍可经参数或 ``MINDFORGE_FUSION_STRATEGY`` 显式切 RRF）。
+        - ``rrf_k``: 显式参数 > ``MINDFORGE_RRF_K`` > ``MemoryConfig.rrf_k``
+          （默认 60.0），必须为有限正数。
+        """
+        import math as _math
+        raw_strategy: Any = fusion_strategy
+        if raw_strategy is None:
+            raw_strategy = os.environ.get("MINDFORGE_FUSION_STRATEGY")
+        if raw_strategy in (None, ""):
+            if use_config_default:
+                raw_strategy = getattr(self.config, "fusion_strategy", None) or "rrf"
+            else:
+                raw_strategy = "legacy"
+        strategy = str(raw_strategy).strip().lower()
+        if strategy not in ("legacy", "rrf"):
+            raise ValueError(
+                f"fusion_strategy 仅支持 'legacy' / 'rrf'，收到: {raw_strategy!r}")
+
+        raw_k: Any = rrf_k
+        if raw_k is None:
+            env_k = os.environ.get("MINDFORGE_RRF_K")
+            raw_k = env_k if env_k not in (None, "") else getattr(
+                self.config, "rrf_k", 60.0)
+        try:
+            k_val = float(raw_k)
+        except (TypeError, ValueError):
+            raise ValueError(f"rrf_k 必须为有限正数，收到: {raw_k!r}") from None
+        if not _math.isfinite(k_val) or k_val <= 0:
+            raise ValueError(f"rrf_k 必须为有限正数，收到: {raw_k!r}")
+        return strategy, k_val
 
     # ------------------------------------------------------------------
     # v6.9.27 (O12)：多进程密钥代际写保护
@@ -560,19 +610,20 @@ class MindForge:
                 threshold=threshold, dry_run=dry_run, categories=categories,
                 min_cluster_size=min_cluster_size)
         from mindforge.core.indexer import IndexEngine
-        from mindforge.modules.memory_compressor import MemoryCompressor, _privacy_is_strict
+        memory_compressor_cls = self._mod("memory_compressor_cls")
+        privacy_is_strict = self._mod("privacy_is_strict_func")
         entries = self._authorized_memories(
             limit=10000, actor=actor, session_id=session_id)
         index = IndexEngine(db_path=self.config.db_path)
         for entry in entries:
-            if _privacy_is_strict(entry) or entry.category == "trash":
+            if privacy_is_strict(entry) or entry.category == "trash":
                 continue
             if (entry.metadata or {}).get("compressed_into"):
                 continue
             content = self._storage._plaintext_for_index(entry)
             if content:
                 index.index_memory(entry.id, content)
-        compressor = MemoryCompressor(
+        compressor = memory_compressor_cls(
             self._storage, index, authorize=self._authorized_memory)
         return compressor.auto_compress(
             threshold=threshold, dry_run=dry_run, categories=categories,
@@ -1597,11 +1648,18 @@ class MindForge:
                      session_id: str = "",
                      use_embedding: bool = True,
                      explain: bool = False,
-                     time_anchor: Optional[str] = None) -> "RecallResult":
-        """多查询融合检索（v6.5.4）
+                     time_anchor: Optional[str] = None,
+                     fusion_strategy: Optional[str] = None,
+                     rrf_k: Optional[float] = None) -> "RecallResult":
+        """多查询融合检索（v6.5.4；v6.9.28 支持可切换 RRF）
 
         各子查询独立检索（保留每条查询的词法锚点），按 memory_id
-        去重合并，结果顺序 = 首次出现的查询序位（保查询优先级）。
+        去重合并。``fusion_strategy="legacy"``（本多查询入口默认，保持首见
+        查询优先序契约）或 ``"rrf"``（标准 RRF ``sum_i w_i/(k+rank_i)`` 合并排序）。
+        RRF 下 ``relevance_score``
+        写入该 RRF 分值，并在 ``retrieval_meta`` 记录 ``fusion_strategy``、
+        ``rrf_k`` 与每条的来源名次/贡献明细。单路 ``search`` 本身不变。
+
         用途：查询拆解 / 实体扩展 / 多视角召回等应用层策略的检索
         融合基座——拆解策略本身由调用方提供（LLM 或规则），本层只
         负责融合与去重，不引入任何模型调用。
@@ -1616,6 +1674,8 @@ class MindForge:
         """
         import time as _time
         start = _time.perf_counter()
+        strategy, k_val = self._resolve_fusion_options(
+            fusion_strategy, rrf_k, use_config_default=False)
         # v6.7.3 清理：empty 死赋值——_query_result_empty 全仓无定义
         # （hasattr 恒 False，空兜底由下方 queries 直判与 0queries
         # 策略标注承担），残留调用删除。
@@ -1624,7 +1684,53 @@ class MindForge:
             return _RR(chunks=[], total_found=0,
                        query_time_ms=0.0,
                        strategy_used="multi:0queries",
-                       token_estimate=0)
+                       token_estimate=0,
+                       retrieval_meta={"fusion_strategy": strategy,
+                                       "rrf_k": k_val})
+        if strategy == "rrf":
+            import copy as _copy
+            named_lists: Dict[str, List[Any]] = {}
+            for _i, q in enumerate(queries[:8]):  # 上限 8 条防御
+                if not q:
+                    continue
+                res = self.search(
+                    q, max_results=per_query,
+                    min_relevance=min_relevance,
+                    categories=categories, layers=layers,
+                    agent_id=agent_id, session_id=session_id,
+                    use_embedding=use_embedding, explain=explain,
+                    expand_context=expand_context,
+                    time_anchor=time_anchor)
+                named_lists[str(len(named_lists))] = [
+                    (ch.memory_id, ch) for ch in res.chunks]
+            fused_items = reciprocal_rank_fusion(named_lists, k=k_val)
+            merged = []
+            for item in fused_items[:max_results]:
+                if item.payload is None:
+                    continue
+                ch = _copy.copy(item.payload)
+                ch.relevance_score = float(item.score)
+                merged.append(ch)
+            details = {
+                str(item.item_id): {
+                    "score": item.score,
+                    "ranks": item.ranks,
+                    "contributions": item.contributions,
+                }
+                for item in fused_items[:max_results]
+            }
+            elapsed = (_time.perf_counter() - start) * 1000
+            from mindforge.core.query import RecallResult as _RR
+            return _RR(
+                chunks=merged,
+                total_found=len(merged),
+                query_time_ms=round(elapsed, 2),
+                strategy_used=f"multi:{len(queries)}queries+rrf",
+                token_estimate=sum(len(c.content) for c in merged) // 4,
+                retrieval_meta={"fusion_strategy": strategy,
+                                "rrf_k": k_val,
+                                "fusion_details": details})
+
         merged = []
         seen = set()
         for _i, q in enumerate(queries[:8]):  # 上限 8 条防御
@@ -1650,7 +1756,8 @@ class MindForge:
             total_found=len(merged),
             query_time_ms=round(elapsed, 2),
             strategy_used=f"multi:{len(queries)}queries",
-            token_estimate=sum(len(c.content) for c in merged) // 4)
+            token_estimate=sum(len(c.content) for c in merged) // 4,
+            retrieval_meta={"fusion_strategy": strategy, "rrf_k": k_val})
 
     # ------------------------------------------------------------------
     # v6.6.3 检索增强：链式两跳检索 / 宽泛问句召回入口
@@ -1857,6 +1964,8 @@ class MindForge:
                      max_results: int = 10,
                      min_relevance: float = 0.3,
                      expand_context: int = 2,
+                     fusion_strategy: Optional[str] = None,
+                     rrf_k: Optional[float] = None,
                      **kwargs) -> "RecallResult":
         """宽泛问句（open-domain）召回入口（v6.6.3 检索增强）。
 
@@ -1867,20 +1976,29 @@ class MindForge:
            同义词/上位词泛化，零 LLM）+ search_multi 并行融合；
         3. 融合后仍不足时按 expand_context 拉取候选邻居坐标上下文。
 
-        非宽泛查询或召回充足时与普通 search 行为一致。
+        ``fusion_strategy`` / ``rrf_k``（v6.9.28）：多路扩展子查询合并
+        默认 ``"rrf"``（标准 RRF 排名融合），可显式切 ``"legacy"``。内部调用
+        ``search_multi`` 时显式传入解析后的策略，不受多查询默认 legacy 影响。
+        单路 ``search`` 内部融合不变；``retrieval_meta`` 记录实际使用的
+        ``fusion_strategy`` 与 ``rrf_k``。非宽泛查询或召回充足时返回
+        普通 search 结果（仍写入上述 meta 标记）。
         """
+        strategy, k_val = self._resolve_fusion_options(fusion_strategy, rrf_k)
         res = self.search(query, max_results=max_results,
                           min_relevance=min_relevance,
                           expand_context=expand_context, **kwargs)
+        res.retrieval_meta = dict(res.retrieval_meta or {})
+        res.retrieval_meta["fusion_strategy"] = strategy
+        res.retrieval_meta["rrf_k"] = k_val
         if res.chunks and len(res.chunks) >= max_results // 2:
             return res
 
         # 召回不足 → 查询扩展 + 并行融合
         rewrites: List[str] = []
         try:
-            from mindforge.modules.hybrid_search import QueryExpander
+            query_expander_cls = self._mod("query_expander_cls")
             _ps, _pa = self._plugin_expansion_vocab()
-            exp = QueryExpander(
+            exp = query_expander_cls(
                 extra_synonyms=_ps or None, extra_abbr=_pa or None).expand(query)
             rewrites = list(exp.rewrites or [])
             if not rewrites and exp.expanded_terms:
@@ -1892,7 +2010,11 @@ class MindForge:
                                       per_query=3, max_results=max_results,
                                       min_relevance=min_relevance,
                                       expand_context=expand_context,
+                                      fusion_strategy=strategy,
+                                      rrf_k=k_val,
                                       **kwargs)
+            if strategy == "rrf" and fused.chunks and len(fused.chunks) >= len(res.chunks):
+                return fused
             if len(fused.chunks) > len(res.chunks):
                 return fused
         return res
@@ -2456,19 +2578,17 @@ class MindForge:
             connector: 连接器名（json / csv / markdown / file / url）
             source: 数据源（文件路径或 URL）
         """
-        from mindforge.modules.connectors import (
-            _allow_external_paths, get_connector, list_connector_names,
-        )
-        cls = get_connector(connector)
+        conn_mod = self._mod("connectors_module")
+        cls = conn_mod.get_connector(connector)
         if cls is None:
             raise ValueError(
-                f"未知连接器: {connector}（可用: {', '.join(list_connector_names())}）")
+                f"未知连接器: {connector}（可用: {', '.join(conn_mod.list_connector_names())}）")
         allow_external = kwargs.pop("allow_external_paths", False)
-        token = _allow_external_paths.set(bool(allow_external))
+        token = conn_mod._allow_external_paths.set(bool(allow_external))
         try:
             result = cls().ingest(self, source, **kwargs)
         finally:
-            _allow_external_paths.reset(token)
+            conn_mod._allow_external_paths.reset(token)
         self._storage._add_audit("connector_ingest", "", "connector", "", "",
                                  details={"connector": connector, "source": str(source)[:300],
                                           "stats": result})
@@ -4189,8 +4309,8 @@ class MindForge:
     def privacy_engine(self):
         """v5.6.2 安全修复：懒加载隐私引擎，集成访问控制到核心 API"""
         if self._privacy_engine is None:
-            from mindforge.modules.privacy import PrivacyEngine
-            self._privacy_engine = PrivacyEngine(self._storage)
+            cls = self._mod("privacy_engine_cls")
+            self._privacy_engine = cls(self._storage)
         return self._privacy_engine
 
     def cleanup(self, max_age_hours: int = 24, layer: str = "sensory") -> int:
@@ -6411,8 +6531,8 @@ class MindForge:
         提供记忆巩固（短期→长期）、遗忘曲线计算等功能。
         """
         if self._evolution is None:
-            from mindforge.modules.evolution import MemoryEvolution
-            self._evolution = MemoryEvolution(self._storage)
+            cls = self._mod("memory_evolution_cls")
+            self._evolution = cls(self._storage)
         return self._evolution
 
     def consolidate(self, agent_id: str = "", session_id: str = "") -> Dict[str, Any]:
@@ -7399,8 +7519,8 @@ class MindForge:
         上下文蒸馏、增量索引统计与单记忆时间线可视化。
         """
         if self._memory_preview is None:
-            from mindforge.modules.v6 import MemoryPreviewPort
-            self._memory_preview = MemoryPreviewPort(
+            cls = self._mod("memory_preview_port_cls")
+            self._memory_preview = cls(
                 self._storage, authorize=self._authorized_memory)
         return self._memory_preview
 
@@ -7415,8 +7535,7 @@ class MindForge:
                 "ports": [...]
             }
         """
-        from mindforge.modules.v6 import v6_status
-        return v6_status()
+        return self._mod("v6_status_func")()
 
     def v6_port(self, capability: str):
         """按能力名获取 v6 端口实例（含依赖注入）。
@@ -7430,18 +7549,17 @@ class MindForge:
         Raises:
             ValueError: 未知能力
         """
-        from mindforge.modules.v6 import (
-            V6Capability, get_v6_port,
-        )
+        v6_cap = self._mod("v6_capability")
+        get_v6_port = self._mod("get_v6_port_func")
         cap_map = {
-            "multi_agent_collaboration": V6Capability.MULTI_AGENT_COLLABORATION,
-            "memory_preview": V6Capability.MEMORY_PREVIEW,
+            "multi_agent_collaboration": v6_cap.MULTI_AGENT_COLLABORATION,
+            "memory_preview": v6_cap.MEMORY_PREVIEW,
         }
         if capability not in cap_map:
             raise ValueError(
                 f"未知 v6 能力: {capability}（可选: {'/'.join(cap_map)}）")
         cap = cap_map[capability]
-        if cap is V6Capability.MULTI_AGENT_COLLABORATION:
+        if cap is v6_cap.MULTI_AGENT_COLLABORATION:
             return get_v6_port(cap, self.multi_agent)
         return get_v6_port(cap, self._storage, authorize=self._authorized_memory)
 
@@ -7455,8 +7573,8 @@ class MindForge:
         allow/deny 规则，支持优先级、信任阈值与过期时间；默认拒绝。
         """
         if self._federated_acl is None:
-            from mindforge.modules.federated_acl import FederatedACLManager
-            self._federated_acl = FederatedACLManager(self._storage)
+            cls = self._mod("federated_acl_manager_cls")
+            self._federated_acl = cls(self._storage)
         return self._federated_acl
 
     @property
@@ -7467,8 +7585,8 @@ class MindForge:
         lww（版本+时间戳决胜）/ keep_both（分支保留）/ 人工挂起。
         """
         if self._share_conflict is None:
-            from mindforge.modules.share_conflict import SharedConflictResolver
-            self._share_conflict = SharedConflictResolver(
+            cls = self._mod("shared_conflict_resolver_cls")
+            self._share_conflict = cls(
                 self._storage,
                 authorize=self._authorized_memory,
                 authorize_change=self._can_change_shared_memory,
@@ -7484,8 +7602,8 @@ class MindForge:
         自动检测共享记忆冲突。
         """
         if self._federated is None:
-            from mindforge.modules.federated import FederatedMemory
-            self._federated = FederatedMemory(
+            cls = self._mod("federated_memory_cls")
+            self._federated = cls(
                 storage=self._storage,
                 acl=self.federated_acl,
                 conflict_resolver=self.share_conflict,
@@ -7565,7 +7683,7 @@ class MindForge:
                        min_cluster_size: int = 2, actor: str = "",
                        session_id: str = "") -> Dict[str, Any]:
         """从记忆中抽取可复用的技能模板（v5.3.9 新增）"""
-        from mindforge.modules.skill_extractor import SkillExtractor
+        skill_extractor_cls = self._mod("skill_extractor_cls")
         entries = self._authorized_memories(
             category=category, limit=max(1, min(10000, int(limit))),
             actor=actor, session_id=session_id)
@@ -7576,7 +7694,7 @@ class MindForge:
                 "tags": list(getattr(e, "tags", None) or []),
                 "category": getattr(e, "category", ""),
             })
-        extractor = SkillExtractor(min_cluster_size=max(1, int(min_cluster_size)))
+        extractor = skill_extractor_cls(min_cluster_size=max(1, int(min_cluster_size)))
         skills = extractor.extract(mem_dicts)
         return {
             "memories_processed": len(mem_dicts),
@@ -7591,8 +7709,8 @@ class MindForge:
     def _skill_store(self):
         """惰性加载经验存储（案例 + 技能模板，持久化恢复）"""
         if self._skill_store_obj is None:
-            from mindforge.modules.experience import SkillStore
-            self._skill_store_obj = SkillStore(storage=self._storage)
+            cls = self._mod("skill_store_cls")
+            self._skill_store_obj = cls(storage=self._storage)
         return self._skill_store_obj
 
     def record_experience(self, task: str, content: str = "", result: str = "",
@@ -7666,15 +7784,15 @@ class MindForge:
     def import_chat_history(self, data, dry_run: bool = False,
                             actor: str = "", session_id: str = "") -> Dict[str, Any]:
         """功能 1：一键导入记忆（ChatGPT/Claude 导出，v6.0.0）"""
-        from mindforge.modules.importer import import_chat_history as _do_import
-        return _do_import(self, data, dry_run=dry_run,
-                          actor=actor, session_id=session_id)
+        do_import = self._mod("import_chat_history_func")
+        return do_import(self, data, dry_run=dry_run,
+                         actor=actor, session_id=session_id)
 
     def timeline_visual(self, category: str = None, layer: str = None,
                         days: int = 365, limit: int = 20000,
                         actor: str = "", session_id: str = "") -> Dict[str, Any]:
         """记忆时间线可视化；非空 actor 仅统计可见记忆。"""
-        from mindforge.modules.timeline_viz import build_timeline_visual
+        build_timeline_visual = self._mod("build_timeline_visual_func")
         memories = None
         graph_counts = None
         if actor:
@@ -7689,20 +7807,19 @@ class MindForge:
                           max_cases: int = 200, actor: str = "",
                           session_id: str = "") -> Dict[str, Any]:
         """导出当前 owner 的可分享技能包。"""
-        from mindforge.modules.skill_pack import export_skill_pack
+        export_skill_pack = self._mod("export_skill_pack_func")
         return export_skill_pack(self._skill_store, names=names,
                                  include_cases=include_cases, max_cases=max_cases,
                                  actor=actor)
 
     def skill_pack_validate(self, pack) -> Dict[str, Any]:
         """功能 3：校验技能包（v6.0.0）"""
-        from mindforge.modules.skill_pack import validate_skill_pack
-        return validate_skill_pack(pack)
+        return self._mod("validate_skill_pack_func")(pack)
 
     def skill_pack_import(self, pack, mode: str = "merge",
                           actor: str = "") -> Dict[str, Any]:
         """功能 3：导入技能包（merge/replace，v6.0.0）"""
-        from mindforge.modules.skill_pack import import_skill_pack
+        import_skill_pack = self._mod("import_skill_pack_func")
         return import_skill_pack(self._skill_store, pack, mode=mode, actor=actor)
 
     def evolve_memory(self, memory_id: str, content: str = None,
@@ -7781,7 +7898,7 @@ class MindForge:
 
         outcome: success（重要度上调）/ partial（微调）/ failure（下调）
         """
-        from mindforge.modules.outcome_learning import apply_outcome
+        apply_outcome = self._mod("apply_outcome_func")
         if actor and self._authorized_memory(memory_id, actor, session_id) is None:
             return {"success": False, "error": "记忆不存在或无权访问"}
         return apply_outcome(self._storage, memory_id, outcome=outcome,
@@ -7790,13 +7907,13 @@ class MindForge:
     def outcome_stats(self, actor: str = "",
                       session_id: str = "") -> Dict[str, Any]:
         """按结果学习统计（v6.0.0）"""
-        from mindforge.modules.outcome_learning import outcome_stats, _ensure_columns
+        outcome_stats = self._mod("outcome_stats_func")
         if not actor:
             return outcome_stats(self._storage)
         entries = self._authorized_memories(actor=actor, session_id=session_id,
                                             limit=10000)
         conn = self._storage._get_conn()
-        _ensure_columns(conn)
+        self._mod("outcome_ensure_columns_func")(conn)
         distribution: Dict[str, int] = {}
         ids = [entry.id for entry in entries]
         for start in range(0, len(ids), 500):
@@ -7819,7 +7936,7 @@ class MindForge:
                                    outcome: str = "success",
                                    min_relevance: float = 0.0) -> List[Dict[str, Any]]:
         """按结果加权检索：优先返回带来好结果的记忆（v6.0.0）"""
-        from mindforge.modules.outcome_learning import search_weighted
+        search_weighted = self._mod("search_weighted_func")
         return search_weighted(self, query, max_results=max_results,
                                outcome=outcome, min_relevance=min_relevance)
 
@@ -7829,7 +7946,7 @@ class MindForge:
                         max_memories: int = 5000, actor: str = "",
                         session_id: str = "") -> Dict[str, Any]:
         """导出记忆护照：跨模型迁移的结构化记忆包（v6.0.0）"""
-        from mindforge.modules.memory_passport import export_passport
+        export_passport = self._mod("export_passport_func")
         return export_passport(self, include_skills=include_skills,
                                include_preferences=include_preferences,
                                max_memories=max_memories, actor=actor,
@@ -7838,28 +7955,28 @@ class MindForge:
     def passport_import(self, passport, mode: str = "merge",
                         actor: str = "", session_id: str = "") -> Dict[str, Any]:
         """导入记忆护照（跨模型迁移恢复，v6.0.0）"""
-        from mindforge.modules.memory_passport import import_passport
+        import_passport = self._mod("import_passport_func")
         return import_passport(self, passport, mode=mode,
                                actor=actor, session_id=session_id)
 
     def passport_revoke(self, passport_id: str, actor: str = "",
                         session_id: str = "") -> Dict[str, Any]:
         """撤销记忆护照导入（删除来源标记与关联记忆，v6.0.0）"""
-        from mindforge.modules.memory_passport import revoke_passport
+        revoke_passport = self._mod("revoke_passport_func")
         return revoke_passport(self, passport_id, actor=actor,
                                session_id=session_id)
 
     def passport_status(self, actor: str = "",
                         session_id: str = "") -> Dict[str, Any]:
         """记忆护照状态（v6.0.0）"""
-        from mindforge.modules.memory_passport import passport_status
-        return passport_status(self, actor=actor, session_id=session_id)
+        return self._mod("passport_status_func")(
+            self, actor=actor, session_id=session_id)
 
     # -- 功能 7：有原则的遗忘（可解释，v6.0.0） --
     def forget_explain(self, memory_id: str,
                        actor: str = "", session_id: str = "") -> Dict[str, Any]:
         """解释某条记忆为什么（可能）被遗忘：可解释的遗忘决策（v6.0.0）"""
-        from mindforge.modules.principled_forgetting import explain_forgetting
+        explain_forgetting = self._mod("explain_forgetting_func")
         if actor and self._authorized_memory(memory_id, actor, session_id) is None:
             return {"success": False, "error": "记忆不存在或无权访问"}
         return explain_forgetting(self._storage, memory_id,
@@ -7869,29 +7986,28 @@ class MindForge:
                    days: int = 30, actor: str = "",
                    session_id: str = "") -> Dict[str, Any]:
         """执行有原则的遗忘 GC：噪音淡出、重要模式保留，输出解释（v6.0.0）"""
-        from mindforge.modules.principled_forgetting import run_principled_gc
+        run_principled_gc = self._mod("run_principled_gc_func")
         return run_principled_gc(self, dry_run=dry_run, days=days,
                                  actor=actor, session_id=session_id)
 
     def forget_stats(self) -> Dict[str, Any]:
         """遗忘引擎统计（v6.0.0）"""
-        from mindforge.modules.principled_forgetting import forgetting_stats
-        return forgetting_stats(self)
+        return self._mod("forgetting_stats_func")(self)
 
     # -- 功能 8：记忆主动收尾（v6.0.0） --
     def follow_up_create(self, memory_id: str, due_at: float = 0.0,
                          note: str = "", actor: str = "",
                          session_id: str = "") -> Dict[str, Any]:
         """登记一条待跟进事项（主动收尾，v6.0.0）"""
-        from mindforge.modules.follow_up import create_follow_up
+        create_follow_up = self._mod("create_follow_up_func")
         return create_follow_up(self, memory_id, due_at=due_at, note=note,
                                 actor=actor, session_id=session_id)
 
     def follow_up_due(self, limit: int = 20, actor: str = "",
                       session_id: str = "") -> List[Dict[str, Any]]:
         """查询已到期未办结的跟进事项（v6.0.0）"""
-        from mindforge.modules.follow_up import list_due
-        return list_due(self, limit=limit, actor=actor, session_id=session_id)
+        return self._mod("list_due_func")(
+            self, limit=limit, actor=actor, session_id=session_id)
 
     def follow_up_nag(self, interval_hours: float = 24.0,
                       max_nags: int = 3, actor: str = "",
@@ -7909,14 +8025,14 @@ class MindForge:
             {"nagged": [{"follow_up_id", "note", "receipt", "nag_count", ...}],
              "skipped_recent": int, "skipped_maxed": int}
         """
-        from mindforge.modules.follow_up import nag_due
+        nag_due = self._mod("nag_due_func")
         return nag_due(self, interval_hours=interval_hours, max_nags=max_nags,
                        actor=actor, session_id=session_id)
 
     def follow_up_resolve(self, follow_up_id: str, actor: str = "",
                           session_id: str = "") -> Dict[str, Any]:
         """办结一条跟进事项（v6.0.0）"""
-        from mindforge.modules.follow_up import resolve_follow_up
+        resolve_follow_up = self._mod("resolve_follow_up_func")
         return resolve_follow_up(self, follow_up_id, actor=actor,
                                  session_id=session_id)
 
@@ -7924,7 +8040,7 @@ class MindForge:
                        limit: int = 50, actor: str = "",
                        session_id: str = "") -> List[Dict[str, Any]]:
         """列出跟进事项（v6.0.0）"""
-        from mindforge.modules.follow_up import list_follow_ups
+        list_follow_ups = self._mod("list_follow_ups_func")
         return list_follow_ups(self, include_resolved=include_resolved, limit=limit,
                                actor=actor, session_id=session_id)
 
@@ -7990,9 +8106,19 @@ class MindForge:
                         rerank_top_k: int = 20,
                         expand: bool = True,
                         rerank: bool = True, actor: str = "",
-                        session_id: str = "") -> Dict[str, Any]:
-        """混合检索增强版：查询扩展 + 三路召回 + Cross-Encoder 风格重排（v5.3.9 新增）"""
-        from mindforge.modules.hybrid_search import QueryExpander, CrossEncoderReranker
+                        session_id: str = "",
+                        fusion_strategy: Optional[str] = None,
+                        rrf_k: Optional[float] = None) -> Dict[str, Any]:
+        """混合检索增强版：查询扩展 + 多路召回 + 可选 RRF 融合 / 重排。
+
+        v6.9.28：``fusion_strategy="rrf"``（默认）把原查询与各查询扩展
+        rewrite 分别作为独立单路 ``search`` 召回（不改单路本身），再按标准
+        RRF 去重合并排序；``"legacy"`` 保持原拼接查询与返回结构。RRF 候选
+        随后进入 ``rerank`` 阶段。返回 dict 中新增 ``retrieval_meta`` 记录
+        ``fusion_strategy``、``rrf_k`` 及融合明细。
+        """
+        query_expander_cls = self._mod("query_expander_cls")
+        strategy, k_val = self._resolve_fusion_options(fusion_strategy, rrf_k)
 
         q = (query or "")[:2048]
         expansion = None
@@ -8000,19 +8126,67 @@ class MindForge:
         if expand:
             # v6.9.27 (O7)：与 search_broad 一致传入插件扩展词表（只读缓存）
             _ps, _pa = self._plugin_expansion_vocab()
-            expander = QueryExpander(
+            expander = query_expander_cls(
                 extra_synonyms=_ps or None, extra_abbr=_pa or None)
             expansion = expander.expand(q)
             # 用 rewrite 列表里多个查询的并集作为召回（取第一个 rewrite 为主查询）
             search_query = " ".join(expansion.rewrites[:3]) if expansion.rewrites else q
 
-        base = self.search(
-            query=search_query,
-            max_results=max(1, min(200, int(max_results) * 3)),
-            min_relevance=float(min_relevance),
-            agent_id=actor,
-            session_id=session_id,
-        )
+        pool_limit = max(1, min(200, int(max_results) * 3))
+        fusion_details: Dict[str, Any] = {}
+        if strategy == "rrf":
+            # 多路独立召回：原查询 + 各扩展 rewrite 各自排序，互不改单路结果
+            route_queries: List[str] = []
+            for candidate_q in [q] + list(
+                    (expansion.rewrites or []) if expansion else []):
+                if candidate_q and candidate_q not in route_queries:
+                    route_queries.append(candidate_q)
+            if search_query and search_query not in route_queries:
+                route_queries.insert(1 if route_queries else 0, search_query)
+            route_queries = (route_queries or [q])[:6]
+            named_lists: Dict[str, List[Any]] = {}
+            chunk_by_id: Dict[str, Any] = {}
+            for idx, rq in enumerate(route_queries):
+                sub = self.search(
+                    query=rq,
+                    max_results=pool_limit,
+                    min_relevance=float(min_relevance),
+                    agent_id=actor,
+                    session_id=session_id,
+                )
+                named_lists[str(idx)] = [
+                    (c.memory_id, c) for c in sub.chunks]
+                for c in sub.chunks:
+                    chunk_by_id.setdefault(c.memory_id, c)
+            fused_items = reciprocal_rank_fusion(named_lists, k=k_val)
+            ordered_chunks = []
+            for item in fused_items[:pool_limit]:
+                ch = chunk_by_id.get(item.item_id)
+                if ch is not None:
+                    ordered_chunks.append(ch)
+                    fusion_details[str(item.item_id)] = {
+                        "score": item.score,
+                        "ranks": item.ranks,
+                        "contributions": item.contributions,
+                    }
+            base_chunks = ordered_chunks
+        else:
+            base = self.search(
+                query=search_query,
+                max_results=pool_limit,
+                min_relevance=float(min_relevance),
+                agent_id=actor,
+                session_id=session_id,
+            )
+            base_chunks = base.chunks
+
+        retrieval_meta = {
+            "fusion_strategy": strategy,
+            "rrf_k": k_val,
+        }
+        if strategy == "rrf":
+            retrieval_meta["fusion_details"] = fusion_details
+
         if not rerank:
             return {
                 "query_original": q,
@@ -8022,12 +8196,13 @@ class MindForge:
                             "category": c.category,
                             "layer": c.layer.value if hasattr(c.layer, 'value') else str(c.layer),
                             "tags": list(c.tags) if c.tags else []}
-                           for c in base.chunks[:max_results]],
+                           for c in base_chunks[:max_results]],
                 "rerank": False,
+                "retrieval_meta": retrieval_meta,
             }
         # 转成重排输入
         cands = []
-        for c in base.chunks:
+        for c in base_chunks:
             meta = {"memory_id": c.memory_id}
             try:
                 entry = self._authorized_memory(c.memory_id, actor, session_id)
@@ -8047,15 +8222,16 @@ class MindForge:
                 "original_score": float(c.relevance_score),
                 **meta,
             })
-        reranker = CrossEncoderReranker()
+        reranker = self._mod("cross_encoder_reranker_cls")()
         reranked = reranker.rerank(q, cands, top_k=max(1, int(rerank_top_k)))
         reranked = reranked[:max(1, int(max_results))]
         return {
             "query_original": q,
             "query_expansion": expansion.to_dict() if expansion else None,
-            "initial_count": len(base.chunks),
+            "initial_count": len(base_chunks),
             "reranked_count": len(reranked),
             "reranked": [r.to_dict() for r in reranked],
+            "retrieval_meta": retrieval_meta,
         }
 
     # --- 5. 会话焦点增强 ---
@@ -8066,8 +8242,8 @@ class MindForge:
 
         messages: [{id, role, content, timestamp}]
         """
-        from mindforge.modules.session_focus import SessionFocus
-        engine = SessionFocus(max_messages_per_window=max(5, int(window_size)))
+        session_focus_cls = self._mod("session_focus_cls")
+        engine = session_focus_cls(max_messages_per_window=max(5, int(window_size)))
         summary = engine.summarize(messages or [], window_size=max(5, int(window_size)))
         out = summary.to_dict()
         if augment_query:

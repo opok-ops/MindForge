@@ -1013,7 +1013,14 @@ class SearchVectorMixin:
 
 
     def _blind_index_sync_tx(self, conn, items: List[Tuple[str, str]]) -> None:
-        """在调用方已有事务内批量同步盲索引（批量 SQL，不另开事务）。"""
+        """在调用方已有事务内批量同步盲索引（批量 SQL，不另开事务）。
+
+        v6.9.30 异常安全契约：同步任一步骤抛错时，先回滚当前连接未提交事务
+        以清除部分盲索引写入，再用独立小事务把 ``blind_index_state`` 持久化为
+        ``stale``（避免 ``stale`` 随业务回滚一并丢失），最后**原样重新抛出异常**，
+        由调用方（``@_with_rollback`` 或直接异常传播）中止本次业务写入。
+        绝不静默吞错提交，也绝不留下「ready + 残缺索引」。
+        """
         if not items or not (self.encrypted and self.encryption):
             return
         if not self._blind_index_is_ready(conn):
@@ -1030,8 +1037,20 @@ class SearchVectorMixin:
                 conn.executemany(
                     "INSERT OR IGNORE INTO memory_blind_index(token_hash, memory_id) "
                     "VALUES (?, ?)", rows)
-        except sqlite3.Error:
-            self._blind_mark_stale(conn)
+        except Exception:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                # 回滚本身失败（如 I/O 错误）时绝不继续 commit，直接向上抛错
+                raise
+            if not conn.in_transaction:
+                # 仅在确认回滚彻底完成（无悬挂事务）后才写独立小事务 stale
+                try:
+                    self._blind_mark_stale(conn)
+                    conn.commit()
+                except sqlite3.Error:
+                    pass
+            raise
 
 
     def _blind_index_remove_tx(self, conn, memory_ids: List[str]) -> None:
@@ -1096,9 +1115,18 @@ class SearchVectorMixin:
                                 "key_generation": str(_gen_row[0]) if _gen_row else "1",
                                 "already_ready": True,
                             }
-                        # 确保连接不携带外层未提交事务（BEGIN IMMEDIATE 前置条件）
+                        # v6.9.30：调用约束——不得在外层未提交业务写事务内调用本方法。
+                        # 若连接仍携带未提交事务（BEGIN IMMEDIATE 前置条件不满足），
+                        # 拒绝重建且不执行 rollback，避免误回滚调用方外部业务事务。
                         if conn.in_transaction:
-                            conn.rollback()
+                            logger.warning(
+                                "rebuild_blind_index 检测到连接存在未提交事务，拒绝执行"
+                                "（请勿在外层业务写事务内调用）")
+                            return {
+                                "success": False,
+                                "indexed": 0,
+                                "error": "active uncommitted transaction on connection",
+                            }
                         indexed = 0
                         conn.execute("BEGIN IMMEDIATE")
                         try:

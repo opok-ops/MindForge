@@ -4,7 +4,7 @@ MindForge 有两类「版本」概念，升级时**千万不要混淆**：
 
 | 概念 | 存放位置 | 当前取值（以代码为准） | 说明 |
 |---|---|---|---|
-| 软件版本 | `mindforge/core/version.py` 的 `__version__`（`pyproject.toml` dynamic version 读取） | 当前版本 `6.9.29` | PyPI 包版本（包名 `mindforge-memory`），如 `6.9.29` |
+| 软件版本 | `mindforge/core/version.py` 的 `__version__`（`pyproject.toml` dynamic version 读取） | 当前版本 `6.9.30` | PyPI 包版本（包名 `mindforge-memory`），如 `6.9.30`（**6.9.30 为 6.x 系列最终封版版本**） |
 | Schema 迁移版本 | SQLite `schema_version` 表（`id=1` 的 `value`） | `StorageEngine._LATEST_DB_VERSION = 2`（SQL 脚本 `0001_baseline`、`0002_v676`） | SQL 迁移脚本编号（1 → 2），**不是 6.x 软件版本号** |
 
 此外，除了 `0001`/`0002` 这类带版本号 SQL 迁移，MindForge 在打开旧库时还会执行幂等的结构兼容补列（例如历史版本的 `valid_from`/`valid_to` 等 `ALTER TABLE ... ADD COLUMN` 与 `CREATE INDEX IF NOT EXISTS`）。因此「从很老的版本升级」既包含软件包替换，也包含首次打开时的自动补列与显式 SQL 版本迁移。
@@ -28,7 +28,26 @@ MindForge 有两类「版本」概念，升级时**千万不要混淆**：
    - **盲索引磁盘与 rekey**：加密库会自动建 `memory_blind_index`（派生 keyed-hash 索引，明文词项不落盘），占用额外磁盘；`rekey` 会自动按新密钥代际重建。不需要时设 `MINDFORGE_BLIND_INDEX=0`。
    - **可选密钥托管**：如需遗忘口令找回能力，可在升级后执行 `MindForge key-recovery create` 生成 escrow 与 `MFREC1-` 恢复密钥（详见 `RUNBOOK_RECOVERY_KEY.md`）；不开启则保持纯口令派生模型不变。
 
-## 升级到 6.9.29（补丁热修版）
+## 升级到 6.9.30（6.x 系列最终封版）
+
+> **6.x 最终版声明**：**6.9.30 是 6.x 系列最后一个版本，此后不再发布 6.9.x 或任何 6.x 补丁版本，后续演进进入 7.0 主线。** 官方不会再发布 `6.9.31` 或 `6.10.0`；下一主线目标版本为 `7.0.0`（本次不发布 `7.0.0`）。版本与 EOL 政策详见 [VERSIONING_AND_DEPRECATION.md](VERSIONING_AND_DEPRECATION.md) 顶部 EOL 声明与附则。
+
+6.9.30 是**向后兼容的安全与数据正确性封版补丁**：**无 `schema_version` 变更**（仍为 `_LATEST_DB_VERSION = 2`），既有公开 API 签名不变。
+
+**升级步骤**：
+1. 照常先用 `MindForge backup` 生成包含 DB 与 `.key` 的完整 ZIP 备份，并**停掉旧版本进程**（MCP / REST / daemon / 脚本写者）。升级到 6.9.30 后请**妥善保留该份含 `.key` 的完整备份**，便于未来跨大版本升级到 7.0 前做校验。
+2. 在目标虚拟环境执行 `python -m pip install --upgrade "mindforge-memory==6.9.30"` 后重启服务，并用 `MindForge --db-path /path/to/memory.db stats` 与 `doctor` 验证。
+3. 升级后建议检查：
+   - **盲索引状态**：6.9.30 对增量盲索引同步异常改为 fail-closed（自动回滚半截盲写并把状态落为 `stale`）。若运维检查或日志发现 `blind_index_state='stale'`，检索会自动回退常规候选窗口扫描（结果正确），可在停止外部写事务后调用 `storage.rebuild_blind_index()` 重建恢复 `ready`（注意：6.9.30 起 `rebuild_blind_index` 在连接存在未提交写事务时会拒绝执行，请单独调用）。
+   - **`agent_shared_memories` 调用方**：`categories` 仍最多取前 10 个分类；传入超过 10 个分类不再报错，但只会共享前 10 个分类，需要更多分类时请分批调用。
+   - **REST 客户端**：413 响应在请求体 drain 未读满声明长度时会关闭 TCP 连接（属正常安全行为）；客户端收到 413 后应放弃该连接并重连，不要继续在同连接发送下一请求。
+   - **`/api/audit` 可见性**：已认证调用方在存储/隐私依赖缺失或不完整时返回空列表（fail-closed），不会误泄露其他属主的审计记录（本机无认证单属主模式 `caller` 为空时保持原有全量可见语义）。
+
+**后续升级至 7.0 主线的预告（本次不发布 7.0.0）**：
+- 升级到 `7.0.0` 属于跨 MAJOR 大版本升级，务必等待 7.0.0 正式版发布并先阅读届时 CHANGELOG 的 Breaking 小节与本文件新增的 7.0.0 专节（特别是 `MemoryConfig` 10 个未接线字段计划移除并改为 `kw_only=True`、RRF 默认策略等约定），切勿直接跨大版本无备份升级。
+- 备份兼容承诺：`7.0.0` 对 6.9.x 时代标准备份 ZIP 的恢复保持兼容（读取旧 `config.json` 时对已删除的未知配置键忽略并输出 warning 日志）。
+
+## 升级到 6.9.29（补丁热修版，历史参考）
 
 6.9.29 是**向后兼容的安全与数据正确性补丁版**：**无 `schema_version` 变更**（仍为 `_LATEST_DB_VERSION = 2`），新表/索引结构均为幂等兼容补建，既有公开 API 签名不变（`MindForge.add` 仅新增可选关键字参数 `created_at`，CLI `key-recovery create` 仅新增覆盖确认开关 `--force`/`--yes`）。
 

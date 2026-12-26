@@ -3,6 +3,34 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.30] - 2026-12-26
+
+🔒 **6.x 系列最终封版（Final 6.x Release）与故障安全收口版**：收编盲索引增量同步异常安全（杜绝「ready + 残缺索引」）、跨 Agent 共享分类截断 SQL 参数对齐、审计只读过滤 `_filter_audit_readable` fail-closed、REST 413 drain 不完整时关闭 keep-alive 连接、`publish-pypi.yml` / `release.yml` 串行 `concurrency` 消除双触发重复上传 409，以及 `update_memory` 主事务原子性补强。无 `schema_version` 变更（仍为 2），无公开方法签名变更。
+
+> **6.x 封版声明**：**6.9.30 是 6.x 系列最后一个版本，此后不再发布 6.9.x 或任何 6.x 补丁版本，后续演进进入 7.0 主线。** `mindforge/core/version.py` 中 `NEXT_MAJOR_TARGET` 保持 `"7.0.0"`，本次亦不创建 `7.0.0`，且此后不创建 `6.9.31` 或任何其他 6.x 新版本号。详见 [docs/RELEASE_NOTES_v6.9.30.md](https://github.com/opok-ops/MindForge/blob/v6.9.30/docs/RELEASE_NOTES_v6.9.30.md) 与 [docs/VERSIONING_AND_DEPRECATION.md](https://github.com/opok-ops/MindForge/blob/v6.9.30/docs/VERSIONING_AND_DEPRECATION.md)。
+
+- **全量 2401 项通过**（pytest 2401 collected：2384 passed / 17 skipped / 0 failed；较 v6.9.29 净增 16 项回归契约 `tests/test_v6930_final_patch_fixes.py`；总覆盖率 79.37%，`encryption.py` 93.96% / `fusion.py` 100.00% / `backup_retention.py` 97.14%，均高于门禁 75% / 85% / 85% / 85%；ruff、mypy 10 模块、bandit `-lll` High 0、SQL f-string 守卫全部通过；本机 Windows 实测）
+
+### 存储与盲索引正确性（Blind Index & Storage Integrity）
+
+- **`_blind_index_sync_tx` 增量同步异常安全（fail-closed）**：修复基线中只捕获 `sqlite3.Error` 后吞错返回、导致半截盲索引 DELETE/INSERT 随业务事务一起 commit（甚至状态仍为 `ready`）的缺陷。现同步任一步骤抛错（含 `sqlite3.Error` 与非 sqlite 异常）时：先 `conn.rollback()` 清除当前连接未提交事务中的部分盲写；确认 `not conn.in_transaction`（回滚彻底完成）后用**独立小事务**写入并提交 `blind_index_state='stale'`（避免 stale 标记随业务回滚丢失），最后**原样重新抛出异常**；若回滚本身抛 `sqlite3.Error` 则直接向上抛出、绝不继续 commit。所有调用方（`add_memory`、`update_memory`、`batch_add`、`restore_archived`、`agent_shared_memories`）遇异常均不会提交半成品状态，且状态不会保持 `ready`。
+- **`rebuild_blind_index` 拒绝在外层未提交事务内执行**：基线 `if conn.in_transaction: conn.rollback()` 会静默回滚调用方的外部未提交业务事务。现检测到连接存在未提交事务时记录 warning 并返回 `{"success": False, "indexed": 0, "error": "active uncommitted transaction on connection"}`，不触碰、不回滚外部事务；正常独立上下文调用行为与 v6.9.29 完全一致。
+- **`update_memory` 版本快照不破坏主事务原子性**：`save_version` 内部自带 `conn.commit()`/`conn.rollback()`，此前在 `update_memory` 主事务提交前调用会提前提交业务 UPDATE/FTS 写或在失败时回滚主事务。现移至 `conn.commit()` 与 `_add_audit("update")` 之后执行（入参仍为更新前 `old_entry` 快照，失败不影响已提交主流程），保证盲索引同步失败时业务 UPDATE 整体回滚、记忆正文不变、不写半截更新审计。`agent_shared_memories` 补充 `@_with_rollback` 装饰器，消除非同步阶段异常留下悬挂未提交事务、被同线程后续写夹带提交的风险。
+- **`agent_shared_memories` 分类 >10 参数绑定修复**：`categories` 非空时先执行 `categories = categories[:10]`，再用截断后的长度生成 `placeholders` 并追加参数，修复传入超过 10 个分类时 `placeholders`（12+）与绑定参数（10）数量不符导致 `sqlite3.ProgrammingError` 的问题；最多前 10 个分类上限与分类过滤语义不变。
+
+### REST API 与发布流水线（Interface & Release Safety）
+
+- **`_filter_audit_readable` 只读过滤 fail-closed**：修复基线中 `not caller` 返回原始 `entries`、以及 `storage`/`privacy` 缺失或缺 `_get_conn`/`_row_to_entry` 方法时返回 `list(entries)` 的 fail-open 兜底。现无 `caller` 或上述依赖缺失/不完整时一律返回 `[]`；`caller` 非空而 `entries` 为空仍返回原空列表。`/api/audit` 路由原有的 `if caller:` 分支守卫保留，正常已认证调用者的只读过滤（不改 `access_count`、不解密正文）行为不变。
+- **413 drain 不完整时关闭 keep-alive 连接**：`server.py` 413 分支在有界 drain 后检查 `drained < content_length`——若短超时内未读满客户端声明的请求体长度（含超时、提前 EOF 或超出 drain 上限），设置 `self.close_connection = True` 并发送单次 413 后关闭连接，防止 socket 中残留字节污染下一请求（与 408 分支对齐）；全部读满时仍保留连接复用，drain 前超时值照常恢复。
+- **发布工作流串行防并发 409**：`publish-pypi.yml` 与 `release.yml` 新增顶层 `concurrency`，分组键分别为 `release-publish-${{ github.workflow }}-${{ github.event.release.tag_name || github.event.workflow_run.head_branch || github.event.inputs.ref || github.ref_name }}` 与 `release-publish-${{ github.workflow }}-${{ github.event.inputs.tag || github.ref_name }}`，均设 `cancel-in-progress: false`（绝不中途取消进行中的发布）。同一 tag 的 `release: published` 与 `workflow_run` 双触发落入同一组串行排队，后执行者通过既有 PyPI 目标版本 JSON HTTP 200 幂等检查跳过上传；不同 tag 分组不同、互不取消或阻塞。`publish-pypi.yml` 中 `release_gate.py` 前的 `GH_TOKEN: ${{ github.token }}` 与 PyPI JSON 幂等逻辑保持不变。
+
+### 弃用预告（Deprecation Notices）
+
+- **正式废止 `MemoryConfig` 10 个未接线字段的「不删除、不发 warning」旧承诺（面向 7.0.0）**：依据 `docs/VERSIONING_AND_DEPRECATION.md` §2.2 的前置预告窗口要求，借 6.x 最后一个版本窗口正式公布并废止旧表述。受影响字段（共 10 个）：`auto_consolidate`、`consolidate_interval_hours`、`forget_curve_enabled`、`vector_dim`、`max_short_term_items`、`sensory_buffer_size`、`sensory_retention_seconds`、`webhooks`、`webhook_secret`、`event_bus_enabled`。
+  - **计划移除版本**：`7.0.0`（`NEXT_MAJOR_TARGET`）；届时同步将 `MemoryConfig` 设为 `kw_only=True`，并对旧 `config.json` / 备份配置中已删除的未知键忽略并输出 warning 日志，保证 6.9.x 备份 ZIP 可正常恢复。
+  - **替代方式**：自动巩固请显式调用 `m.consolidate()`；嵌入维度由嵌入后端实际输出决定；事件/Webhook 配置请使用 `EventBus.configure_from_dict` 或对应 `EventBus` 方法而非配置字段。
+  - **与代码现状的如实对应**：6.9.30 运行时行为不变——上述字段仍保留原默认值、未删除、代码暂不主动发出 `DeprecationWarning`（与 `mindforge/core/types.py` 当前实现一致）；代码级 `DeprecationWarning` 将在 7.0 主线开发早期于字段显式非默认传入时落地（`docs/VERSIONING_AND_DEPRECATION.md` §2.2 已同步该口径）。
+
 ## [6.9.29] - 2026-12-25
 
 🛡️ 安全与数据正确性热修版：恢复密码重置故障安全（escrow `.rekey-tmp` 绝不误删）、盲索引单事务原子重建与跨进程防风暴、跨 Agent 共享记忆加密修复、压缩掩蔽与去重根治、对话导入原始时间戳保真、知识图谱类型持久化/边权/词边界修复、REST 慢连接超时与审计只读过滤、PyPI 发布门禁与幂等统一、隐私正则/TOTP 告警/测试隔离加固。无 `schema_version` 变更（仍为 2），无破坏性 API 移除。

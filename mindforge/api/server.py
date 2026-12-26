@@ -632,6 +632,11 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     self.connection.settimeout(restore_timeout)
                 except Exception:
                     pass
+            # v6.9.30：drain 在短超时内未读满声明长度（或超出 drain 上限）时，
+            # socket 中仍残留未读请求体字节，若复用 keep-alive 会污染下一请求，
+            # 与 408 分支一致关闭连接。
+            if drained < content_length:
+                self.close_connection = True
             self._send_json(
                 {
                     "error": f"Request body too large (max {MAX_BODY_SIZE // 1024 // 1024}MB)"
@@ -668,8 +673,14 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
         `_update_access`（不改 access_count / last_accessed_at）。可见性判定与 `mf.get`
         等价（排除 trash、排除已过期的 expires_at、`privacy_engine.check_access`、
         压缩摘要源所有权链路检查），并保持审计条目原有倒序顺序。
+        fail-closed（v6.9.30）：无 `caller` 或 storage/privacy 缺失、缺少
+        `_get_conn`/`_row_to_entry` 方法时返回 `[]`，不兜底放行原始条目。
         """
-        if not caller or not entries:
+        # v6.9.30 fail-closed：无调用者身份或存储/隐私引擎缺失/接口不完整时
+        # 一律返回空列表，绝不兜底原样放行审计条目。
+        if not caller:
+            return []
+        if not entries:
             return entries
         mf = self.mindforge
         storage = getattr(mf, "storage", None) or getattr(mf, "_storage", None)
@@ -677,7 +688,7 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
         if (storage is None or privacy is None
                 or not hasattr(storage, "_get_conn")
                 or not hasattr(storage, "_row_to_entry")):
-            return list(entries)
+            return []
 
         now = time.time()
         entry_cache = {}  # memory_id -> Optional[MemoryEntry]

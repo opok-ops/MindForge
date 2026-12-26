@@ -1313,7 +1313,17 @@ class CoreStorageMixin:
                     raise RuntimeError(
                         f"FTS insert 失败，拒绝提交不一致状态: {exc}") from exc
 
+        if content is not None:
+            self._blind_index_sync_tx(conn, [(entry_id, content)])
+        conn.commit()
+
+        self._add_audit("update", entry_id, actor, session_id,
+                        privacy_v.value if privacy_v else "")
+
         # v5.2.7: 保存历史版本（仅当 content 变更时）
+        # v6.9.30：移到主事务 commit（及审计）之后执行——save_version 内部自带
+        # conn.commit()/rollback()，若在主事务内调用会提前提交 UPDATE 或回滚主事务，
+        # 破坏「业务 UPDATE + 盲索引同步」单事务原子性。
         if content is not None and old_entry:
             try:
                 old_tags = old_entry.get("tags", "")
@@ -1332,13 +1342,6 @@ class CoreStorageMixin:
                 )
             except Exception:
                 pass  # 版本保存失败不影响主流程
-
-        if content is not None:
-            self._blind_index_sync_tx(conn, [(entry_id, content)])
-        conn.commit()
-
-        self._add_audit("update", entry_id, actor, session_id,
-                        privacy_v.value if privacy_v else "")
 
         # v5.4.5: 内容变更时重新生成嵌入向量（失败不影响更新）
         # v5.7.0 P2：嵌入失败属检索能力降级，记录警告便于排查

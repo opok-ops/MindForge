@@ -8,6 +8,7 @@ from mindforge.core.storage import (
     Tuple,
     _filter_unicode_ctrl,
     _limited_fetch,
+    _with_rollback,
     json,
     logger,
     time,
@@ -1350,6 +1351,7 @@ class AnalyticsExtraMixin:
         }
 
 
+    @_with_rollback
     def agent_shared_memories(self,
                               from_agent: str,
                               to_agent: str,
@@ -1364,7 +1366,7 @@ class AnalyticsExtraMixin:
         Args:
             from_agent: 源 Agent ID
             to_agent: 目标 Agent ID
-            categories: 只共享指定分类（None 表示全部）
+            categories: 只共享指定分类（None/空列表表示全部；最多取前 10 个分类）
             max_count: 最大共享数量
             dry_run: 仅预览
 
@@ -1393,9 +1395,12 @@ class AnalyticsExtraMixin:
         params: list = [from_aid]
 
         if categories:
+            # v6.9.30：先截断到最多 10 个分类，再按截断后长度生成占位符与参数，
+            # 修复传入 >10 个分类时 placeholders 与绑定参数数量不符（ProgrammingError）。
+            categories = categories[:10]
             placeholders = ",".join(["?"] * len(categories))
             query += f" AND category IN ({placeholders})"
-            params.extend(categories[:10])
+            params.extend(categories)
 
         query += " LIMIT ?"
         params.append(max(1, min(1000, max_count)))

@@ -9,8 +9,8 @@ authors:
     orcid: ""
     website: https://github.com/opok-ops
     affiliation: MindForge Project
-version: 6.9.29
-date-released: "2026-12-25"
+version: 6.9.30
+date-released: "2026-12-26"
 license: MIT
 repository-code: "https://github.com/opok-ops/MindForge"
 url: "https://opok-ops.github.io/MindForge/"

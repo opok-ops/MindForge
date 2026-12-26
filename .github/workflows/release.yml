@@ -34,6 +34,12 @@ on:
         required: false
         default: "false"
 
+# v6.9.30：同一标签的 Release 工作流串行执行（cancel-in-progress: false 不中断发布），
+# push tag 与 workflow_dispatch 对同一标签并发触发时排队执行；不同 tag 分组隔离互不影响。
+concurrency:
+  group: release-publish-${{ github.workflow }}-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 # 默认只读；仅 release job 申请 contents: write（创建 Release 需要）。
 # F10：consistency job 需要用 gh run list 反查同 SHA 的 CI 结论，故补 actions: read。
 permissions:

@@ -28,9 +28,17 @@ MindForge 有两类「版本」概念，升级时**千万不要混淆**：
    - **盲索引磁盘与 rekey**：加密库会自动建 `memory_blind_index`（派生 keyed-hash 索引，明文词项不落盘），占用额外磁盘；`rekey` 会自动按新密钥代际重建。不需要时设 `MINDFORGE_BLIND_INDEX=0`。
    - **可选密钥托管**：如需遗忘口令找回能力，可在升级后执行 `MindForge key-recovery create` 生成 escrow 与 `MFREC1-` 恢复密钥（详见 `RUNBOOK_RECOVERY_KEY.md`）；不开启则保持纯口令派生模型不变。
 
+## 升级到 6.9.31（6.x 系列最终封版·外部审计补丁）
+
+> **6.x 最终版声明（本版生效）**：**6.9.31 是 6.x 系列最后一个版本，此后不再发布 6.9.x 或任何 6.x 补丁版本，后续演进进入 7.0 主线。**（`v6.9.30` 曾声明最终封版；经外部安全审计确认存在应修问题，该声明废止，由本版重新封版。历史 tag 永不移动或改写。）
+
+6.9.31 是**向后兼容的审计补丁**：无 `schema_version` 变更（仍为 `_LATEST_DB_VERSION = 2`），公开 API 签名不变。修复内容见 [CHANGELOG.md](../CHANGELOG.md)：`serve` Web UI 静态目录 fail-closed（引导改用 `dashboard` / `serve --api`）、CLI 枚举参数大小写归一（`--importance` / `--privacy` / `--layer` 等）、加密库密钥误识别提示（报错补充 db/key 路径与 `--key-file` 建议）。
+
+**升级步骤与 6.9.30 完全相同**：照常先用 `MindForge backup` 生成包含 DB 与 `.key` 的完整 ZIP 备份并停掉旧版本进程 → `python -m pip install --upgrade "mindforge-memory==6.9.31"` → 重启服务，并用 `MindForge --db-path /path/to/memory.db stats` 与 `doctor` 验证。
+
 ## 升级到 6.9.30（6.x 系列最终封版）
 
-> **6.x 最终版声明**：**6.9.30 是 6.x 系列最后一个版本，此后不再发布 6.9.x 或任何 6.x 补丁版本，后续演进进入 7.0 主线。** 官方不会再发布 `6.9.31` 或 `6.10.0`；下一主线目标版本为 `7.0.0`（本次不发布 `7.0.0`）。版本与 EOL 政策详见 [VERSIONING_AND_DEPRECATION.md](VERSIONING_AND_DEPRECATION.md) 顶部 EOL 声明与附则。
+> **6.x 最终版声明〔2026-12-26 修订〕**：`v6.9.30` 曾声明为 6.x 最终封版；经外部安全审计确认存在应修问题，该声明已废止——补发 `6.9.31` 作为 6.x 最终封版（见上一节），此后不再发布 6.9.x 或任何 6.x 补丁版本，后续演进进入 7.0 主线。版本与 EOL 政策详见 [VERSIONING_AND_DEPRECATION.md](VERSIONING_AND_DEPRECATION.md) 顶部 EOL 声明与附则。
 
 6.9.30 是**向后兼容的安全与数据正确性封版补丁**：**无 `schema_version` 变更**（仍为 `_LATEST_DB_VERSION = 2`），既有公开 API 签名不变。
 

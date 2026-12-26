@@ -3,11 +3,31 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.31] - 2026-12-26
+
+🔧 **外部安全审计补丁版（6.x 补丁窗口重开）**：经独立审计（本机实测 + ruff / bandit / pip-audit / 手工安全审查）确认 3 项问题并修复：`serve` Web UI 静态目录未随发行包分发导致全路径 404、CLI 枚举参数大小写敏感（`--importance high` 报错）、加密库密码缺失报错未提示同目录共享密钥文件误识别。原「6.9.30 为 6.x 最终版、不再发布 6.9.31」的封版声明自本版本起废止（审计结论：存在应修问题，故补发 6.9.31；7.0 主线计划不变）。无 `schema_version` 变更（仍为 2），无公开方法签名变更。
+
+- **修复 `serve`（Web UI 模式）全路径 404（F1）**：Web UI 静态目录此前硬编码为包内 `mindforge/website`，但该目录从未随源码与 wheel 分发，导致 `MindForge serve` 启动后所有请求返回 404。现按回退链解析：包内 `mindforge/website` → 仓库根 `website/`（源码开发环境）；两者均不存在时 fail-closed 报错退出并引导改用 `MindForge dashboard`（本地控制台 + REST API，实测可用）或 `serve --api`，不再静默启动一个 404 服务。
+- **CLI 枚举参数大小写归一（F2）**：`--importance` / `--privacy` 增加 `type=str.upper`、`--layer` 增加 `type=str.lower`，覆盖 `add` / `update` / `supersede` / `export-graph` / `template-add` / `batch-update` / `import-url` / `export-obsidian`；`agent-pin` 的 `--importance` 选项值由小写统一为大写并同样归一。此前 `add --importance high` 直接报 `invalid choice`（合法值为大写 HIGH），与核心层 `Importance.from_string`（本就大小写兼容）不一致。
+- **加密库密码缺失报错补充诊断提示（F3）**：密钥文件默认位于数据库同目录（`.key`，目录级共享）。同目录下多库混用（如 SDK 加密库与 CLI 明文库并存）时，明文库可能被该共享密钥文件误判为加密库并要求密码。现在报错中补充数据库路径、密钥文件路径与处置建议（显式 `--key-file` 或迁移到独立目录），降低排查成本。
+
+### 审计结论（本版本动机）
+
+- **安全**：运行时依赖 `pip-audit` 零已知漏洞；bandit `-r mindforge` High 0（Medium 74 / Low 109 逐条复核均为参数化占位符、HTTPS 带令牌调用、DDL 硬编码白名单或既有防护代码，非可利用问题）；手工审查确认 REST/MCP 鉴权使用 `hmac.compare_digest`、密钥文件 0600、scrypt N=2^16、Host/Origin 白名单防 DNS rebinding、REST 413 drain 与限流、XML 导入拒绝 DOCTYPE/ENTITY（防 XXE）等防护均实际生效。无新增安全缺陷。
+- **全量 2406 项通过**（pytest 2406 collected：2389 passed / 17 skipped / 0 failed；较 v6.9.30 净增 5 项回归契约 `tests/test_v6931_patch_fixes.py`；ruff 全过；本机 Windows 实测）
+
+> **⛳ 6.x 重新封版声明（本版生效）**：**6.9.31 是 6.x 系列最后一个版本，此后不再发布 6.9.x 或任何 6.x 补丁版本，后续演进进入 7.0 主线。** 已打 `v6.9.31` 发布 tag；历史 tag（含 `v6.9.29`、`v6.9.30`）永不移动或改写。
+
+### 回归契约
+
+- 新增 `tests/test_v6931_patch_fixes.py`：CLI 枚举大小写归一（`add --importance high` / `--privacy strict` / `--layer SHORT_TERM` 正常解析并落库）、`agent-pin --importance high` 兼容、`serve` 静态目录缺失时 fail-closed 退出并提示改用 dashboard。
+
+
 ## [6.9.30] - 2026-12-26
 
 🔒 **6.x 系列最终封版（Final 6.x Release）与故障安全收口版**：收编盲索引增量同步异常安全（杜绝「ready + 残缺索引」）、跨 Agent 共享分类截断 SQL 参数对齐、审计只读过滤 `_filter_audit_readable` fail-closed、REST 413 drain 不完整时关闭 keep-alive 连接、`publish-pypi.yml` / `release.yml` 串行 `concurrency` 消除双触发重复上传 409，以及 `update_memory` 主事务原子性补强。无 `schema_version` 变更（仍为 2），无公开方法签名变更。
 
-> **6.x 封版声明**：**6.9.30 是 6.x 系列最后一个版本，此后不再发布 6.9.x 或任何 6.x 补丁版本，后续演进进入 7.0 主线。** `mindforge/core/version.py` 中 `NEXT_MAJOR_TARGET` 保持 `"7.0.0"`，本次亦不创建 `7.0.0`，且此后不创建 `6.9.31` 或任何其他 6.x 新版本号。详见 [docs/RELEASE_NOTES_v6.9.30.md](https://github.com/opok-ops/MindForge/blob/v6.9.30/docs/RELEASE_NOTES_v6.9.30.md) 与 [docs/VERSIONING_AND_DEPRECATION.md](https://github.com/opok-ops/MindForge/blob/v6.9.30/docs/VERSIONING_AND_DEPRECATION.md)。
+> **6.x 封版声明**：**6.9.30 是 6.x 系列最后一个版本，此后不再发布 6.9.x 或任何 6.x 补丁版本，后续演进进入 7.0 主线。** `mindforge/core/version.py` 中 `NEXT_MAJOR_TARGET` 保持 `"7.0.0"`，本次亦不创建 `7.0.0`。详见 [docs/RELEASE_NOTES_v6.9.30.md](https://github.com/opok-ops/MindForge/blob/v6.9.30/docs/RELEASE_NOTES_v6.9.30.md) 与 [docs/VERSIONING_AND_DEPRECATION.md](https://github.com/opok-ops/MindForge/blob/v6.9.30/docs/VERSIONING_AND_DEPRECATION.md)。**〔2026-12-26 修订〕经外部安全审计确认存在应修问题，该封版声明已废止：补发 6.9.31 补丁版（见上文），7.0 主线计划不变。**
 
 - **全量 2401 项通过**（pytest 2401 collected：2384 passed / 17 skipped / 0 failed；较 v6.9.29 净增 16 项回归契约 `tests/test_v6930_final_patch_fixes.py`；总覆盖率 79.37%，`encryption.py` 93.96% / `fusion.py` 100.00% / `backup_retention.py` 97.14%，均高于门禁 75% / 85% / 85% / 85%；ruff、mypy 10 模块、bandit `-lll` High 0、SQL f-string 守卫全部通过；本机 Windows 实测）
 

@@ -646,7 +646,7 @@ class TestStoragePhysicalSplit(unittest.TestCase):
     def test_pyproject_lists_storage_engines_package(self):
         text = (_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn('"mindforge.core.storage_engines"', text)
-        self.assertEqual(version_mod.__version__, "6.9.30")
+        self.assertEqual(version_mod.__version__, "6.9.31")
 
     def test_method_set_and_signatures_match_snapshot_exactly(self):
         current = _current_method_sigs()

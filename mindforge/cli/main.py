@@ -517,6 +517,12 @@ def _get_memory(args) -> MindForge:
                 " 2. 在交互式终端中运行（会提示输入密码）；"
                 " 3. 如使用 dsh-mindforge bridge，在宿主环境中 export MINDFORGE_PASSWORD。"
             )
+            hint_msg = (
+                f"数据库路径: {db_path}；密钥文件: {key_file}。"
+                "若该库并非加密库，可能是同目录下其他库生成的共享密钥文件 "
+                "(.key，目录级默认位置) 被误识别；请用 --key-file 指定独立密钥文件，"
+                "或将库放到独立目录。"
+            )
             if _json_mode:
                 print(json.dumps({"error": error_msg}, ensure_ascii=False))
             else:
@@ -540,6 +546,7 @@ def _get_memory(args) -> MindForge:
                     ),
                     file=sys.stderr,
                 )
+                print(c(hint_msg, "yellow"), file=sys.stderr)
             if hasattr(mf, "close"):
                 mf.close()
             sys.exit(1)
@@ -2853,10 +2860,6 @@ def cmd_serve(args):
         return 0
 
     # Web UI 模式（原有行为）
-    print(c("启动 MindForge Web UI...", "cyan"))
-    print(f"  地址: http://{args.host}:{args.port}")
-    print(f"  数据库: {args.db_path}")
-
     # P1 #13 安全修复：Web UI 安全加固
     import os as _os
 
@@ -2880,8 +2883,6 @@ def cmd_serve(args):
         print(c("  - 本地开发：设置 MINDFORGE_ALLOW_NOAUTH=1", "yellow"))
         return 1
 
-    print(c("\n  按 Ctrl+C 停止服务", "yellow"))
-
     try:
         import http.server
         import socketserver
@@ -2891,7 +2892,24 @@ def cmd_serve(args):
         import time as _time
         import threading as _threading
 
+        # v6.9.31 修复：mindforge/website 未随源码与 wheel 分发，此前 Web UI
+        # 恒 404。回退链：包内 website → 仓库根 website（源码开发环境）→
+        # 都不存在则 fail-closed 报错并引导到可用的 dashboard / serve --api。
         web_dir = Path(__file__).parent.parent / "website"
+        if not web_dir.is_dir():
+            repo_web = Path.cwd() / "website"
+            if repo_web.is_dir():
+                web_dir = repo_web
+        if not web_dir.is_dir():
+            print(c("错误：Web UI 静态站点目录不存在（mindforge/website 未随发行包提供）。", "red"))
+            print(c("  请改用：MindForge dashboard（本地控制台 + REST API）", "yellow"))
+            print(c("  或     ：MindForge serve --api（纯 REST API）", "yellow"))
+            return 1
+
+        print(c("启动 MindForge Web UI...", "cyan"))
+        print(f"  地址: http://{args.host}:{args.port}")
+        print(f"  数据库: {args.db_path}")
+        print(c("\n  按 Ctrl+C 停止服务", "yellow"))
         _MAX_REQUEST_SIZE = 10 * 1024 * 1024  # 10MB 上限
         _RATE_LIMIT = 60  # 每分钟请求上限
         _rate_window: Dict[str, List[float]] = {"_last_purge": _time.monotonic()}
@@ -3985,6 +4003,7 @@ def main(argv=None):
         "-p",
         default="INTERNAL",
         choices=["PUBLIC", "INTERNAL", "PRIVATE", "STRICT"],
+        type=str.upper,
         help="隐私等级",
     )
     p_add.add_argument(
@@ -3992,6 +4011,7 @@ def main(argv=None):
         "-i",
         default="MEDIUM",
         choices=["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+        type=str.upper,
         help="重要性",
     )
     p_add.add_argument(
@@ -3999,6 +4019,7 @@ def main(argv=None):
         "-l",
         default="short_term",
         choices=["sensory", "short_term", "long_term", "permanent"],
+        type=str.lower,
         help="记忆层级",
     )
     p_add.add_argument(
@@ -4096,18 +4117,21 @@ def main(argv=None):
         "--privacy",
         "-p",
         choices=["PUBLIC", "INTERNAL", "PRIVATE", "STRICT"],
+        type=str.upper,
         help="隐私等级",
     )
     p_update.add_argument(
         "--importance",
         "-i",
         choices=["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+        type=str.upper,
         help="重要性",
     )
     p_update.add_argument(
         "--layer",
         "-l",
         choices=["sensory", "short_term", "long_term", "permanent"],
+        type=str.lower,
         help="记忆层级",
     )
     p_update.add_argument("--star", action="store_true", help="设为收藏")
@@ -4138,18 +4162,21 @@ def main(argv=None):
         "--privacy",
         "-p",
         choices=["PUBLIC", "INTERNAL", "PRIVATE", "STRICT"],
+        type=str.upper,
         help="隐私等级（默认继承旧事实）",
     )
     p_supersede.add_argument(
         "--importance",
         "-i",
         choices=["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+        type=str.upper,
         help="重要性（默认继承旧事实）",
     )
     p_supersede.add_argument(
         "--layer",
         "-l",
         choices=["sensory", "short_term", "long_term", "permanent"],
+        type=str.lower,
         help="层级（默认继承旧事实）",
     )
     p_supersede.add_argument(
@@ -4191,6 +4218,7 @@ def main(argv=None):
     p_export_graph.add_argument(
         "--privacy", default="INTERNAL",
         choices=["PUBLIC", "INTERNAL", "PRIVATE", "STRICT"],
+        type=str.upper,
         help="允许导出的最高隐私等级（v5.9.3，默认 INTERNAL："
              "STRICT/PRIVATE 来源的结构不导出）",
     )
@@ -4213,7 +4241,8 @@ def main(argv=None):
     )
     p_agent_pin.add_argument("id", help="记忆 ID")
     p_agent_pin.add_argument(
-        "--importance", choices=["low", "medium", "high", "critical"],
+        "--importance", choices=["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+        type=str.upper,
         help="提升重要度（可选）"
     )
     p_agent_pin.add_argument("--agent", default="cli", help="Agent ID")
@@ -5622,6 +5651,7 @@ def main(argv=None):
         "-i",
         default="MEDIUM",
         choices=["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+        type=str.upper,
         help="默认重要性",
     )
     p_template_add.add_argument(
@@ -5629,6 +5659,7 @@ def main(argv=None):
         "-l",
         default="short_term",
         choices=["sensory", "short_term", "long_term", "permanent"],
+        type=str.lower,
         help="默认层级",
     )
     p_template_add.add_argument("--description", "-d", default="", help="模板描述")
@@ -5661,12 +5692,14 @@ def main(argv=None):
         "--importance",
         "-i",
         choices=["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+        type=str.upper,
         help="新重要性",
     )
     p_batch_update.add_argument(
         "--layer",
         "-l",
         choices=["sensory", "short_term", "long_term", "permanent"],
+        type=str.lower,
         help="新层级",
     )
     p_batch_update.add_argument(
@@ -5890,6 +5923,7 @@ def main(argv=None):
         "--layer",
         "-l",
         choices=["sensory", "short_term", "long_term", "permanent"],
+        type=str.lower,
         help="按层级筛选",
     )
     p_export_obsidian.add_argument(
@@ -5910,6 +5944,7 @@ def main(argv=None):
         "-l",
         default="short_term",
         choices=["sensory", "short_term", "long_term", "permanent"],
+        type=str.lower,
         help="记忆层级",
     )
 

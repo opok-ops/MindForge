@@ -17,7 +17,7 @@ pytest-timeout==2.4.0
 bandit==1.9.4
 pip-audit==2.10.1
 # v6.9.21：Ruff lint 门禁入 CI（选择器固化在 pyproject.toml [tool.ruff]）
-ruff==0.17.6
+ruff==0.17.8
 
 # 性能基准（benchmarks/）
 psutil==7.2.2

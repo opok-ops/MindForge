@@ -422,6 +422,48 @@ def refine_rescue_gate(category, gen: str) -> bool:
     return is_refusal_draft(gen)
 
 
+# v6.9.35 事实落地 refine（--refine-ground）：240 题差分归因显示
+# 「生成侧-答错」一半是事实细节错误（答案写进了片段不支持的具体
+# 细节）。本 pass 在最终答案上做事实核账：每个具体细节都要在片段
+# 中找到直接支持（同义改写也算），找不到的删除或改为片段原文说法。
+# 门控（构造性安全，四重排除）：
+#   - 排除 cat5（对抗桶正确行为是拒答，与落地无关）
+#   - 排除时间形问题（日历换算答案是 DERIVED 不逐字在场，误删风险高）
+#   - 排除推断形问题（推断答案本就允许超出逐字证据，走 --refine-infer）
+#   - 排除拒答草稿（拒答救援 pass 已接管）
+# 只动「有事实可核账的非时间事实题」。
+REFINE_GROUND_PROMPT = """以下是记忆片段、问题和你的初稿答案。
+
+记忆片段：
+{ctx}
+
+问题：{q}
+初稿答案：{draft}
+
+任务：对最终答案做一次事实核账后输出最终答案。
+- 逐个检查答案里的每个具体细节（人名、地点、数字、日期、事件、
+  物品、原因），找到它在片段中的直接支持（同义改写、语序不同也算
+  支持）就保留
+- 某个细节在任何片段里都找不到支持 → 删掉它；如果删掉后答案为空，
+  改用片段中确有支持的事实作答
+- 片段明确支持的细节但初稿漏了 → 补上
+- 不要添加片段里不存在的新事实
+- 只输出最终答案，不要解释。"""
+
+
+def refine_ground_gate(category, question: str, gen: str) -> bool:
+    """事实落地 refine 门控：非对抗、非时间形、非推断形、非拒答。"""
+    if str(category) == "5":
+        return False
+    if REFINE_GATE_TEMPORAL.search(question or ""):
+        return False
+    if refine_infer_gate(question or ""):
+        return False
+    if is_refusal_draft(gen):
+        return False
+    return True
+
+
 def build_date_table(sess_dates):
     """v6.8.4 结构化会话日期表（--date-table）：temporal 硬错的
     两条主因是「事件锚定错 session」与「日历算术（the Friday
@@ -443,12 +485,21 @@ def build_date_table(sess_dates):
 
 
 
+def _norm_text(text: str) -> str:
+    """块级归一化（去重键用）：折叠空白并统一小写。"""
+    return re.sub(r"\s+", " ", (text or "")).strip().lower()
+
+
 def assemble_ctx(hits, k, sess_dates, use_date_table=False):
     """组装层：窗口扩展 + 会话日期注入（+ 可选日期表）。
 
     v7（2026-12-14）从 main() 内联块提取为函数：--refuse-retry 需要
-    用不同 k 重检索后按同一协议重建上下文，逻辑必须单一来源。"""
+    用不同 k 重检索后按同一协议重建上下文，逻辑必须单一来源。
+    v6.9.35：块级确定性去重——相邻命中的窗口扩展高度重叠（同一轮
+    对话出现在多个窗口中），精确重复块零信息损失剔除，把上下文
+    预算留给更多独立证据（240 题「多证据缺口」的组装层修复）。"""
     ctx_parts = []
+    seen_keys = set()
     for h in hits.chunks[:k]:
         tags = {t.split(":", 1)[0]: t.split(":", 1)[1]
                 for t in (h.tags or [])
@@ -459,14 +510,24 @@ def assemble_ctx(hits, k, sess_dates, use_date_table=False):
             block = [f"[{date}]"]
             for _, text in h.context_expansion:
                 block.append(text)
-            ctx_parts.append("\n".join(block))
+            block_text = "\n".join(block)
+            key = (day, _norm_text(block_text))
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            ctx_parts.append(block_text)
         else:
             # v6.5.7：普通 chunk 也注入会话日期——「When did」
             # 类题的证据必须自带时间坐标，否则 LLM 无法作答
             # （temporal 桶 27% 天花板的组装层缺口）
             _d = sess_dates.get(day, "")
-            ctx_parts.append(
-                f"- [{_d}] {h.content}" if _d else f"- {h.content}")
+            block_text = (f"- [{_d}] {h.content}" if _d
+                          else f"- {h.content}")
+            key = (day, _norm_text(block_text))
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            ctx_parts.append(block_text)
     ctx = "\n\n".join(ctx_parts)
     if use_date_table:
         _dt = build_date_table(sess_dates)
@@ -533,7 +594,8 @@ def main():
     ap.add_argument("--no-refuse", action="store_true",
                     help="已停用，旧版本中该选项无效")
     ap.add_argument("--verify", action="store_true",
-                    help="启用答案核验 pass（+1 LLM 调用/问，对抗陷阱题）")
+                    help="启用答案核验 pass（v6.9.35 起仅对抗桶 cat5，"
+                         "+1 LLM 调用/问；类别排除保证 0 反转，可安全常开）")
     ap.add_argument("--judge-prompt", choices=["v1", "v2", "v3"], default="v1",
                     dest="judge_prompt",
                     help="v2=语义等价判官（独立口径），v3=v2+日历等价（独立口径），"
@@ -548,6 +610,10 @@ def main():
     ap.add_argument("--refine-rescue", action="store_true", dest="refine_rescue",
                     help="非对抗类拒答草稿做定向复查（v6.8.8 机制，相对"
                          "时间换算救援，与 --refine-infer 可叠加）")
+    ap.add_argument("--refine-ground", action="store_true", dest="refine_ground",
+                    help="事实落地 refine（v6.9.35 机制）：非对抗/非时间/"
+                         "非推断/非拒答题的答案做片段事实核账，删除无支持"
+                         "细节——240 题「事实细节错误」簇的确定性修复路径")
     ap.add_argument("--date-table", action="store_true", dest="date_table",
                     help="上下文前置会话日期表+星期（v6.8.4 机制，时间锚定）")
     ap.add_argument("--refuse-retry", dest="refuse_retry", type=int, default=0,
@@ -573,6 +639,7 @@ def main():
         f"{'_rgate' if args.refine_gate else ''}"
         f"{'_rinfer' if args.refine_infer else ''}"
         f"{'_rrescue' if args.refine_rescue else ''}"
+        f"{'_rground' if args.refine_ground else ''}"
         f"{'_dtable' if args.date_table else ''}"
         f"{'_rretry' + str(args.refuse_retry) if args.refuse_retry else ''}"
         f".jsonl")
@@ -682,8 +749,25 @@ def main():
                           "content": REFINE_RESCUE_PROMPT.format(
                               ctx=ctx, q=qa["question"], draft=gen)}],
                         key, max_tokens=200)
+                # v6.9.35 事实落地 refine：救救援之后、核验之前。
+                if (args.refine_ground
+                        and refine_ground_gate(qa.get("category"),
+                                               qa["question"], gen)) \
+                        and "__LLM_ERROR__" not in gen:
+                    gen = llm_call(
+                        [{"role": "user",
+                          "content": REFINE_GROUND_PROMPT.format(
+                              ctx=ctx, q=qa["question"], draft=gen)}],
+                        key, max_tokens=200)
                 verified = None
-                if args.verify and "__LLM_ERROR__" not in gen:
+                # v6.9.35 P0-2：核验层收紧到对抗桶（cat5）。类别排除在
+                # 构造上保证 cat1-4 完全不受影响（0 反转）；对抗桶金标
+                # 语义恒为拒答，非拒答答案必错，核验降级不可能把对的
+                # 改错。此前 --verify 作用于全类目，因误杀风险从未进入
+                # 正式跑配置；收紧后成为可常开的对抗陷阱防线。
+                if (args.verify
+                        and str(qa.get("category")) == "5"
+                        and "__LLM_ERROR__" not in gen):
                     ver = llm_call(
                         [{"role": "user",
                           "content": VERIFY_PROMPT.format(

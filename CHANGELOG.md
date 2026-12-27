@@ -3,6 +3,25 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [6.9.36] - 2026-12-27
+
+🩹 **核验器协议归一化补丁（v6.9.35 判官端到端重测暴露的静默丢题）**：v6.9.35 把 `--verify` 提为「可常开」的对抗陷阱防线后，其标签校验成为可达代码路径。用免费 GLM-4-Flash 做生成器 + 判官对 1986 题全量重测时，5 题反复出现 `[skip-write] ... 核验失败` 且断点续跑永远补不回来——根因不是模型答错，而是**标签格式**：核验器回包是 `**SUPPORTED**`（带 markdown 粗体），而校验用严格集合匹配 `raw in {"SUPPORTED", "DERIVED", "UNSUPPORTED"}`，于是被判成「无效响应」→ `continue` → 该题不写盘。**这是评测覆盖率的静默损失（不报错、不退码）**，影响任何非 DeepSeek 核验器（GLM / Qwen / 本地模型）。
+
+- **新增 `parse_label()` 归一化（`mindforge/bench/judges.py`）**：去 markdown 粗体/反引号/引号/中英标点、大写归一、只取首个 token 后做三档匹配。**只取首 token，不做全文搜索**——全文搜索会把 `not SUPPORTED` 误判成 `SUPPORTED`，安全性优先于召回率。
+- **`--verify` 分支不再因标签格式丢题（`benchmarks/locomo_ctxwin_eval.py`）**：API 失败（`__LLM_ERROR__`）仍不落盘并提示续跑重试（保留 v6.9.12 语义）；标签无法识别时**保留原答案、不丢题**，记录 `verify_unknown: true` 供事后统计核验器协议不稳定量级。
+- **回归契约 +10 项**：`tests/test_v6936_fixes.py`——`parse_label` 行为契约 5 项（粗体/标点/反引号/不可识别返回 None/三档协议）+ benchmark 源层 AST 锚 5 项（走归一化、API 失败仍不落盘、无静默丢题分支、`verify_unknown` 落盘、import 真实存在）。
+
+- **全量 2428 项通过**（pytest 2428 collected：2412 passed / 16 skipped / 0 failed；较 v6.9.35 净增 10 项回归契约；本机 Windows 实测）
+
+### 实测证据（`v7-evaluation/06-e2e-judge/`）
+
+- 全量 1986 题、GLM-4-Flash 生成 + GLM v3 判官：**1981 完成 / 5 题被上述 bug 丢弃**，API 错误 0 次，判官均分 6.96，正确率 54.16%。
+- 同一 bug 在 `debug_verify.py` 下以 6/24 token 双跑复现：`6tok='**SUPPORTED**'`，与截断无关，纯格式修饰。
+- 该版本不改变任何评测口径（判官 prompt v3、`>=9` 记正确、cat5 金标替换规则均不变），历史结果可比。
+
+> **封版声明修订**：v6.9.35 声明「6.x 最后一个版本」自本版废止——端到端重测发现该版引入的可常开路径上有静默丢题缺陷，属应修问题，故补发 6.9.36。`v6.9.36` 为当前 6.x 封版版本；历史 tag（含 `v6.9.31` / `v6.9.35`）永不移动或改写。7.0 主线计划不变。
+
+
 ## [6.9.35] - 2026-12-27
 
 📈 **v7.0 评估第一轮修复版（6.x 补丁窗口二次重开）**：v7.0 评估四线（480 错题静态归因、240 题 LLM 差分归因、1986 题双判官交叉验证、77 题三判官仲裁）的结论落地为评测 harness 的四个确定性机制，全部以「构造性安全」为第一原则——每一处改动要么类别排除保证 0 反转，要么只做零信息损失的确定性变换。无 `schema_version` 变更（仍为 2），无公开 API 变更（改动集中在 `benchmarks/locomo_ctxwin_eval.py` 与新增回归契约）。

@@ -28,7 +28,7 @@ import urllib.error
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mindforge.bench.dates import to_iso_date
-from mindforge.bench.judges import parse_score
+from mindforge.bench.judges import parse_label, parse_score
 
 DATA = os.environ.get("LOCOMO_DATA") or "locomo10.json"
 KEYFILE = os.path.expanduser("~/.secrets/deepseek.key")
@@ -760,6 +760,7 @@ def main():
                               ctx=ctx, q=qa["question"], draft=gen)}],
                         key, max_tokens=200)
                 verified = None
+                unknown_verify = False
                 # v6.9.35 P0-2：核验层收紧到对抗桶（cat5）。类别排除在
                 # 构造上保证 cat1-4 完全不受影响（0 反转）；对抗桶金标
                 # 语义恒为拒答，非拒答答案必错，核验降级不可能把对的
@@ -768,17 +769,28 @@ def main():
                 if (args.verify
                         and str(qa.get("category")) == "5"
                         and "__LLM_ERROR__" not in gen):
-                    ver = llm_call(
+                    ver_raw = llm_call(
                         [{"role": "user",
                           "content": VERIFY_PROMPT.format(
                               ctx=ctx, q=qa["question"], pred=gen)}],
                         key, max_tokens=6)
-                    if ver not in {"SUPPORTED", "DERIVED", "UNSUPPORTED"}:
-                        print(f"  [skip-write] {qid}: 核验失败")
+                    # v6.9.36：API 失败仍不落盘（v6.9.12 语义），但「标签
+                    # 带了 markdown/标点」不再等同于失败——GLM-4-Flash 实测
+                    # 回 **SUPPORTED**，旧版严格集合匹配会把它判成核验失败
+                    # 并跳过写盘，断点续跑永远补不回来（一次全量丢 5/1986）。
+                    if "__LLM_ERROR__" in ver_raw:
+                        print(f"  [skip-write] {qid}: 核验 API 失败，续跑时重试")
                         continue
-                    verified = ver == "UNSUPPORTED"
-                    if verified:
-                        gen = "not mentioned in the conversation"
+                    ver = parse_label(ver_raw)
+                    if ver is None:
+                        # 无法识别：不改写答案、不丢题，只记标记。
+                        print(f"  [verify-unknown] {qid}: {ver_raw[:40]!r} 未改写")
+                        verified = None
+                        unknown_verify = True
+                    else:
+                        verified = ver == "UNSUPPORTED"
+                        if verified:
+                            gen = "not mentioned in the conversation"
                 # v7（2026-12-14）：拒答二次机会。非对抗类草稿仍是拒答时，
                 # 用 k=refuse_retry 全池重检索并重答——v6.9.7 实测 k=90 是
                 # 证据召回帕累托点，拒答主因是证据不在小 k 的 ctx 里或
@@ -856,6 +868,10 @@ def main():
                        "ctxwin": args.ctxwin}
                 if verified is not None:
                     rec["verified_unsupported"] = verified
+                if unknown_verify:
+                    # v6.9.36：核验标签无法识别时保留原答案并显式标记，
+                    # 便于事后统计「核验器协议不稳定」的量级。
+                    rec["verify_unknown"] = True
                 out_f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 out_f.flush()
                 done.add(qid)

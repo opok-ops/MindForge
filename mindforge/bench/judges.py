@@ -40,6 +40,35 @@ def parse_score(raw: str) -> int:
     return int(value) if re.fullmatch(r"(?:[1-9]|10)", value) else 0
 
 
+# v6.9.36：核验器标签协议。
+VERIFY_LABELS = ("SUPPORTED", "DERIVED", "UNSUPPORTED")
+
+_LABEL_NOISE = ("`*_ \t\r\n.,;:!?\"'()[]<>"
+                "，。、；：！？（）【】“”‘’")
+
+
+def parse_label(raw: str):
+    """把核验器回包归一化成三档标签之一，无法识别时返回 None。
+
+    v6.9.36 修复：此前调用方用严格集合匹配 ``raw in {"SUPPORTED", ...}``，
+    而不同厂商会在标签外加 markdown 粗体（``**SUPPORTED**``）、反引号、
+    句号或大小写差异。严格匹配把这类回包判成无效响应，在断点续跑的
+    评测管线里等于**永久丢题**——重跑回包相同，该题永远不会补齐。
+    GLM-4-Flash 实测即回 ``**SUPPORTED**``，一次全量跑丢 5/1986 题。
+
+    只取首个 token 归一化，不做全文搜索：全文搜索会把
+    ``not SUPPORTED`` 误判成 SUPPORTED，安全性优先。
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+    text = text.strip(_LABEL_NOISE)
+    if not text:
+        return None
+    token = re.split(r"[\s,，、]+", text)[0].strip(_LABEL_NOISE).upper()
+    return token if token in VERIFY_LABELS else None
+
+
 def _require_http_url(url: str) -> str:
     """只接受 http(s) 端点，避免 urllib 支持的 file:// 等协议被误用。"""
     if not url.startswith(("http://", "https://")):

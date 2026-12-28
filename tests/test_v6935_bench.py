@@ -81,7 +81,7 @@ class TestAssembleCtxDedup(unittest.TestCase):
     @staticmethod
     def _hit(day, lines, content=None):
         h = SimpleNamespace()
-        h.tags = [f"day:{day}", f"conv:c1", "ti:0", "dia:d1"]
+        h.tags = [f"day:{day}", "conv:c1", "ti:0", "dia:d1"]
         h.context_expansion = [(i, t) for i, t in enumerate(lines)]
         h.content = content or (lines[-1] if lines else "")
         return h

@@ -4,9 +4,9 @@
 
 **Lifelong memory for AI agents, in one local file.** Close your agent tonight — tomorrow it still knows your name, your preferences, your project. Encrypted at rest, millisecond recall, no cloud account.
 
-**Hard numbers, not download counts:** 2,428 tests · 100k entries (~10M chars) search p50 **3.0 ms** (resident process, indexes already hydrated) · one **98 MB** SQLite file (~700 MB TF-IDF process memory at 100k). Reproducible scripts and protocols — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+**Hard numbers, not download counts:** 2,442 tests · 100k entries (~10M chars) search p50 **3.0 ms** (resident process, indexes already hydrated) · one **98 MB** SQLite file (~700 MB TF-IDF process memory at 100k). Reproducible scripts and protocols — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-> **The story** — built solo over eight months, from v1.0 (March 2026) to v6.9.36: no team, no funding, 2,428 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — built solo over eight months, from v1.0 (March 2026) to v7.0.0: no team, no funding, 2,442 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 
@@ -16,7 +16,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.9.36-green.svg)](https://github.com/opok-ops/MindForge/releases)
+[![Version](https://img.shields.io/badge/version-7.0.0-green.svg)](https://github.com/opok-ops/MindForge/releases)
 [![Stars](https://img.shields.io/github/stars/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/stargazers)
 [![Forks](https://img.shields.io/github/forks/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/forks)
 [![Open Issues](https://img.shields.io/github/issues/opok-ops/MindForge.svg)](https://github.com/opok-ops/MindForge/issues)
@@ -201,7 +201,7 @@ MindForge-bench run --dataset locomo --data locomo10.json \
 
 - **v6.7.11 — security-audit close-out + least-privilege read-only mode** (2026-12-02). Re-verified every external-audit finding against current source (the lone "high" SSRF item is a false positive — `metadata.google.internal` sits in the webhook *reject* blacklist; hardcoded "secrets" are test fixtures; base64/Δimp are serialization/CLI symbols, not obfuscation). Closed the two real low-severity leftovers: new `MINDFORGE_READONLY=1` read-only mode (REST rejects all writes; MCP whitelists read-only tools, fail-closed) so untrusted agents can be issued least-privilege tokens, and exact-pinned dsh plugin dependencies synced with the committed lockfile. 5 new contracts; full suite 1,642. Defaults unchanged.
 
-- **v6.7.10 — the 60-second proof** (2026-12-02). New `MindForge demo`: one command teaches a fact in one process, exits, and recalls it in a brand-new process against a throwaway temp db (~2 s, zero-dependency mode, never touches your real library). The README first screen now leads with `pip install mindforge-memory && MindForge demo` plus a hard-numbers strip (2,428 tests · 100k-entry p50 3.0 ms · one 98 MB file) instead of download counts. 4 new contracts; full suite 1,637.
+- **v6.7.10 — the 60-second proof** (2026-12-02). New `MindForge demo`: one command teaches a fact in one process, exits, and recalls it in a brand-new process against a throwaway temp db (~2 s, zero-dependency mode, never touches your real library). The README first screen now leads with `pip install mindforge-memory && MindForge demo` plus a hard-numbers strip (2,442 tests · 100k-entry p50 3.0 ms · one 98 MB file) instead of download counts. 4 new contracts; full suite 1,637.
 
 - **v6.7.9 — plain-words promise + the bug the promise audit found** (2026-12-02). The value proposition is now one repeatable sentence: *your agent remembers what you told it last month — and won't feed you facts that expired three months ago.* Auditing that promise against the code found a real bug: superseded / expired facts (closed `valid_to` windows) were still recalled as current by `search`. Fixed with a `_fact_current` filter at both result-build points; as-of history (`valid_at`), versions and audits untouched. 7 new contracts; full suite 1,633. Deep scan (ruff F/E9/B/PLE) cleared to zero: 8 `zip(strict=True)` hardenings, 2 constant-getattr and 13 unused-loop-variable cleanups.
 
@@ -252,7 +252,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 **Memory lifecycle**
 
-- **Four-tier memory** — sensory buffer, short-term, long-term, and permanent tiers with Ebbinghaus-based decay and consolidation. Consolidation is **explicit, not scheduled**: MindForge has no background consolidation scheduler, and `MemoryConfig.auto_consolidate` / `consolidate_interval_hours` are currently unwired legacy knobs (deprecated for config-driven scheduling; do not rely on them). Call `m.consolidate()` explicitly (or via CLI/MCP) to run consolidation.
+- **Four-tier memory** — sensory buffer, short-term, long-term, and permanent tiers with Ebbinghaus-based decay and consolidation. Consolidation is **explicit, not scheduled**: MindForge has no background consolidation scheduler (the unwired legacy knobs `MemoryConfig.auto_consolidate` / `consolidate_interval_hours` were removed in v7.0.0). Call `m.consolidate()` explicitly (or via CLI/MCP) to run consolidation.
 - **Conflict detection** — antonym pairs, attribute inconsistencies, and timeline conflicts, with automatic decay.
 - **Procedural memory (Cases → Skills)** — `record_experience()` stores agent success cases, `distill_skills()` turns them into reusable skill templates (persisted, restart-safe), `skill_match()`/`skill_render()` reuse them on new tasks with parameterized steps (v5.8.0).
 - **Knowledge-graph pipeline** — `auto_extract_graph` hooks into `add()`; `extract_graph()` draws entities/relations into a persisted graph (survives restarts), `graph_related`/`graph_path` query it, STRICT-privacy memories are never extracted (v5.7.9).
@@ -292,7 +292,7 @@ v6.1.3 – v6.6.3 shipped in two weeks (2026-11-01 → 11-17), guarded by **1,40
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│           MindForge v6.9.36            │
+│           MindForge v7.0.0            │
 │  Cognitive Layer  Personality · KnowledgeGraph       │
 │                   MemoryEvolution · FederatedMemory  │
 ├──────────────────────────────────────────────────────┤
@@ -378,7 +378,7 @@ memory:
   adapter_config:
     db_path: ~/.MindForge/data/store/memory.db
     encrypted: true
-# Note: auto_consolidate is an unwired legacy knob (no background scheduler);
+# Note: auto_consolidate was removed in v7.0.0 (no background scheduler);
 # call consolidate() explicitly instead.
 ```
 

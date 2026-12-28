@@ -237,7 +237,7 @@ class MindForge:
     def __init__(self, config: Optional[MemoryConfig] = None,
                  encrypt_derived: Optional[bool] = None, **kwargs):
         if config is None:
-            config = MemoryConfig(**kwargs)
+            config = MemoryConfig.from_dict(kwargs)
         # v6.7.6 F5：优先级 = 显式构造参数 > 环境变量 > 配置默认值(False)。
         # 参数默认 None 才不破坏任何既有调用；None 时仍兼容 kwargs 传入。
         derived_explicit = encrypt_derived is not None
@@ -4495,7 +4495,7 @@ class MindForge:
                 else:
                     config_kwargs[key] = config_data[key]
 
-        config = MemoryConfig(**config_kwargs)
+        config = MemoryConfig.from_dict(config_kwargs)
         instance = cls(config=config)
         # v5.6.3 安全增强：数据默认明文落盘（encrypted=False）时给出明确告警。
         # 敏感记忆的 content 将以明文存储在 SQLite 中，建议对含隐私数据的部署

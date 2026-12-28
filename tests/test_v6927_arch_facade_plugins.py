@@ -617,24 +617,24 @@ class TestEmbeddingO9O14:
 # ---------------------------------------------------------------------------
 
 class TestTypesAndPortsO21O10:
-    def test_dead_knobs_deprecated_warn_on_nondefault_defaults_kept(self):
-        # v7.0 政策 §2.2 第 2 步：7.0 主线早期对显式非默认值传入发
-        # DeprecationWarning；默认实例化仍不告警，字段与默认值在 7.0.0 前保留。
-        import warnings
-        with warnings.catch_warnings(record=True) as wlist:
-            warnings.simplefilter("always")
-            cfg = MemoryConfig(
-                auto_consolidate=False, consolidate_interval_hours=5,
-                forget_curve_enabled=False, event_bus_enabled=False)
-        assert len([w for w in wlist if issubclass(w.category, DeprecationWarning)]) == 4
+    def test_dead_knobs_removed_in_7_0_and_kw_only(self):
+        # v7.0.0 政策 §2.2 第 3 步：10 个未接线字段已物理移除，
+        # 直接传已删字段或位置参数抛 TypeError；字典入口宽容忽略。
+        import pytest
+        from dataclasses import fields
+        names = {f.name for f in fields(MemoryConfig)}
+        for removed in ("auto_consolidate", "consolidate_interval_hours",
+                        "forget_curve_enabled", "event_bus_enabled"):
+            assert removed not in names
+            with pytest.raises(TypeError):
+                MemoryConfig(**{removed: False})
+        with pytest.raises(TypeError):
+            MemoryConfig("/tmp/x/m.db")
         default_cfg = MemoryConfig(db_path="/tmp/x/m.db")
-        assert default_cfg.auto_consolidate is True
-        assert default_cfg.consolidate_interval_hours == 24
-        assert default_cfg.forget_curve_enabled is True
-        assert default_cfg.event_bus_enabled is True
-        assert "deprecated" in MemoryConfig.__doc__
+        assert not hasattr(default_cfg, "auto_consolidate")
+        assert "7.0.0" in MemoryConfig.__doc__
         assert "未接线" in MemoryConfig.__doc__
-        assert cfg.default_layer == MemoryLayer.SHORT_TERM
+        assert default_cfg.default_layer == MemoryLayer.SHORT_TERM
 
     def test_ports_protocols_not_runtime_checkable(self, tmp_path):
         from mindforge.core import ports

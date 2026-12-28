@@ -3,6 +3,39 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [7.0.0] - 2026-12-28
+
+🚀 **7.0 主线首个 MAJOR 版本（本地主线开发版，未打 tag、未发布 PyPI）**：按 `docs/VERSIONING_AND_DEPRECATION.md` §2.2 执行完毕 `MemoryConfig` 弃用过渡第 3 步，并补齐评测题数守恒不变量与 6.9.35/36 CI ruff 红灯根因修复。无 `schema_version` 变更（仍为 2），数据库文件与加密格式不变。
+
+### Breaking（破坏性变更）
+
+- **删除 `MemoryConfig` 的 10 个未接线字段**：`auto_consolidate`、`consolidate_interval_hours`、`forget_curve_enabled`、`vector_dim`、`max_short_term_items`、`sensory_buffer_size`、`sensory_retention_seconds`、`webhooks`、`webhook_secret`、`event_bus_enabled` 已从 dataclass 字段与实例属性中**物理移除**（常量 `REMOVED_MEMORY_CONFIG_FIELDS` 记录名单）。
+  - 直接 `MemoryConfig(auto_consolidate=False)` 等显式传已删字段将抛 `TypeError`。
+  - 字段在 v6.9.27–v6.9.x 本就无生产代码读取点，移除不改变检索、巩固或事件的运行时行为。
+- **`MemoryConfig` 改为 `kw_only=True`**：所有构造参数仅接受关键字传参，`MemoryConfig("./x.db", None, False)` 等位置参数写法抛 `TypeError`（消除中间删字段导致的位置错位）。
+
+### 迁移指南（6.9.x → 7.0.0）
+
+- **位置参数改关键字参数**：`MemoryConfig("./x.db", None, False)` → `MemoryConfig(db_path="./x.db", key_file=None, encrypted=False)`。
+- **删除 10 个未接线字段传参**：从代码中的 `MemoryConfig(...)` 移除上述关键字；自动巩固请显式调用 `m.consolidate()`（或 CLI/MCP 巩固入口），事件/Webhook 改用 `EventBus.configure_from_dict(...)`，嵌入维度由嵌入后端实际输出决定。
+- **旧 `config.json` / 旧配置字典 / 6.9.x 备份恢复（向后兼容底线）**：
+  - 新入口 `MemoryConfig.from_dict(d)` 对**已删字段及一切未知键忽略并输出 warning 日志**（日志标明 `removed in 7.0.0` 的具体键名），不抛 `TypeError`；缺失字段补当前默认值。
+  - `MindForge(**kwargs)`（`config=None` 时）内部已改走 `MemoryConfig.from_dict`，携带旧字段的 6.9.x 参数字典可直接恢复。
+  - `MindForge.restore_backup` 只替换 DB 与 `.key`（不拿 ZIP 内 `config.json` 直接 `MemoryConfig(**...)` 实例化），6.9.x 标准备份 ZIP 可正常恢复。
+
+### 评测完整性与工程修复
+
+- **评测题数守恒不变量（`mindforge/bench/eval_integrity.py`）**：新增 `check_conservation(target_qids, written_qids, pending_qids)` 校验「目标题集 − 已写盘题集 == 待跑题集」，不等即抛 `ValueError`；`benchmarks/locomo_ctxwin_eval.py` 收尾输出前强制校验并打印 `[题数守恒]` 行，从机制上封堵「既未写盘又不在 pending」的静默丢题（含断点续跑差集核对）。
+- **修复阻断 CI 的 ruff F541**：移除 `tests/test_v6935_bench.py` 无占位符 f-string 前缀 `f"conv:c1"`（6.9.35 / 6.9.36 tag 的 CI `lint` 唯一失败项，该失败导致 Release 失败、PyPI 发布按门禁跳过，PyPI 与 GitHub Latest 仍停在 6.9.31）。6.x 不再补发 6.9.37 补救，演进统一进入 7.x 主线。
+- **契约测试**：新增 `tests/test_v700_config_removal.py`（9 项：字段物理移除、`kw_only` 与已删字段 `TypeError`、`from_dict` warning 日志与未知键忽略、6.9 参数/kwargs/`from_config` 恢复、内嵌 6.9 风格 `config.json` 的备份 ZIP 恢复并检索）及 `tests/test_v70_eval_conservation.py`（5 项题数守恒契约），同步更新旧死旋钮与位置参数测试。
+- **全量 2442 项通过**（pytest 2442 collected：Linux 实测 2438 passed / 4 skipped / 0 failed，skipped 为平台条件跳过；ruff、docs 守卫 144 项、SQL 守卫、bandit `-lll` High 0 同步通过）。
+
+### 诚实边界与发布状态
+
+- 本条目对应 `v7-mainline` 本地分支版本号 `7.0.0`（纯 `X.Y.Z`，符合政策 §3.1 工具链约束），**当前未推远端、未创建 `v7.0.0` tag、未发布 PyPI**；版本号 bump 不代表已发布。
+- 本版未重跑 LoCoMo 外部 LLM 判分（判分 API 欠费未充值）；最新全量判分仍为 **75.78%**（75.83% 为 v6.8.8 差分协议最优基线）。Task State Pin 属 MINOR 新功能，按 SemVer 政策留待后续 7.1.0 评估。
+
+
 ## [6.9.36] - 2026-12-27
 
 🩹 **核验器协议归一化补丁（v6.9.35 判官端到端重测暴露的静默丢题）**：v6.9.35 把 `--verify` 提为「可常开」的对抗陷阱防线后，其标签校验成为可达代码路径。用免费 GLM-4-Flash 做生成器 + 判官对 1986 题全量重测时，5 题反复出现 `[skip-write] ... 核验失败` 且断点续跑永远补不回来——根因不是模型答错，而是**标签格式**：核验器回包是 `**SUPPORTED**`（带 markdown 粗体），而校验用严格集合匹配 `raw in {"SUPPORTED", "DERIVED", "UNSUPPORTED"}`，于是被判成「无效响应」→ `continue` → 该题不写盘。**这是评测覆盖率的静默损失（不报错、不退码）**，影响任何非 DeepSeek 核验器（GLM / Qwen / 本地模型）。

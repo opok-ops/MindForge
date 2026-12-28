@@ -187,7 +187,7 @@ MCP 启动命令：`MindForge-mcp --db-path /path/to/memory.db`（可另加 `--k
 | 第一条查询很慢，后续 p50 才几毫秒 | 100k 条规模下 TF-IDF 内存索引首次需从磁盘水合；README 的 3.0 ms 是**常驻进程索引已完成水合后**的稳态 p50 | 启动后做一次预热查询再对外提供服务指标；用常驻 daemon / MCP / 长生命周期 Python 实例而非每条命令冷启子进程 |
 | 进程内存 RSS 接近 700 MB（10 万条） | TF-IDF 内存索引在 100k 条（千万字符）下约 ~700 MB（约为 98 MB SQLite 文件的 ~7 倍），索引 LRU 上限 `MINDFORGE_INDEX_MAX_DOCS=100000` | 这是单机内存索引的已知边界；容器内存限制要留足余量，>100k 条需另行评估 |
 | `sqlite3.OperationalError: database is locked` | 多个进程同时以写模式打开同一个 SQLite 文件（如 REST + 独立 Python 脚本同时写） | 遵守**单库单写进程**部署契约：把写集中到 REST 或 MCP 一个写入口，其他客户端走只读实例或查询接口；不要多写进程共库 |
-| `auto_consolidate` / `consolidate_interval_hours` 配了没反应 | 这两个 `MemoryConfig` 字段**当前未接线**（全仓无调度器引用），MindForge 没有后台自动巩固守护调度器 | 显式调用 `m.consolidate()` 或 `MindForge consolidate` CLI / 对应 MCP 入口执行巩固；定时需求用外部 cron/systemd timer 触发 |
+| `auto_consolidate` / `consolidate_interval_hours` 配了没反应 | 这两个历史 `MemoryConfig` 字段从未接线（MindForge 没有后台自动巩固守护调度器），并已在 **v7.0.0 物理移除**（7.0.0 直接传给 `MemoryConfig(...)` 会抛 `TypeError`，经 `MemoryConfig.from_dict` 读旧配置则忽略并打 warning 日志） | 显式调用 `m.consolidate()` 或 `MindForge consolidate` CLI / 对应 MCP 入口执行巩固；定时需求用外部 cron/systemd timer 触发 |
 
 ---
 

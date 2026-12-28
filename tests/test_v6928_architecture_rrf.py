@@ -257,10 +257,10 @@ def _chunk(mid: str, score: float = 0.5) -> MemoryChunk:
 
 
 class TestFusionFacadeIntegration:
-    def test_config_defaults_and_positional_compat(self, monkeypatch):
+    def test_config_defaults_and_keyword_only_compat(self, monkeypatch):
         monkeypatch.delenv("MINDFORGE_FUSION_STRATEGY", raising=False)
         monkeypatch.delenv("MINDFORGE_RRF_K", raising=False)
-        cfg = MemoryConfig("./x.db", None, False)
+        cfg = MemoryConfig(db_path="./x.db", key_file=None, encrypted=False)
         assert cfg.encrypted is False
         assert cfg.fusion_strategy == "rrf"
         assert cfg.rrf_k == 60.0

@@ -28,6 +28,34 @@ MindForge 有两类「版本」概念，升级时**千万不要混淆**：
    - **盲索引磁盘与 rekey**：加密库会自动建 `memory_blind_index`（派生 keyed-hash 索引，明文词项不落盘），占用额外磁盘；`rekey` 会自动按新密钥代际重建。不需要时设 `MINDFORGE_BLIND_INDEX=0`。
    - **可选密钥托管**：如需遗忘口令找回能力，可在升级后执行 `MindForge key-recovery create` 生成 escrow 与 `MFREC1-` 恢复密钥（详见 `RUNBOOK_RECOVERY_KEY.md`）；不开启则保持纯口令派生模型不变。
 
+## 升级到 7.0.0（MAJOR · Breaking 迁移专节）
+
+> **状态说明（2026-12-28）**：`7.0.0` 当前在 `v7-mainline` 本地分支开发，**尚未推远端 tag 或发布 PyPI**。正式安装发布版前请先确认对应版本已实际发布（PyPI `mindforge-memory` 已发布版以 `pip index versions mindforge-memory` 查询为准）。数据库 `schema_version` 保持 `2` 不变。
+
+### Breaking 清单
+
+1. **`MemoryConfig` 10 个未接线字段已删除**：`auto_consolidate`、`consolidate_interval_hours`、`forget_curve_enabled`、`vector_dim`、`max_short_term_items`、`sensory_buffer_size`、`sensory_retention_seconds`、`webhooks`、`webhook_secret`、`event_bus_enabled` 不再存在于 dataclass 字段或实例属性上。代码中直接 `MemoryConfig(auto_consolidate=...)` 会抛 `TypeError`（这些字段此前从未接入运行时读取，删掉它们不改变实际调度/向量/事件行为）。
+2. **`MemoryConfig` 全面 `kw_only=True`**：禁止一切位置参数构造，防止删除中间字段后原有位置参数错位绑定。
+
+### 代码与配置迁移对照
+
+| 6.9.x 写法 | 7.0.0 写法 |
+|---|---|
+| `MemoryConfig("./x.db", None, False)` | `MemoryConfig(db_path="./x.db", key_file=None, encrypted=False)` |
+| `MemoryConfig(..., auto_consolidate=True)` 期望定时巩固 | 移除该参数；显式调用 `m.consolidate()` 或用 cron/systemd 触发 CLI `MindForge consolidate` |
+| `MemoryConfig(..., webhooks=..., webhook_secret=..., event_bus_enabled=...)` | 移除参数；改用 `EventBus.configure_from_dict({...})` 或对应 `EventBus` 方法 |
+| `MemoryConfig(..., vector_dim=512)` | 移除参数；嵌入维度由实际嵌入后端模型输出决定 |
+| 旧字典 `cfg_dict` 含 10 个已删字段或未知键 | `MemoryConfig.from_dict(cfg_dict)`：忽略未知/已删键并打 warning 日志，不抛错 |
+| 6.9.x 风格参数字典直接 `MindForge(**d)` | 继续可用（内部走 `MemoryConfig.from_dict`），日志提示忽略的旧键 |
+| 6.9.x 完整备份 ZIP | `MindForge.restore_backup(zip_path, db_path, ...)` 直接恢复（不读取旧字段构造 `MemoryConfig`）；`MindForge.from_config` 读旧 `config.json` 也兼容 |
+
+### 升级操作步骤
+
+1. 在仍运行 6.9.x 的环境里执行完整 ZIP 备份（含 DB 与 `.key`，见下方命令）并停掉所有写进程（MCP / REST / daemon / 脚本）。
+2. 安装目标 7.0.0 包（正式发布后 `python -m pip install --upgrade "mindforge-memory==7.0.0"`；本地验证可 `pip install .`），按上表清理代码中的位置参数与已删字段传参。
+3. 重启后用 `MindForge --db-path /path/to/memory.db stats` 与 `doctor` 检查库完整性，并观察日志中 `MemoryConfig: ignoring ...` warning 确认被忽略的旧配置键符合预期（若出现非预期的未知键，检查是否拼写错误）。
+4. 回滚方式：软件包降回 6.9.x 并恢复升级前的完整 ZIP 与 `.key`（7.0.0 未改数据库 schema，但跨大版本回滚仍建议连同备份一起回退）。
+
 ## 升级到 6.9.31（6.x 系列最终封版·外部审计补丁）
 
 > **6.x 最终版声明（本版生效）**：**6.9.31 是 6.x 系列最后一个版本，此后不再发布 6.9.x 或任何 6.x 补丁版本，后续演进进入 7.0 主线。**（`v6.9.30` 曾声明最终封版；经外部安全审计确认存在应修问题，该声明废止，由本版重新封版。历史 tag 永不移动或改写。）

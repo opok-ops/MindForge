@@ -3,10 +3,12 @@ MindForge v5.0 类型定义
 """
 
 from enum import Enum
-from dataclasses import dataclass, field
-import warnings
+from dataclasses import dataclass, field, fields
+import logging
 from pathlib import Path
 from typing import List, Optional, Dict, Any
+
+logger = logging.getLogger(__name__)
 
 
 class PrivacyLevel(Enum):
@@ -83,44 +85,36 @@ class MemoryLayer(Enum):
         return mapping[self.value]
 
 
-# 7.0 弃用政策 §2.2：计划于 7.0.0 移除的 10 个未接线 MemoryConfig 字段及其默认值。
-# 7.0 主线开发早期执行第 2 步（显式传入非默认值时发 DeprecationWarning）；
-# 字段物理删除、kw_only=True 与旧配置未知键宽容忽略在 7.0.0 第 3 步一并落地。
-DEPRECATED_MEMORY_CONFIG_FIELDS = {
-    "auto_consolidate": True,
-    "consolidate_interval_hours": 24,
-    "forget_curve_enabled": True,
-    "vector_dim": 384,
-    "max_short_term_items": 100,
-    "sensory_buffer_size": 50,
-    "sensory_retention_seconds": 30,
-    "webhooks": None,
-    "webhook_secret": "",
-    "event_bus_enabled": True,
-}
+# 7.0 弃用政策 §2.2 第 3 步（v7.0.0 执行完毕）：已移除的 10 个未接线字段名。
+# 供配置反序列化（from_dict）识别旧配置键并给出明确迁移提示；运行时不再存在这些字段。
+REMOVED_MEMORY_CONFIG_FIELDS = (
+    "auto_consolidate",
+    "consolidate_interval_hours",
+    "forget_curve_enabled",
+    "vector_dim",
+    "max_short_term_items",
+    "sensory_buffer_size",
+    "sensory_retention_seconds",
+    "webhooks",
+    "webhook_secret",
+    "event_bus_enabled",
+)
 
 
-@dataclass(init=False)
+@dataclass(kw_only=True)
 class MemoryConfig:
     """记忆系统配置
 
-    v6.9.27 (O21) 诚实口径说明——以下字段在全仓生产代码中经 grep 核实
-    没有 ``config.<field>`` 读取点（仅有字段定义或 dict 配置读取），自
-    v6.9.27 起标记 deprecated，未接线，勿依赖自动调度：
-      - ``auto_consolidate`` / ``consolidate_interval_hours``（自动巩固调度未接线）
-      - ``forget_curve_enabled``（遗忘曲线开关未读取本字段）
-      - ``max_short_term_items`` / ``sensory_buffer_size`` /
-        ``sensory_retention_seconds``（容量与感官层参数未读取本字段）
-      - ``webhooks`` / ``webhook_secret`` / ``event_bus_enabled``
-        （EventBus 走 ``EventBus.configure_from_dict`` 的字典参数而非本配置对象；
-        ``EventBus`` 本身在门面惰性使用，不受 ``event_bus_enabled`` 控制）
-      - ``vector_dim``（嵌入维度由实际后端模型输出决定，未读取本字段）
+    v7.0.0（政策 §2.2 第 3 步）变更：原 10 个未接线字段（``auto_consolidate`` 等，
+    全名见 ``REMOVED_MEMORY_CONFIG_FIELDS``）已**物理移除**，且所有构造参数改为
+    **仅关键字传入（``kw_only=True``）**——位置参数传参会直接抛 ``TypeError``。
+    替代方式：自动巩固显式调用 ``m.consolidate()``；事件/Webhook 用
+    ``EventBus.configure_from_dict``；嵌入维度由嵌入后端实际输出决定。
 
-    兼容性说明（7.0 主线起）：旧「保留默认值、不删除、不发 deprecation warning」
-    承诺已由 v6.9.30 弃用预告正式废止（见 docs/VERSIONING_AND_DEPRECATION.md §2.2）。
-    当前 7.0 主线开发早期执行第 2 步：字段与默认值保留、显式传入**非默认值**时发
-    ``DeprecationWarning``（默认实例化及显式传默认值不发噪音）；``7.0.0`` 将执行第 3 步：
-    删除这 10 个字段并设 ``kw_only=True``，旧配置中的未知键忽略并输出 warning 日志。
+    向后兼容底线：从旧 ``config.json`` / 字典恢复配置请用 ``MemoryConfig.from_dict(d)``，
+    已删除字段及其他未知键会被忽略并输出 warning 日志（不抛 ``TypeError``）；
+    门面 ``MindForge(**kwargs)`` 同样走该宽容路径，保证 6.9.x 备份/配置文件可用。
+    而直接 ``MemoryConfig(auto_consolidate=...)`` 属显式写错代码参数，抛 ``TypeError``。
 
     v6.9.28 新接线字段（非 deprecated）：``fusion_strategy``（默认 ``"rrf"``，
     用于主多路召回 ``search_broad`` / ``search_enhanced``；可设 ``"legacy"``）与
@@ -137,29 +131,11 @@ class MemoryConfig:
     default_privacy: PrivacyLevel = PrivacyLevel.INTERNAL
     default_importance: Importance = Importance.MEDIUM
     default_layer: MemoryLayer = MemoryLayer.SHORT_TERM
-    # v6.9.27 起标记 deprecated，未接线，勿依赖自动调度（保留默认值，不告警）
-    auto_consolidate: bool = True
     # v5.7.9：add/update 后自动抽取实体/关系入知识图谱（此字段已接线）
     # v6.5.7 默认开启：图检索路（六路检索第 6 路）依赖 KG 数据，
     # 图空则该路空转——默认建图使六路开箱即用。正则抽取每条
     # 1-2ms 级，开销可忽略；显式置 False 可回到旧行为。
     auto_extract_graph: bool = True
-    # v6.9.27 起标记 deprecated，未接线，勿依赖自动调度（保留默认值，不告警）
-    consolidate_interval_hours: int = 24
-    # v6.9.27 起标记 deprecated，未接线，勿依赖自动调度（保留默认值，不告警）
-    forget_curve_enabled: bool = True
-    # v6.9.27 起标记 deprecated，未接线（维度由嵌入后端实际输出决定）
-    vector_dim: int = 384
-    # v6.9.27 起标记 deprecated，未接线，勿依赖自动调度
-    max_short_term_items: int = 100
-    # v6.9.27 起标记 deprecated，未接线（grep 核实生产无 config 读取点）
-    sensory_buffer_size: int = 50
-    sensory_retention_seconds: int = 30  # 同上：v6.9.27 起标记 deprecated，未接线
-    # v5.4.9 新增：Webhook / 事件通知配置
-    # v6.9.27 起标记 deprecated，未接线（事件配置请用 EventBus 方法或字典）
-    webhooks: Optional[List[Dict[str, Any]]] = None
-    webhook_secret: str = ""  # 同上：v6.9.27 起标记 deprecated，未接线
-    event_bus_enabled: bool = True  # v6.9.27 起标记 deprecated，未接线
     # v6.9.27 (O7/O22)：是否在初始化阶段自动加载插件并缓存词表（默认开启，
     # 可用 MINDFORGE_PLUGIN_AUTOLOAD=0 关闭；检索热路径始终只读已缓存词表）。
     auto_load_plugins: bool = True
@@ -173,55 +149,29 @@ class MemoryConfig:
     rrf_k: float = 60.0
     key_file_explicit: bool = field(default=False, init=False, repr=False, compare=False)
 
-    def __init__(self, *args, **kwargs):
-        # 自定义 __init__ 的目的仅为识别「显式传入」的字段名（dataclass 自动 init
-        # 无法区分默认值与显式传同值），其余行为（默认值、位置参数顺序、重复/未知
-        # 参数 TypeError、__post_init__）与标准 dataclass init 保持一致。
-        from dataclasses import fields as _dc_fields, MISSING as _MISSING
-        init_fields = [f for f in _dc_fields(type(self)) if f.init]
-        if len(args) > len(init_fields):
-            raise TypeError(
-                f"MemoryConfig() takes {len(init_fields)} positional arguments "
-                f"but {len(args)} were given")
-        for idx, arg in enumerate(args):
-            name = init_fields[idx].name
-            if name in kwargs:
-                raise TypeError(
-                    f"MemoryConfig() got multiple values for argument '{name}'")
-            kwargs[name] = arg
-        explicit: Dict[str, Any] = {}
-        for f in init_fields:
-            name = f.name
-            if name in kwargs:
-                val = kwargs.pop(name)
-                explicit[name] = val
-            elif f.default is not _MISSING:
-                val = f.default
-            elif f.default_factory is not _MISSING:
-                val = f.default_factory()
-            else:
-                raise TypeError(f"MemoryConfig() missing required argument: '{name}'")
-            setattr(self, name, val)
-        if kwargs:
-            first = next(iter(kwargs))
-            raise TypeError(
-                f"MemoryConfig() got an unexpected keyword argument '{first}'")
-        for name, default in DEPRECATED_MEMORY_CONFIG_FIELDS.items():
-            if name in explicit and explicit[name] != default:
-                warnings.warn(
-                    f"MemoryConfig.{name} 未接线且计划于 7.0.0 移除"
-                    "（docs/VERSIONING_AND_DEPRECATION.md §2.2）；替代方式："
-                    "m.consolidate() / EventBus.configure_from_dict / 嵌入后端实际维度。"
-                    "请停止传入该参数。",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
-        self.__post_init__()
+    @classmethod
+    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "MemoryConfig":
+        """从字典安全构造配置：未知键（含 7.0.0 已删的 10 个字段）忽略并告警。
+
+        用于旧 ``config.json``、环境配置字典与旧备份元数据恢复；保证携带 6.9.x
+        时代字段的字典不会触发 ``TypeError``。未知值本身不做静默强转。
+        """
+        if not data:
+            return cls()
+        init_keys = {f.name for f in fields(cls) if f.init}
+        unknown = sorted(str(k) for k in data.keys() if k not in init_keys)
+        if unknown:
+            removed = sorted(set(unknown) & set(REMOVED_MEMORY_CONFIG_FIELDS))
+            logger.warning(
+                "MemoryConfig: ignoring %d unknown/removed config key(s): %s%s",
+                len(unknown), ", ".join(unknown),
+                f" (removed in 7.0.0: {', '.join(removed)})" if removed else "",
+            )
+        return cls(**{k: v for k, v in data.items() if k in init_keys})
 
     def __post_init__(self):
-        # v6.9.27 (O21) 校验说明：O21 所列 deprecated/未接线字段刻意不做
-        # 抛错式强校验、不发 warning、不改默认值，避免破坏历史配置反序列化；
-        # 其「未接线」事实已在类 docstring 与各字段注释明确标注。
+        # v7.0.0：原 10 个未接线字段已移除；未知配置键的兼容忽略由 from_dict
+        # 统一承担并打 warning 日志（本方法只保留 key_file 路径锚定）。
         # v6.7.4 环境事故根治：key_file 未显式指定时锚定 db_path 同目录。
         # 键文件与库文件同处是加密库的合理默认（错位会导致「key 找得到、
         # 库换位置就解不开」的 cwd 陷阱）；显式传参者行为不变。

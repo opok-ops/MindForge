@@ -3,6 +3,18 @@
 All notable changes to MindForge will be documented in this file.
 
 
+## [7.0.1] - 2026-12-28
+
+🧩 **PATCH 纯内部架构重构：拆分 `cli/main.py` 参数解析层（SemVer 政策 §1 PATCH 合规）**。零新功能、零默认行为变更、零公开签名/返回/异常语义变更；数据库 schema_version 仍为 2。
+
+- **纯内部物理拆分**：将 `mindforge/cli/main.py` 中 `main()` 内部的 1,039 条 argparse 构造语句（约 2,570 行、257 个子命令注册）原样抽取为新内部模块 `mindforge/cli/parser.py::build_parser()`；`main.py` 从 15,091 行减至 12,523 行，`main()` 内以 `parser = _build_cli_parser()` 调用，`parser.parse_args(argv)` 及后续分发逻辑原地保留。
+- **公开接口与导入路径 100% 保留**：`main(argv=None)` 签名不变；`_main_dispatch` 及全部 `cmd_*` 函数仍定义在 `mindforge.cli.main` 原模块中（`inspect.getsource` 与 `from mindforge.cli.main import cmd_*` 路径均不变）；`mindforge.cli.main` 模块级导入和 `python -m mindforge.cli.main` 入口不变。新模块位于已声明的 `mindforge.cli` 包内，wheel 打包自动包含。
+- **零差异实证**：拆分前后分别抓取完整 `ArgumentParser` 结构快照（全部 action 的 option_strings/dest/nargs/default/type/choices/required/help/metavar 与 257 个子命令映射）以及根命令 + 257 个子命令共 258 份 `--help` 标准输出，两份结果比对均 **100% 相等**。
+- **测试同步与契约**：仅更新 1 处按文件路径正则查 `add_parser("agent-insight")` 的旧测试读取位置（`main.py` → `parser.py`，断言内容不变）；新增 `tests/test_v701_cli_parser_split.py`（4 项：公开签名与 `cmd_*` 模块归属、`build_parser` 子命令数与 `--json` 默认值、解析器入口挂钩、`--version` 子进程）。
+- **全量 2446 项通过**（pytest 2446 collected：Linux 实测 2442 passed / 4 skipped / 0 failed，较 7.0.0 净增 4 项契约；ruff、docs 一致性守卫 145 项、SQL f-string 守卫、bandit `-lll` High 0 同步通过）。
+- **发布边界**：与 7.0.0 相同，当前只在本地分支 `v7-mainline` 提交演进，**未推远端、未打 tag、未发布 PyPI**。
+
+
 ## [7.0.0] - 2026-12-28
 
 🚀 **7.0 主线首个 MAJOR 版本（本地主线开发版，未打 tag、未发布 PyPI）**：按 `docs/VERSIONING_AND_DEPRECATION.md` §2.2 执行完毕 `MemoryConfig` 弃用过渡第 3 步，并补齐评测题数守恒不变量与 6.9.35/36 CI ruff 红灯根因修复。无 `schema_version` 变更（仍为 2），数据库文件与加密格式不变。

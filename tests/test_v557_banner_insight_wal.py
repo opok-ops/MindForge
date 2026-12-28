@@ -44,7 +44,8 @@ class TestP2AgentInsightFix(unittest.TestCase):
 
     def test_agent_insight_json_parser_registered(self):
         """验证 agent-insight 子命令注册了 json_parser"""
-        cli_path = Path(__file__).parent.parent / "mindforge" / "cli" / "main.py"
+        # 7.0.1 纯内部拆分后子命令注册位于 mindforge/cli/parser.py
+        cli_path = Path(__file__).parent.parent / "mindforge" / "cli" / "parser.py"
         content = cli_path.read_text(encoding="utf-8")
         # 找到 agent-insight 的 add_parser 行
         import re

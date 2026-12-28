@@ -668,6 +668,7 @@ def main():
     scores, lat, correct = [], [], 0
     n_new = 0
     pending = set()
+    target_qids = set()
     for ci in range(min(args.convs, len(data))):
         conv = data[ci]
         cid = conv.get("sample_id", f"conv{ci}")
@@ -706,6 +707,7 @@ def main():
         with open(out_path, "a", encoding="utf-8") as out_f:
             for qi, qa in enumerate(qas):
                 qid = f"{cid}-q{qi}"
+                target_qids.add(qid)
                 if qid in done:
                     continue
                 if qids_filter is not None and qid not in qids_filter:
@@ -896,6 +898,12 @@ def main():
         print(f"结果: {out_path}")
     if qids_filter:
         pending.update(qids_filter - done)
+    # 题数守恒契约（7.0）：目标集合里凡不在落盘集合的题，必须恰好都在 pending 中。
+    # 防止任何分支（如未归一的核验标签、新增早退 continue）造成静默丢题却未显式失败。
+    from mindforge.bench.eval_integrity import check_conservation
+    scope_qids = target_qids if qids_filter is None else (target_qids & qids_filter)
+    cons = check_conservation(scope_qids, done, pending & scope_qids)
+    print(f"[题数守恒] 目标 {cons['target']} · 累计落盘 {cons['written']} · 待补 {cons['unwritten']}")
     if pending:
         raise SystemExit(f"{len(pending)} 题未完成，请检查输入或续跑")
 

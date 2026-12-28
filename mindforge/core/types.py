@@ -4,6 +4,7 @@ MindForge v5.0 类型定义
 
 from enum import Enum
 from dataclasses import dataclass, field
+import warnings
 from pathlib import Path
 from typing import List, Optional, Dict, Any
 
@@ -82,7 +83,24 @@ class MemoryLayer(Enum):
         return mapping[self.value]
 
 
-@dataclass
+# 7.0 弃用政策 §2.2：计划于 7.0.0 移除的 10 个未接线 MemoryConfig 字段及其默认值。
+# 7.0 主线开发早期执行第 2 步（显式传入非默认值时发 DeprecationWarning）；
+# 字段物理删除、kw_only=True 与旧配置未知键宽容忽略在 7.0.0 第 3 步一并落地。
+DEPRECATED_MEMORY_CONFIG_FIELDS = {
+    "auto_consolidate": True,
+    "consolidate_interval_hours": 24,
+    "forget_curve_enabled": True,
+    "vector_dim": 384,
+    "max_short_term_items": 100,
+    "sensory_buffer_size": 50,
+    "sensory_retention_seconds": 30,
+    "webhooks": None,
+    "webhook_secret": "",
+    "event_bus_enabled": True,
+}
+
+
+@dataclass(init=False)
 class MemoryConfig:
     """记忆系统配置
 
@@ -98,10 +116,11 @@ class MemoryConfig:
         ``EventBus`` 本身在门面惰性使用，不受 ``event_bus_enabled`` 控制）
       - ``vector_dim``（嵌入维度由实际后端模型输出决定，未读取本字段）
 
-    兼容性承诺：上述字段保留原默认值、不删除、不发 deprecation warning，
-    也不因未接线字段的值抛错（``__post_init__`` 仅保留原有 ``key_file``
-    锚定逻辑），仅在此显式标注「未接线」，调用方勿依赖其自动行为。
-    显式传参 ``webhooks`` 等如需生效请直接调用 EventBus 对应方法。
+    兼容性说明（7.0 主线起）：旧「保留默认值、不删除、不发 deprecation warning」
+    承诺已由 v6.9.30 弃用预告正式废止（见 docs/VERSIONING_AND_DEPRECATION.md §2.2）。
+    当前 7.0 主线开发早期执行第 2 步：字段与默认值保留、显式传入**非默认值**时发
+    ``DeprecationWarning``（默认实例化及显式传默认值不发噪音）；``7.0.0`` 将执行第 3 步：
+    删除这 10 个字段并设 ``kw_only=True``，旧配置中的未知键忽略并输出 warning 日志。
 
     v6.9.28 新接线字段（非 deprecated）：``fusion_strategy``（默认 ``"rrf"``，
     用于主多路召回 ``search_broad`` / ``search_enhanced``；可设 ``"legacy"``）与
@@ -153,6 +172,51 @@ class MemoryConfig:
     fusion_strategy: str = "rrf"
     rrf_k: float = 60.0
     key_file_explicit: bool = field(default=False, init=False, repr=False, compare=False)
+
+    def __init__(self, *args, **kwargs):
+        # 自定义 __init__ 的目的仅为识别「显式传入」的字段名（dataclass 自动 init
+        # 无法区分默认值与显式传同值），其余行为（默认值、位置参数顺序、重复/未知
+        # 参数 TypeError、__post_init__）与标准 dataclass init 保持一致。
+        from dataclasses import fields as _dc_fields, MISSING as _MISSING
+        init_fields = [f for f in _dc_fields(type(self)) if f.init]
+        if len(args) > len(init_fields):
+            raise TypeError(
+                f"MemoryConfig() takes {len(init_fields)} positional arguments "
+                f"but {len(args)} were given")
+        for idx, arg in enumerate(args):
+            name = init_fields[idx].name
+            if name in kwargs:
+                raise TypeError(
+                    f"MemoryConfig() got multiple values for argument '{name}'")
+            kwargs[name] = arg
+        explicit: Dict[str, Any] = {}
+        for f in init_fields:
+            name = f.name
+            if name in kwargs:
+                val = kwargs.pop(name)
+                explicit[name] = val
+            elif f.default is not _MISSING:
+                val = f.default
+            elif f.default_factory is not _MISSING:
+                val = f.default_factory()
+            else:
+                raise TypeError(f"MemoryConfig() missing required argument: '{name}'")
+            setattr(self, name, val)
+        if kwargs:
+            first = next(iter(kwargs))
+            raise TypeError(
+                f"MemoryConfig() got an unexpected keyword argument '{first}'")
+        for name, default in DEPRECATED_MEMORY_CONFIG_FIELDS.items():
+            if name in explicit and explicit[name] != default:
+                warnings.warn(
+                    f"MemoryConfig.{name} 未接线且计划于 7.0.0 移除"
+                    "（docs/VERSIONING_AND_DEPRECATION.md §2.2）；替代方式："
+                    "m.consolidate() / EventBus.configure_from_dict / 嵌入后端实际维度。"
+                    "请停止传入该参数。",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+        self.__post_init__()
 
     def __post_init__(self):
         # v6.9.27 (O21) 校验说明：O21 所列 deprecated/未接线字段刻意不做

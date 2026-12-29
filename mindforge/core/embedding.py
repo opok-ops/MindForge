@@ -34,10 +34,24 @@ logger = logging.getLogger(__name__)
 
 
 def _require_http_url(url: str) -> str:
-    """只接受 http(s) 端点，避免 urllib 支持的 file:// 等协议被误用。"""
+    """只接受 http(s) 端点且不允许内嵌登录凭据（userinfo）。"""
+    from urllib.parse import urlparse
     if not url.startswith(("http://", "https://")):
         raise ValueError(f"嵌入端点必须以 http:// 或 https:// 开头：{url!r}")
+    parsed = urlparse(url)
+    if not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"嵌入端点不允许包含 userinfo 或缺少主机名：{url!r}")
     return url
+
+
+#: OpenAI / Ollama 嵌入响应体上限（与 HTTPBackend 默认 16 MiB 对齐，防内存放大）
+_EMBED_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
+
+def _read_embedding_limited(resp) -> bytes:
+    from .module_defaults import get_connectors_module
+    return get_connectors_module()._read_limited(
+        resp, max_bytes=_EMBED_MAX_RESPONSE_BYTES)
 
 
 # 默认模型名
@@ -235,7 +249,7 @@ class OpenAIBackend(EmbeddingBackend):
             if self._api_key:
                 req.add_unredirected_header("Authorization", f"Bearer {self._api_key}")
             with urllib.request.urlopen(req, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                data = json.loads(_read_embedding_limited(resp).decode("utf-8"))
             embeddings = [item["embedding"] for item in data["data"]]
             return embeddings
         except urllib.error.HTTPError as e:
@@ -335,7 +349,7 @@ class OllamaBackend(EmbeddingBackend):
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                data = json.loads(_read_embedding_limited(resp).decode("utf-8"))
             return data.get("embedding")
         except urllib.error.URLError as e:
             logger.warning("Ollama 连接失败（服务未启动？）: %s", e)

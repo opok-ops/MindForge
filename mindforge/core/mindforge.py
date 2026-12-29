@@ -33,7 +33,9 @@ from .types import (
 )
 from .storage import StorageEngine, MemoryEntry
 # v6.7.6 F5：派生数据加密开关的环境变量读取（纯增量）
-from .paths import env_encrypt_derived
+from .paths import (
+    env_encrypt_derived, write_private_text, open_private_text_file,
+)
 from .encryption import (
     EncryptionEngine,
     SecurityError,
@@ -2887,15 +2889,8 @@ class MindForge:
 
                 # 写入文件
                 file_path = vault_path / filename
-                file_path.write_text("\n".join(frontmatter_lines + body_lines), encoding="utf-8")
-                # v6.8.0 安全修复：笔记含记忆明文，收紧为 0600（与其他
-                # 导出路径的 0600 惯例对齐，杜绝同机其他用户可读）。
-                try:
-                    import stat
-                    import os
-                    os.chmod(str(file_path), stat.S_IRUSR | stat.S_IWUSR)
-                except (OSError, ImportError):
-                    pass
+                # v7.0.3：写入前即 0600（消除先按 0644 写出再 chmod 的窗口）
+                write_private_text(file_path, "\n".join(frontmatter_lines + body_lines))
                 exported += 1
             except Exception:
                 errors += 1
@@ -3531,6 +3526,9 @@ class MindForge:
                     zf.writestr(
                         "manifest.json",
                         json.dumps(manifest, indent=2, ensure_ascii=False))
+                # v7.0.3：改名就位前先把临时 ZIP 收紧为 0600，消除窗口
+                if os.name != "nt":
+                    os.chmod(str(tmp_zip), 0o600)
                 os.replace(str(tmp_zip), str(output))
             finally:
                 try:
@@ -3587,16 +3585,8 @@ class MindForge:
         path = _safe_path(output_path, allowed_exts={".json"})
         path.parent.mkdir(parents=True, exist_ok=True)
 
-        with open(path, "w", encoding="utf-8") as f:
+        with open_private_text_file(path) as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-
-        # v5.2.9 安全加固：限制文件权限
-        try:
-            import stat
-            import os
-            os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)  # v5.5.1: 0600, owner-only
-        except (OSError, ImportError):
-            pass
 
         return len(entries)
 
@@ -4263,7 +4253,7 @@ class MindForge:
         def _json_tags(tags):
             return json.dumps(list(tags or []), ensure_ascii=False)
 
-        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        with open_private_text_file(path, encoding="utf-8-sig", newline="") as f:
             writer = csv.writer(f)
             writer.writerow([
                 "id", "content", "category", "tags", "privacy",
@@ -4285,15 +4275,6 @@ class MindForge:
                     _csv_safe(e.created_at),
                     _csv_safe(e.updated_at),
                 ])
-
-        # v6.8.0 安全修复：CSV 导出含记忆明文，落盘收紧为 0600（与 JSON
-        # 导出及密钥文件 0600 惯例对齐，杜绝同机其他用户可读）。
-        try:
-            import stat
-            import os
-            os.chmod(str(path), stat.S_IRUSR | stat.S_IWUSR)
-        except (OSError, ImportError):
-            pass
 
         return len(entries)
 
@@ -4532,16 +4513,8 @@ class MindForge:
         path = _safe_path(config_path, allowed_exts={".json"})
         path.parent.mkdir(parents=True, exist_ok=True)
 
-        with open(path, "w", encoding="utf-8") as f:
+        with open_private_text_file(path) as f:
             json.dump(config_data, f, ensure_ascii=False, indent=2)
-
-        # v5.2.9 安全加固：限制文件权限（类 Unix 系统）
-        try:
-            import stat
-            import os
-            os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
-        except (OSError, ImportError):
-            pass
 
     def export_excel(self,
                      output_path: str,
@@ -5332,11 +5305,11 @@ class MindForge:
             if encrypted and target_key_abs is not None:
                 stage_key = target_key_abs.parent / (
                     f".{target_key_abs.name}.{uuid.uuid4().hex}.tmp")
-                with open(stage_key, "wb") as f:
+                from .paths import open_private_binary_file
+                with open_private_binary_file(stage_key) as f:
                     f.write(key_bytes)
                     f.flush()
                     os.fsync(f.fileno())
-                os.chmod(str(stage_key), 0o600)
 
             try:
                 os.replace(str(extracted_db), str(target_db_abs))
@@ -5970,16 +5943,8 @@ class MindForge:
         # v5.2.9 安全加固：路径校验
         path = _safe_path(output_path, allowed_exts={".json"})
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        with open_private_text_file(path) as f:
             json.dump(export_data, f, ensure_ascii=False, indent=2)
-
-        # v5.2.9 安全加固：权限收紧
-        try:
-            import stat
-            import os
-            os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)  # v5.5.1: 0600, owner-only
-        except (OSError, ImportError):
-            pass
 
         return len(dramas)
 

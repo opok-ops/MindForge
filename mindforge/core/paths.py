@@ -16,16 +16,55 @@ MindForge 默认文件系统路径（v5.6.5 P2 #18）
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO, Iterator, Optional, TextIO, Union
 from urllib.parse import quote
 
 #: 当入口未显式指定数据库、也未设置环境变量时使用的用户级默认目录（相对 home）。
 _DEFAULT_DB_REL = (".MindForge", "data", "store")
 _DEFAULT_DB_NAME = "memory.db"
+
+
+def _open_private_fd(path: Union[str, os.PathLike]) -> int:
+    """以 0600 权限创建/打开文件，并在写入任何内容前收紧权限（POSIX）。"""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        if os.name != "nt" and hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+@contextlib.contextmanager
+def open_private_binary_file(path: Union[str, os.PathLike]) -> Iterator[BinaryIO]:
+    """打开二进制可写文件对象：内容落盘前权限已是 0600（覆盖旧文件同样先收紧）。"""
+    fd = _open_private_fd(path)
+    with os.fdopen(fd, "wb") as f:
+        yield f
+
+
+@contextlib.contextmanager
+def open_private_text_file(
+    path: Union[str, os.PathLike], encoding: str = "utf-8", newline: Optional[str] = None
+) -> Iterator[TextIO]:
+    """打开文本可写文件对象：内容落盘前权限已是 0600，支持 newline 透传（CSV 用）。"""
+    fd = _open_private_fd(path)
+    with os.fdopen(fd, "w", encoding=encoding, newline=newline) as f:
+        yield f
+
+
+def write_private_text(
+    path: Union[str, os.PathLike], text: str, encoding: str = "utf-8"
+) -> None:
+    with open_private_text_file(path, encoding=encoding) as f:
+        f.write(text)
 
 
 def default_data_dir() -> Path:

@@ -1596,14 +1596,6 @@ class PrivacyGdprMixin:
                 lines.append("---")
                 lines.append("")
 
-        out.write_text("\n".join(lines), encoding="utf-8")
-
-        # v6.8.0 安全修复：Markdown 导出含记忆明文，落盘收紧为 0600
-        # （与 JSON/Excel 导出 0600 惯例对齐，杜绝同机其他用户可读）。
-        try:
-            import stat
-            import os
-            os.chmod(str(out), stat.S_IRUSR | stat.S_IWUSR)
-        except (OSError, ImportError):
-            pass
+        from mindforge.core.paths import write_private_text
+        write_private_text(out, "\n".join(lines))
         return out

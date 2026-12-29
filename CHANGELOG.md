@@ -2,6 +2,17 @@
 
 All notable changes to MindForge will be documented in this file.
 
+## [7.0.3] - 2026-12-29
+
+🛡️ **PATCH 安全加固与导出权限窗口收敛**：零 Breaking、零默认行为变更、数据库 schema_version 仍为 2；针对导出文件权限窗口与嵌入端点响应读取上限做纵深加固。经复核，早期外部评估清单中的路径包含守卫（M-1）、GDPR 表/列白名单（M-2）、密钥文件 0600（M-3）、SSRF 解析钉住（M-4）在当前代码中此前均已落地，本版在此基础上修新发现的残余问题。
+
+- **敏感导出“先写后 chmod”权限窗口收敛**：在 `core/paths.py` 新增 `open_private_text_file` / `open_private_binary_file` / `write_private_text`（`os.open(..., 0o600)` + POSIX 写前 `fchmod`），替换 JSON 明文导出、CSV（含 utf-8-sig）、HTML、Markdown、Excel/CSV 回退、Obsidian 笔记、Agent 导出、配置保存与恢复暂存 `.key` 等全部先按默认 umask（常见 0644）写入再 chmod 0600 的路径——写入第一字节前文件即已是 owner-only，覆盖旧 0644 文件同样先生效。
+- **备份 ZIP 原子就位前收紧权限**：含 `.key` 的备份临时 ZIP 在 `os.replace` 到目标路径之前即 `chmod 0600`，消除替换后与最终 chmod 之间的权限时间窗。
+- **嵌入端点防内存放大与 URL 校验收紧**：`OpenAIBackend` / `OllamaBackend` 此前直接 `resp.read()` 无上限读入响应体，改为与 `HTTPBackend` 一致的 16 MiB 流式上限读取（超限抛 `ValueError` 并由既有异常处理安全回落为 None）；`_require_http_url` 新增拒绝 `userinfo`（内嵌账密）与缺失主机名的 URL（仍允许本机回环 Ollama/OpenAI 兼容服务）。
+- **契约测试**：新增 `tests/test_v703_security_hardening.py`（6 项：覆盖旧 0644 写入前即 0600、`json.dump` 执行期间 fd 权限实测 0600、备份 ZIP 0600、OpenAI/Ollama 响应分块有界读取禁止无参 `read()`、17 MiB 超大响应安全中止返回 None、userinfo/非 http 协议拒绝）。
+- **安全与质量复扫**：`pip-audit`（运行时 requirements）无已知漏洞；bandit `-lll` High 0；mypy 10 模块门禁 0 error；ruff 与 SQL f-string 守卫通过。
+- **全量 2455 项通过**（pytest 2455 collected：Linux 实测 2451 passed / 4 skipped / 0 failed，较 7.0.2 净增 6 项安全加固契约；mypy 10 模块 0 error、e2e CLI 16/16 与守护进程 13/13 同步通过）。
+
 ## [7.0.2] - 2026-12-29
 
 🩹 **PATCH 配置诊断加固与发布文档回填**：零 Breaking、零默认行为变更、数据库 schema_version 仍为 2；把 7.0.1 发布后合入的 `from_dict` 近似拼写提示正式交付给用户，并修正政策文档滞后表述。

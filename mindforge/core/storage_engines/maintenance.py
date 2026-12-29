@@ -1275,11 +1275,14 @@ class MaintenanceLifecycleMixin:
             ws.column_dimensions['K'].width = 18
             ws.column_dimensions['L'].width = 6
 
-            wb.save(str(out))
+            from mindforge.core.paths import open_private_binary_file
+            with open_private_binary_file(out) as _bf:
+                wb.save(_bf)
         except ImportError:
             import csv
             out_csv = Path(str(out).replace('.xlsx', '.csv'))
-            with open(str(out_csv), 'w', encoding='utf-8-sig', newline='') as f:
+            from mindforge.core.paths import open_private_text_file
+            with open_private_text_file(out_csv, encoding='utf-8-sig', newline='') as f:
                 writer = csv.writer(f)
                 writer.writerow(["ID", "内容", "分类", "标签", "隐私等级", "重要性", "类型", "层级", "访问次数", "创建时间", "更新时间", "收藏"])
                 for entry in entries:
@@ -1298,15 +1301,6 @@ class MaintenanceLifecycleMixin:
                         _cell_safe(entry.starred, 8),
                     ])
             out = out_csv
-
-        # v6.8.0 安全修复：0644 → 0600。Excel/CSV 导出含记忆明文（500 字符/
-        # 条），与 JSON 导出及密钥文件（0600 惯例）对齐，杜绝同机其他用户可读。
-        try:
-            import stat
-            import os
-            os.chmod(out, stat.S_IRUSR | stat.S_IWUSR)
-        except (OSError, ImportError):
-            pass
 
         return out
 

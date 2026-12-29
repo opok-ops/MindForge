@@ -2318,16 +2318,8 @@ def cmd_export_html(args):
         print(c(f"❌ 路径校验失败: {e}", "red"))
         cm.close()
         return 1
-    output_path.write_text(html_content, encoding="utf-8")
-
-    # v6.8.0 安全修复：HTML 导出含记忆明文，落盘收紧为 0600（与其他
-    # 导出路径的 0600 惯例对齐，杜绝同机其他用户可读）。
-    try:
-        import stat
-        import os
-        os.chmod(str(output_path), stat.S_IRUSR | stat.S_IWUSR)
-    except (OSError, ImportError):
-        pass
+    from mindforge.core.paths import write_private_text
+    write_private_text(output_path, html_content)
 
     print(c("✅ HTML 导出完成！", "green"))
     print(f"   文件：{output_path}")
@@ -6661,16 +6653,8 @@ def cmd_export_json(args):
             },
             "cipher": blob.to_dict(),
         }
-        output_path.write_text(
-            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
-        )
-        # v6.8.0 安全修复：加密导出含盐值与密文头，同样收紧为 0600。
-        try:
-            import stat
-            import os
-            os.chmod(str(output_path), stat.S_IRUSR | stat.S_IWUSR)
-        except (OSError, ImportError):
-            pass
+        from mindforge.core.paths import write_private_text
+        write_private_text(output_path, json.dumps(payload, ensure_ascii=False))
         print(c("\n🔐 JSON 加密导出完成！", "green"))
         print(f"   文件：{output_path}")
         print(f"   记忆数：{len(entries)}")
@@ -6681,18 +6665,10 @@ def cmd_export_json(args):
         return 0
 
     indent = 2 if args.pretty else None
-    output_path.write_text(
-        json.dumps(export_data, ensure_ascii=False, indent=indent), encoding="utf-8"
+    from mindforge.core.paths import write_private_text
+    write_private_text(
+        output_path, json.dumps(export_data, ensure_ascii=False, indent=indent)
     )
-
-    # v6.8.0 安全修复：JSON 导出含全部记忆明文，落盘收紧为 0600（与其他
-    # 导出路径的 0600 惯例对齐，杜绝同机其他用户可读）。
-    try:
-        import stat
-        import os
-        os.chmod(str(output_path), stat.S_IRUSR | stat.S_IWUSR)
-    except (OSError, ImportError):
-        pass
 
     print(c("\n✅ JSON 导出完成！", "green"))
     print(f"   文件：{output_path}")

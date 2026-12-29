@@ -1459,17 +1459,9 @@ class CryptoAgentDramaStatsMixin:
 
         path.parent.mkdir(parents=True, exist_ok=True)
         import json
-        with open(str(path), "w", encoding="utf-8") as f:
+        from mindforge.core.paths import open_private_text_file
+        with open_private_text_file(path) as f:
             json.dump(export_data, f, ensure_ascii=False, indent=2, default=str)
-
-        # v6.8.0 安全修复：0644 → 0600。导出文件含记忆明文（可选含审计日志），
-        # 与全库导出/密钥文件（mindforge.py 0600 惯例）对齐，杜绝同机其他用户可读。
-        try:
-            import stat
-            import os
-            os.chmod(str(path), stat.S_IRUSR | stat.S_IWUSR)
-        except (OSError, ImportError):
-            pass
 
         return {
             "agent_id": aid,

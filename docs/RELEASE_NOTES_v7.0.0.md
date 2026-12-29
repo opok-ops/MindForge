@@ -1,6 +1,6 @@
-# MindForge 7.0.0 Release Notes（本地主线开发版，未发布）
+# MindForge 7.0.0 Release Notes（变更已随 v7.0.1 正式发布）
 
-- **版本与状态**：`7.0.0`（`mindforge.core.version.__version__`），日期标记 `2026-12-28`。当前仅存在于本地分支 `v7-mainline`，**未推远端、未打 `v7.0.0` tag、未发布 PyPI**（PyPI 最新仍为 `6.9.31`）。数据库 `schema_version` 保持 `2`。
+- **版本与状态**：`7.0.0`（原日期标记 `2026-12-28`）。`7.0.0` **未单独打 `v7.0.0` tag、未单独发布 PyPI**；其全部变更已随 2026-12-29 正式发布的 **`7.0.1`**（tag `v7.0.1`、GitHub Release、PyPI `mindforge-memory==7.0.1`）上线（PyPI 最新已是 `7.0.1`）。原“仅存在于本地分支、PyPI 停在 6.9.31”描述为提交时点快照，2026-12-29 回填。数据库 `schema_version` 保持 `2`。
 
 ## Breaking
 

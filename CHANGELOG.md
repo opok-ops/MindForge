@@ -12,12 +12,12 @@ All notable changes to MindForge will be documented in this file.
 - **零差异实证**：拆分前后分别抓取完整 `ArgumentParser` 结构快照（全部 action 的 option_strings/dest/nargs/default/type/choices/required/help/metavar 与 257 个子命令映射）以及根命令 + 257 个子命令共 258 份 `--help` 标准输出，两份结果比对均 **100% 相等**。
 - **测试同步与契约**：仅更新 1 处按文件路径正则查 `add_parser("agent-insight")` 的旧测试读取位置（`main.py` → `parser.py`，断言内容不变）；新增 `tests/test_v701_cli_parser_split.py`（4 项：公开签名与 `cmd_*` 模块归属、`build_parser` 子命令数与 `--json` 默认值、解析器入口挂钩、`--version` 子进程）。
 - **全量 2446 项通过**（pytest 2446 collected：Linux 实测 2442 passed / 4 skipped / 0 failed，较 7.0.0 净增 4 项契约；ruff、docs 一致性守卫 145 项、SQL f-string 守卫、bandit `-lll` High 0 同步通过）。
-- **发布边界**：与 7.0.0 相同，当前只在本地分支 `v7-mainline` 提交演进，**未推远端、未打 tag、未发布 PyPI**。
+- **发布边界（2026-12-29 回填）**：已于 2026-12-29 正式发布（tag `v7.0.1`、GitHub Release 与 PyPI `mindforge-memory==7.0.1` 均已上线）。原段“仅在本地分支 `v7-mainline` 提交、未推远端、未打 tag、未发布 PyPI”为提交时点快照，发布后回填修正。
 
 
 ## [7.0.0] - 2026-12-28
 
-🚀 **7.0 主线首个 MAJOR 版本（本地主线开发版，未打 tag、未发布 PyPI）**：按 `docs/VERSIONING_AND_DEPRECATION.md` §2.2 执行完毕 `MemoryConfig` 弃用过渡第 3 步，并补齐评测题数守恒不变量与 6.9.35/36 CI ruff 红灯根因修复。无 `schema_version` 变更（仍为 2），数据库文件与加密格式不变。
+🚀 **7.0 主线首个 MAJOR 版本（未单独打 tag / 发 PyPI，全部变更已随已正式发布的 `7.0.1` 上线）**：按 `docs/VERSIONING_AND_DEPRECATION.md` §2.2 执行完毕 `MemoryConfig` 弃用过渡第 3 步，并补齐评测题数守恒不变量与 6.9.35/36 CI ruff 红灯根因修复。无 `schema_version` 变更（仍为 2），数据库文件与加密格式不变。
 
 ### Breaking（破坏性变更）
 
@@ -44,7 +44,7 @@ All notable changes to MindForge will be documented in this file.
 
 ### 诚实边界与发布状态
 
-- 本条目对应 `v7-mainline` 本地分支版本号 `7.0.0`（纯 `X.Y.Z`，符合政策 §3.1 工具链约束），**当前未推远端、未创建 `v7.0.0` tag、未发布 PyPI**；版本号 bump 不代表已发布。
+- 本条目对应版本号 `7.0.0`（纯 `X.Y.Z`，符合政策 §3.1 工具链约束）；`7.0.0` **未单独创建 tag、未单独发布 PyPI**，其全部变更已包含在 2026-12-29 正式发布的 `7.0.1`（tag `v7.0.1` / GitHub Release / PyPI）中（原“当前未推远端”表述为本地提交时点快照，2026-12-29 发布后回填）。
 - 本版未重跑 LoCoMo 外部 LLM 判分（判分 API 欠费未充值）；最新全量判分仍为 **75.78%**（75.83% 为 v6.8.8 差分协议最优基线）。Task State Pin 属 MINOR 新功能，按 SemVer 政策留待后续 7.1.0 评估。
 
 

@@ -30,7 +30,7 @@ MindForge 有两类「版本」概念，升级时**千万不要混淆**：
 
 ## 升级到 7.0.0（MAJOR · Breaking 迁移专节）
 
-> **状态说明（2026-12-28）**：`7.0.0` 当前在 `v7-mainline` 本地分支开发，**尚未推远端 tag 或发布 PyPI**。正式安装发布版前请先确认对应版本已实际发布（PyPI `mindforge-memory` 已发布版以 `pip index versions mindforge-memory` 查询为准）。数据库 `schema_version` 保持 `2` 不变。
+> **状态说明（2026-12-29 回填）**：`7.0.0` 未单独打 tag 或发 PyPI，其全部变更已包含在已正式发布的 **`7.0.1`**（tag `v7.0.1`、GitHub Release、PyPI `mindforge-memory==7.0.1`）中。安装请使用 `pip install -U mindforge-memory==7.0.1`（或 `pip install -U mindforge-memory`；已发布版本以 `pip index versions mindforge-memory` 查询为准）。数据库 `schema_version` 保持 `2` 不变。
 
 ### Breaking 清单
 

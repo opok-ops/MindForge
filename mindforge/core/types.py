@@ -4,11 +4,17 @@ MindForge v5.0 类型定义
 
 from enum import Enum
 from dataclasses import dataclass, field, fields
+from difflib import get_close_matches
 import logging
 from pathlib import Path
 from typing import List, Optional, Dict, Any
 
 logger = logging.getLogger(__name__)
+
+_SENSITIVE_HINT_FIELDS = (
+    "encrypted", "key_file", "db_path", "default_privacy",
+    "default_importance", "default_layer",
+)
 
 
 class PrivacyLevel(Enum):
@@ -167,6 +173,19 @@ class MemoryConfig:
                 len(unknown), ", ".join(unknown),
                 f" (removed in 7.0.0: {', '.join(removed)})" if removed else "",
             )
+            sensitive_defaults = {
+                f.name: f.default for f in fields(cls)
+                if f.name in _SENSITIVE_HINT_FIELDS
+            }
+            for key in unknown:
+                close = get_close_matches(key, list(sensitive_defaults), n=1, cutoff=0.8)
+                if close:
+                    target = close[0]
+                    logger.warning(
+                        "MemoryConfig: unknown key %r looks like %r; key %r is ignored "
+                        "and the field default remains in effect (%s=%r)",
+                        key, target, key, target, sensitive_defaults[target],
+                    )
         return cls(**{k: v for k, v in data.items() if k in init_keys})
 
     def __post_init__(self):

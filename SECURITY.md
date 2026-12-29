@@ -12,7 +12,19 @@ If you discover a security vulnerability, please report it responsibly (do **not
 
 ## Supported Versions
 
-Only the **latest released patch version** receives security fixes and dependency security updates (e.g., within the `6.9` series, only its newest published patch such as the current latest `6.9.x` release). Older patch versions are not backported; please upgrade to the latest patch release of your series after following the upgrade runbook.
+Only the **latest released version** receives security fixes and dependency security updates — currently the `7.0.x` line (latest on PyPI: **`7.0.1`**). The `6.x` line (ending at `6.9.36`, last published on PyPI `6.9.31`) is **closed to further patches** and no longer receives backports; please upgrade to the latest release after following the upgrade runbook (`docs/UPGRADE_AND_MIGRATION.md`).
+
+### PyPI available version sequence (avoid pinning non-existent PyPI versions)
+
+A Git tag on GitHub is **not** a guarantee that the version was published to PyPI. As verified against the PyPI JSON API on 2026-12-29 (`pip index versions mindforge-memory`):
+
+- In the `6.9` series, `6.9.0`–`6.9.23`, `6.9.25`, `6.9.26`, and `6.9.28`–`6.9.31` **were published to PyPI**. The last `6.x` release on PyPI is **`6.9.31`**.
+- Versions **absent from PyPI**:
+  - `6.9.24` — intentionally skipped version number.
+  - `6.9.27` — tag exists, but no PyPI upload. Its security fixes **are included** in PyPI `6.9.28`–`6.9.31`; if you pinned `==6.9.27`, switch to `6.9.31` or newer rather than leaving the pin unresolvable.
+  - `6.9.32`–`6.9.34` — never tagged or released.
+  - `6.9.35` / `6.9.36` — tags exist, but CI failed before PyPI publish, so they never reached PyPI.
+- `7.0.0` was **not** released as a separate tag or PyPI artifact; its changes ship in **`7.0.1`** (published 2026-12-29). Pin exact versions only from `pip index versions mindforge-memory`.
 
 ## Response Timeline
 

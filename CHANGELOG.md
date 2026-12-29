@@ -2,6 +2,15 @@
 
 All notable changes to MindForge will be documented in this file.
 
+## [7.0.2] - 2026-12-29
+
+🩹 **PATCH 配置诊断加固与发布文档回填**：零 Breaking、零默认行为变更、数据库 schema_version 仍为 2；把 7.0.1 发布后合入的 `from_dict` 近似拼写提示正式交付给用户，并修正政策文档滞后表述。
+
+- **`MemoryConfig.from_dict` 敏感键近似拼写提示（N3 非破坏落地）**：对未知键仍严格执行政策 §4.2「忽略 + warning、不抛异常」，新增基于 `difflib.get_close_matches`（cutoff 0.8）的敏感键（`encrypted` / `key_file` / `db_path` / `default_privacy` / `default_importance` / `default_layer`）近似匹配；命中时额外告警疑似目标键与当前生效的字段默认值（例如 `encryptd` → 提示 `looks like 'encrypted'`、`encrypted=True`），方便一眼发现拼写错误。默认 `encrypted=True` 不变。
+- **发布状态与供应链文档回填（N1 / N2）**：回填 7.0.1 / 7.0.0 发布状态（`CHANGELOG.md`、官网更新卡片、升级指南与 7.0.0 Release Notes）；`SECURITY.md` 支持范围更正为当前最新发布版（`7.0.x`），新增经 PyPI API 核实的可用版本序列说明（明确 `6.9.24`、`6.9.27`、`6.9.32`–`6.9.36` 未上 PyPI 及 6.x 最后 PyPI 版为 `6.9.31`）；同步清理 `VERSIONING_AND_DEPRECATION.md` 中「7.0.0 尚未发布」「6.x 最后一版 6.9.30」等滞后表述。
+- **契约测试**：新增 `tests/test_v702_from_dict_hint.py`（3 项：`encryptd` 近似告警并回落 `encrypted=True`、`key_fil` 近似告警并保持键文件默认锚定、无关未知键只发基础忽略告警不发近似提示）。
+- **全量 2449 项通过**（pytest 2449 collected：Linux 实测 2445 passed / 4 skipped / 0 failed，较 7.0.1 净增 3 项近似拼写契约；ruff、docs 一致性守卫 146 项、SQL f-string 守卫、bandit `-lll` High 0 同步通过）。
+
 
 ## [7.0.1] - 2026-12-28
 

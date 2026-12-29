@@ -3,6 +3,7 @@ import json
 import logging
 import zipfile
 from dataclasses import asdict, fields
+from pathlib import Path
 
 import pytest
 
@@ -51,13 +52,14 @@ class TestMemoryConfigRemovalStep3:
         with pytest.raises(TypeError):
             MemoryConfig(unknown_knob=1)
 
-    def test_kw_only_valid_construction_and_key_anchor_preserved(self):
+    def test_kw_only_valid_construction_and_key_anchor_preserved(self, tmp_path):
+        db_file = tmp_path / "z" / "m.db"
         cfg = MemoryConfig(
-            db_path="/tmp/z/m.db", encrypted=False,
+            db_path=str(db_file), encrypted=False,
             default_privacy=PrivacyLevel.PUBLIC,
             default_layer=MemoryLayer.LONG_TERM,
         )
-        assert cfg.key_file == "/tmp/z/.key"
+        assert Path(cfg.key_file) == db_file.parent / ".key"
         assert cfg.key_file_explicit is False
         assert cfg.default_layer == MemoryLayer.LONG_TERM
 

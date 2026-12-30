@@ -2,6 +2,17 @@
 
 All notable changes to MindForge will be documented in this file.
 
+## [7.0.4] - 2026-12-30
+
+🧭 **PATCH 全量 Bug 排查：CLI 时间筛选与 REST 非有限浮点边界收口**：零 Breaking、零默认行为变更、数据库 schema_version 仍为 2；本轮全量复核仅收录已实测复现的真实边界缺陷。
+
+- **CLI `--after` / `--before` 时间解析加固**：`list` 与 `batch-delete` 此前直接调用 `datetime.fromisoformat()`，在 Python 3.10 下不支持标准 ISO `Z`/`z` 尾缀（核心 `_coerce_time` 早已支持），且非法日期抛裸 `ValueError` 栈，发生在打开数据库连接之后。现统一走 `_parse_cli_datetime`（兼容 `Z`/`z`，对齐 ISO 8601），在连接数据库**之前**完成解析，非法输入打印可读中文错误并返回退出码 1，不再抛裸栈。
+- **CLI `batch-delete` 预览路径连接泄漏修复**：不带 `--force` 的预览分支此前 `return 1` 前未调用 `cm.close()`；现显式关闭连接。
+- **REST 非有限浮点（NaN / ±Infinity）拒绝**：`_validate_float_ts`（`POST /api/memories` 与 `PUT` 的 `valid_from`/`valid_to`）与 `GET /api/valid-at?ts=` 此前接受 `nan`/`inf`——其中 SQLite 会把浮点 `NaN` 绑定为 `NULL`，静默破坏双时态边界；现统一以 `math.isfinite` 拒绝并返回 400。
+- **REST `/api/follow-ups` `due_at` 返回码修正**：非数字 `due_at` 此前未捕获 `ValueError` 而落入顶层 500 Internal server error；现与 `/api/compress` 等端点口径一致，非法或非有限 `due_at` 返回 400 及明确错误信息。
+- **契约测试**：新增 `tests/test_v704_boundary_fixes.py`（5 项：`Z`/`z` 解析与可读报错、非法日期不打开数据库即返回 1、预览分支关闭连接、`_validate_float_ts` 拒绝非有限数、REST 四个端点非有限/非法参数 400 及合法 `due_at` 正常创建）。
+- **全量 2460 项通过**（pytest 2460 collected：Linux 实测 2456 passed / 4 skipped / 0 failed，较 7.0.3 净增 5 项边界契约）。
+
 ## [7.0.3] - 2026-12-29
 
 🛡️ **PATCH 安全加固与导出权限窗口收敛**：零 Breaking、零默认行为变更、数据库 schema_version 仍为 2；针对导出文件权限窗口与嵌入端点响应读取上限做纵深加固。经复核，早期外部评估清单中的路径包含守卫（M-1）、GDPR 表/列白名单（M-2）、密钥文件 0600（M-3）、SSRF 解析钉住（M-4）在当前代码中此前均已落地，本版在此基础上修新发现的残余问题。

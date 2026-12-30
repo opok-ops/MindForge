@@ -1300,8 +1300,31 @@ def cmd_restore(args):
     return 0 if success else 1
 
 
+def _parse_cli_datetime(value: str, option_name: str) -> float:
+    """解析 CLI --after/--before（兼容 Py3.10 不支持的 Z 尾缀）。"""
+    from datetime import datetime
+
+    s = value.strip()
+    if s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(s).timestamp()
+    except ValueError:
+        raise ValueError(
+            f"{option_name} 无法解析为时间：{value!r}"
+            "（支持 YYYY-MM-DD 或 ISO 8601 格式，如 2026-12-01T00:00:00Z）"
+        ) from None
+
+
 def cmd_list(args):
     """列出记忆"""
+    try:
+        created_after = _parse_cli_datetime(args.after, "--after") if args.after else None
+        created_before = _parse_cli_datetime(args.before, "--before") if args.before else None
+    except ValueError as e:
+        print(c(f"\n❌ {e}", "red"))
+        return 1
+
     cm = _get_memory(args)
 
     starred = None
@@ -1309,17 +1332,6 @@ def cmd_list(args):
         starred = True
     if getattr(args, "unstarred", False):
         starred = False
-
-    created_after = None
-    created_before = None
-    if args.after:
-        from datetime import datetime
-
-        created_after = datetime.fromisoformat(args.after).timestamp()
-    if args.before:
-        from datetime import datetime
-
-        created_before = datetime.fromisoformat(args.before).timestamp()
 
     entries = cm.list(
         category=args.category,
@@ -1644,18 +1656,14 @@ def cmd_stats(args):
 
 def cmd_batch_delete(args):
     """批量删除记忆"""
+    try:
+        created_after = _parse_cli_datetime(args.after, "--after") if args.after else None
+        created_before = _parse_cli_datetime(args.before, "--before") if args.before else None
+    except ValueError as e:
+        print(c(f"\n❌ {e}", "red"))
+        return 1
+
     cm = _get_memory(args)
-
-    created_after = None
-    created_before = None
-    if args.after:
-        from datetime import datetime
-
-        created_after = datetime.fromisoformat(args.after).timestamp()
-    if args.before:
-        from datetime import datetime
-
-        created_before = datetime.fromisoformat(args.before).timestamp()
 
     starred = None
     if getattr(args, "starred", False):
@@ -1676,6 +1684,7 @@ def cmd_batch_delete(args):
         for entry in preview:
             print(f"   - [{entry.category}] {entry.preview[:60]}...")
         print(c("\n确认删除？加 --force 执行", "yellow"))
+        cm.close()
         return 1
 
     count = cm.batch_delete(

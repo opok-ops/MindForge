@@ -461,6 +461,8 @@ def _validate_float_ts(value) -> float:
         f = float(value)
     except (TypeError, ValueError) as exc:
         raise ValueError("Field 'valid_from'/'valid_to' must be a number") from exc
+    if not math.isfinite(f):
+        raise ValueError("Field 'valid_from'/'valid_to' must be a finite number")
     if f < 0:
         raise ValueError("Field 'valid_from'/'valid_to' must be >= 0")
     return f
@@ -1321,6 +1323,8 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 if ts_raw is not None:
                     try:
                         ts = float(ts_raw)
+                        if not math.isfinite(ts):
+                            raise ValueError("non-finite ts")
                     except (TypeError, ValueError):
                         self._send_json({"error": "Invalid 'ts' parameter"}, 400)
                         return
@@ -1896,10 +1900,17 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                 if not isinstance(mid, str) or not mid:
                     self._send_json({"error": "Missing 'memory_id' field"}, 400)
                     return
+                try:
+                    due_at = float(body.get("due_at", 0.0) or 0.0)
+                    if not math.isfinite(due_at):
+                        raise ValueError("non-finite due_at")
+                except (ValueError, TypeError):
+                    self._send_json({"error": "'due_at' must be a finite number"}, 400)
+                    return
                 actor = self._extract_actor({})
                 session_id = str(body.get("session_id", "") or "")
                 self._send_json(self.mindforge.follow_up_create(
-                    mid, due_at=float(body.get("due_at", 0.0) or 0.0),
+                    mid, due_at=due_at,
                     note=body.get("note", ""), actor=actor,
                     session_id=session_id))
             elif path == "/api/follow-ups/resolve":

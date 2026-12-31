@@ -2,7 +2,7 @@
 
 All notable changes to MindForge will be documented in this file.
 
-## [7.0.4] - 2026-12-30
+## [7.0.4] - 2026-12-31
 
 🧭 **PATCH 全量 Bug 排查：CLI 时间筛选与 REST 非有限浮点边界收口**：零 Breaking、零默认行为变更、数据库 schema_version 仍为 2；本轮全量复核仅收录已实测复现的真实边界缺陷。
 

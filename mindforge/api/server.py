@@ -1658,6 +1658,11 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                                   "'min_cluster_size' must be an integer"},
                         400)
                     return
+                if not math.isfinite(threshold) or not (0.0 <= threshold <= 1.0):
+                    self._send_json(
+                        {"error": "'threshold' must be a finite number between 0 and 1"},
+                        400)
+                    return
                 actor = self._extract_actor({})
                 session_id = str(body.get("session_id", "") or "")
                 res = self.mindforge.compress_memories(
@@ -1711,9 +1716,12 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": "'source_memory_ids' must be a list"}, 400)
                     return
                 try:
+                    duration_seconds = float(body.get("duration_seconds", 0.0) or 0.0)
+                    if not math.isfinite(duration_seconds):
+                        raise ValueError("'duration_seconds' must be a finite number")
                     case = self.mindforge.record_experience(
                         task=task, content=content, result=result, outcome=outcome,
-                        duration_seconds=float(body.get("duration_seconds", 0.0) or 0.0),
+                        duration_seconds=duration_seconds,
                         tags=tags, source_memory_ids=source_ids,
                         agent_id=self._extract_actor({}) or str(body.get("agent_id", "") or ""))
                 except (ValueError, TypeError) as ve:
@@ -1929,6 +1937,9 @@ class MindForgeAPIHandler(BaseHTTPRequestHandler):
                     interval = float(body.get("interval_hours", 24.0) or 24.0)
                 except (ValueError, TypeError):
                     interval = 24.0
+                if not math.isfinite(interval):
+                    self._send_json({"error": "'interval_hours' must be a finite number"}, 400)
+                    return
                 max_nags = _safe_int(body.get("max_nags", 3) or 3, default=3)
                 actor = self._extract_actor({})
                 session_id = str(body.get("session_id", "") or "")

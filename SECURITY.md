@@ -12,7 +12,7 @@ If you discover a security vulnerability, please report it responsibly (do **not
 
 ## Supported Versions
 
-Only the **latest released version** receives security fixes and dependency security updates — currently the `7.0.x` line (latest on PyPI: **`7.0.4`**). The `6.x` line (ending at `6.9.36`, last published on PyPI `6.9.31`) is **closed to further patches** and no longer receives backports; please upgrade to the latest release after following the upgrade runbook (`docs/UPGRADE_AND_MIGRATION.md`).
+Only the **latest released version** receives security fixes and dependency security updates — currently the `7.0.x` line (latest on PyPI: **`7.0.5`**). The `6.x` line (ending at `6.9.36`, last published on PyPI `6.9.31`) is **closed to further patches** and no longer receives backports; please upgrade to the latest release after following the upgrade runbook (`docs/UPGRADE_AND_MIGRATION.md`).
 
 ### PyPI available version sequence (avoid pinning non-existent PyPI versions)
 

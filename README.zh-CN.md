@@ -4,9 +4,9 @@
 
 **AI Agent 的终身记忆库，就在本地一个文件里。** 今晚关掉你的 Agent，明天它还记得你的名字、你的偏好、你的项目。正文静态加密、毫秒级召回、不需要任何云账号。
 
-**硬实力数字，不是下载量：** 2464 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms**（常驻进程、内存索引已完成水合）· 单个 **98 MB** SQLite 文件（10 万条 TF-IDF 模式进程内存约 700 MB）。提供可复现脚本与明确口径——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+**硬实力数字，不是下载量：** 2469 项测试 · 10 万条（约千万字）检索 p50 **3.0 ms**（常驻进程、内存索引已完成水合）· 单个 **98 MB** SQLite 文件（10 万条 TF-IDF 模式进程内存约 700 MB）。提供可复现脚本与明确口径——[docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
-> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v7.0.5：没有团队，没有融资，2464 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
+> **开发历程** — 一个人写了八个多月，从 v1.0（2026 年 3 月）到 v7.0.5：没有团队，没有融资，2469 项测试的完整套件。[读完整故事 →](https://opok-ops.github.io/MindForge/#developer)
 
 > **维护者** — **顾冯雨** · GitHub: [opok-ops](https://github.com/opok-ops) · 抖音: [shidianduo3116](https://www.douyin.com/user/shidianduo3116) · 小红书: [4406811524](https://xhslink.cn/o/3m71WBRPD17) · 反馈: [2638895480@qq.com](mailto:2638895480@qq.com)
 

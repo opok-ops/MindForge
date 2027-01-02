@@ -4,9 +4,9 @@
 
 **Lifelong memory for AI agents, in one local file.** Close your agent tonight — tomorrow it still knows your name, your preferences, your project. Encrypted at rest, millisecond recall, no cloud account.
 
-**Hard numbers, not download counts:** 2,464 tests · 100k entries (~10M chars) search p50 **3.0 ms** (resident process, indexes already hydrated) · one **98 MB** SQLite file (~700 MB TF-IDF process memory at 100k). Reproducible scripts and protocols — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+**Hard numbers, not download counts:** 2,469 tests · 100k entries (~10M chars) search p50 **3.0 ms** (resident process, indexes already hydrated) · one **98 MB** SQLite file (~700 MB TF-IDF process memory at 100k). Reproducible scripts and protocols — [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-> **The story** — built solo over eight months, from v1.0 (March 2026) to v7.0.5: no team, no funding, 2,464 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
+> **The story** — built solo over eight months, from v1.0 (March 2026) to v7.0.5: no team, no funding, 2,469 tests in the suite. [Read the journey →](https://opok-ops.github.io/MindForge/#developer)
 >
 > *Timeline note (v6.6.0):* "seven months" counts from project start (2026-03, pre-git prototyping era). Git history begins 2026-07-17 with the v5.7.x repository consolidation — earlier code lived outside this repo. The 416+ commits reflect consolidated history only.
 

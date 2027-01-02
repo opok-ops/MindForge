@@ -10,7 +10,7 @@ All notable changes to MindForge will be documented in this file.
 - **`POST /api/follow-ups/nag` 拒绝非有限 `interval_hours`**：此前 `interval_hours` 传 `nan`/`inf` 会原样进入催办时间间隔比较（NaN 比较恒为 False），接口却返回 200。现对非有限浮点返回 400；保留既有非数字输入回落 24.0 与有限值（含 0、负值）语义不变。
 - **`POST /api/compress` 阈值区间收口**：`threshold` 传 `nan`/`inf` 或 `[0,1]` 之外的值（如 `5.0`、`-3.0`）此前均返回 200；现统一要求有限且位于 `[0, 1]`，否则返回 400，边界值 0.0 与 1.0 保持正常。
 - **契约测试**：新增 `tests/test_v705_boundary_fixes.py`（4 项：experience 非有限拒绝且不落库、有限时长 201 且严格 JSON 可解析、nag 非有限 400 且既有有限/回落口径不变、compress 阈值区间与边界值验证；HTTP 响应全程用拒绝 NaN/Infinity 常量的严格 JSON 解析器校验）。
-- **全量 2464 项通过**（pytest 2464 collected：Linux 实测 2460 passed / 4 skipped / 0 failed，较 7.0.4 净增 4 项边界契约）。
+- **全量 2469 项通过**（pytest 2469 collected：Linux 实测 2465 passed / 4 skipped / 0 failed；含 tag v7.0.5 发布时 2464 项，以及发布后合入 master 的 5 项非有限时间参数契约）。
 
 ## [7.0.4] - 2026-12-31
 

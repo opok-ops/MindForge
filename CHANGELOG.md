@@ -2,7 +2,7 @@
 
 All notable changes to MindForge will be documented in this file.
 
-## [7.0.5] - 2027-01-01
+## [7.0.5] - 2027-01-02
 
 🎇 **PATCH 新年边界收口：REST 非有限浮点与阈值区间复核**：零 Breaking、零默认行为变更、数据库 schema_version 仍为 2；延续 7.0.4 的边界排查，仅收录已实测复现的真实缺陷。
 

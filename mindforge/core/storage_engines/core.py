@@ -1431,6 +1431,8 @@ class CoreStorageMixin:
         排除回收站。timestamp 传 0 或 None 表示只看「当前有效」。
         """
         ts = time.time() if timestamp is None else float(timestamp)
+        if not math.isfinite(ts):
+            raise ValueError("timestamp 必须是有限的 epoch 秒（不接受 NaN / Infinity）")
         sql = ("SELECT * FROM memories WHERE category != 'trash' "
                "AND (valid_from = 0 OR valid_from <= ?) "
                "AND (valid_to = 0 OR valid_to > ?) ")

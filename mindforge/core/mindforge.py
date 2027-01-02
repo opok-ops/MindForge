@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import json
 import csv
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -143,24 +144,31 @@ def _coerce_time(value, name: str) -> float:
     if isinstance(value, bool):
         raise ValueError(f"{name} 必须是 epoch 秒 / datetime / ISO 字符串")
     if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, datetime):
-        return value.timestamp()
-    if isinstance(value, str):
+        out = float(value)
+    elif isinstance(value, datetime):
+        out = float(value.timestamp())
+    elif isinstance(value, str):
         s = value.strip()
         if not s:
             return 0.0
         if s.endswith(("Z", "z")):
             s = s[:-1] + "+00:00"
         try:
-            return datetime.fromisoformat(s).timestamp()
+            out = float(datetime.fromisoformat(s).timestamp())
         except ValueError:
             raise ValueError(
                 f"{name} 无法解析为时间：{value!r}（接受 epoch 秒 / "
                 "datetime / ISO 字符串，如 '2026-12-09' 或 "
                 "'2026-12-09T10:00:00+08:00'）") from None
-    raise ValueError(f"{name} 必须是 epoch 秒 / datetime / ISO 字符串，"
-                     f"得到 {type(value).__name__}")
+    else:
+        raise ValueError(f"{name} 必须是 epoch 秒 / datetime / ISO 字符串，"
+                         f"得到 {type(value).__name__}")
+    if not math.isfinite(out):
+        # NaN 绑定进 SQLite 会变成 NULL：valid_from=NULL 令 valid_at 的
+        # (valid_from = 0 OR valid_from <= ts) 永不成立，且 get() 把 NULL 读回 0.0
+        # 掩盖问题；expires_at=NULL 则会令 TTL 永久失效。
+        raise ValueError(f"{name} 必须是有限的 epoch 秒（不接受 NaN / Infinity）")
+    return out
 
 
 class ModuleRegistry:
